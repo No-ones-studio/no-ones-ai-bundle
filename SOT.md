@@ -357,6 +357,10 @@ All of these, each checkable:
 7. CI is green on every job on the tag commit, and the fresh-visitor check (clone, README commands, undo) is repeated on it.
 8. O7 is settled (keep or rename) and the backlog items in 13.4 numbered 1 are closed or consciously deferred.
 
+**Before any merge to `main` (every release, not only v1.0.0):** remove the temporary `push` trigger from `.github/workflows/gateway-handoff-macos.yml`. Check: `grep -nE '^  (push|pull_request)' .github/workflows/gateway-handoff-macos.yml` prints nothing (DECISIONS fo).
+
+**Not yet run, runner capacity (2026-12-18, commit 3e87d3f):** the `test (macos-latest, python 3.14)` job and the first run of the macOS gateway workflow (criterion 3). GitHub gave neither a macOS runner, so they count as neither red nor green. The other 13 CI jobs passed, macOS on Python 3.10 and 3.12 included.
+
 ### 13.6 Health checks
 
 - `notostack doctor`: environment and PATH
