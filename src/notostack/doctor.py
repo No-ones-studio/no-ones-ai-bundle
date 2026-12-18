@@ -2,26 +2,32 @@
 `notostack gateway status`, removes the leftover key and state files of a gateway that has died.
 The local model check asks Ollama on localhost about the catalog's models. It never loads one."""
 
-import http.client
 import json
 import platform
 import re
 import shutil
 import subprocess
 import sys
-import urllib.request
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
 
 from notostack import gateway
-from notostack.adapters import ProviderConfigError, load_providers, local_opener
+from notostack.adapters import OLLAMA_PROVIDER, ProviderConfigError, load_providers
 from notostack.catalog import LOCAL_TIER, CatalogError, Model, load_models
 from notostack.claude_adapter import CLAUDE_COMMAND, REQUIRED_FLAGS
 from notostack.claude_hooks import HooksError, remove_group
 from notostack.jsonkey import JsonKeyError, parse_object
 from notostack.manifest import HookEntry, ManifestError, read_manifest
+from notostack.ollama import (
+    Fetch,
+    OllamaError,
+    api_base,
+    configured_window,
+    fetch_json,
+    full_name,
+    loaded_models,
+)
 from notostack.registry import ToolSpec
 
 MIN_PYTHON = (3, 10)
@@ -33,9 +39,6 @@ NOTOSTACK_COMMAND = "notostack"
 CLAUDE_NAME = "claude"
 HOOK_NAME = "hook"
 GATEWAY_NAME = "gateway"
-OLLAMA_PROVIDER = "ollama"
-OLLAMA_TIMEOUT_SECONDS = 3
-NUM_CTX_PATTERN = re.compile(r"^num_ctx\s+(\d+)\s*$", re.MULTILINE)
 # A flag as Claude Code's help prints it: "-p", "--print", with any trailing comma or value left out.
 FLAG_PATTERN = re.compile(r"--?[A-Za-z][\w-]*")
 OK = "OK"
@@ -45,7 +48,6 @@ FAIL = "FAIL"
 Which = Callable[[str], str | None]
 Runner = Callable[[list[str]], str]
 GatewayStatus = Callable[[Path], gateway.Status]
-Fetch = Callable[[str, dict | None], Any]  # (url, JSON to POST or None to GET) -> parsed reply, or ProbeError
 
 
 class ProbeError(Exception):
@@ -69,7 +71,7 @@ class DoctorInputs:
     tools: tuple[ToolSpec, ...]
     home: Path | None = None  # notostack's home; None skips the hook and gateway checks
     gateway_status: GatewayStatus = gateway.status
-    fetch: Fetch = field(default_factory=lambda: _fetch_json)
+    fetch: Fetch = fetch_json
 
 
 def _min_python_text() -> str:
@@ -234,12 +236,10 @@ def _check_loaded(model: Model, state: dict) -> Check:
 def _check_unloaded(model: Model, base: str, fetch: Fetch) -> Check:
     name = f"local model {model.id}"
     try:
-        shown = fetch(f"{base}/api/show", {"model": model.id})
-    except ProbeError as exc:
+        window = configured_window(base, model.id, fetch)
+    except OllamaError as exc:
         return Check(name, WARN, f"Ollama does not offer it ({exc}); ollama pull {model.id}")
-    parameters = shown.get("parameters") if isinstance(shown, dict) else None
-    found = NUM_CTX_PATTERN.search(parameters) if isinstance(parameters, str) else None
-    problem = _window_problem(model, int(found.group(1)) if found else None)
+    problem = _window_problem(model, window)
     if problem:
         return Check(name, WARN, problem)
     return Check(name, OK, f"context window {model.context_tokens}; not loaded, so GPU use is unknown")
@@ -256,16 +256,14 @@ def check_local_models(home: Path, fetch: Fetch) -> list[Check]:
         return [Check("local models", WARN, str(exc))]
     if provider is None:
         return []
-    base = provider.base_url.removesuffix("/v1")
+    base = api_base(provider.base_url)
     try:
-        reply = fetch(f"{base}/api/ps", None)
-    except ProbeError as exc:
+        loaded = loaded_models(base, fetch)
+    except OllamaError as exc:
         return [Check(f"local model {m.id}", WARN, f"cannot ask Ollama at {base} ({exc})") for m in models]
-    entries = reply.get("models") if isinstance(reply, dict) else None
-    loaded = {e.get("name"): e for e in entries if isinstance(e, dict)} if isinstance(entries, list) else {}
 
     def check(model: Model) -> Check:
-        state = loaded.get(model.id if ":" in model.id else f"{model.id}:latest")
+        state = loaded.get(full_name(model.id))
         return _check_loaded(model, state) if state else _check_unloaded(model, base, fetch)
 
     return [check(model) for model in models]
@@ -313,16 +311,6 @@ def _run_probe(argv: list[str]) -> str:
     except (OSError, subprocess.SubprocessError) as exc:
         raise ProbeError(str(exc)) from exc
     return result.stdout.strip()
-
-
-def _fetch_json(url: str, payload: dict | None) -> Any:
-    data = None if payload is None else json.dumps(payload).encode("utf-8")
-    request = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
-    try:
-        with local_opener().open(request, timeout=OLLAMA_TIMEOUT_SECONDS) as response:
-            return json.loads(response.read())
-    except (OSError, ValueError, http.client.HTTPException) as exc:  # URLError and HTTPError are OSErrors
-        raise ProbeError(str(exc)) from exc
 
 
 def real_inputs(tools: tuple[ToolSpec, ...]) -> DoctorInputs:

@@ -132,7 +132,7 @@ Ties follow catalog order. Same input always gives the same output. Reason for f
 - A successful call records 1 request, the reported `usage.total_tokens` (0 if missing) and the response headers. A failed call that got a response records 1 request, 0 tokens and its headers, so `retry-after` blocks the model. A failed call without a response records nothing.
 - Without `--size`, size is estimated at 4 characters per token.
 - Timeout per model: `timeout_seconds`, default 120 for tier `local`, 300 for the others. A timeout is a failed attempt without a response, so it is not recorded.
-- Context guard, tier `local` with `context_tokens` only. Before the call: `route(prompt_tokens=...)` skips a model whose window is smaller than `estimate_prompt_tokens(prompt)` or the size. After the call: reported tokens over the window, or `finish_reason` `length` (any tier behind an OpenAI-compatible endpoint), is a failed attempt whose usage is recorded. A cut answer is never returned. The `route` command has no prompt, so it can name a local model that `run` then skips.
+- Context guard, tier `local` with `context_tokens` only. Before the call: `route(prompt_tokens=...)` skips a model whose window is smaller than `estimate_prompt_tokens(prompt)` or the size. After the call: reported tokens over the window, or `finish_reason` `length` (any tier behind an OpenAI-compatible endpoint), is a failed attempt whose usage is recorded. Provider `ollama` (by name, `ollama.checked`): the real window comes from `/api/show` (`num_ctx`, at most the trained length), or after the call from `/api/ps` when the model sets none; cached per process. A `context_tokens` above it, or a window that cannot be confirmed, is a failed attempt. Behind the gateway and for other local servers `context_tokens` is trusted. The `route` command has no prompt, so it can name a local model that `run` then skips.
 - `Completion.model` is the `x-litellm-model-name` response header when present, else the body's `model`, else the requested id.
 
 ### 5.4b Subagent hook and the shared rules block
@@ -178,6 +178,7 @@ The CLI rejects unknown task type and negative size at argument parsing (exit 2)
 | `adapters.py` | `Completion`, `AdapterError`, `openai_compatible`, `load_providers`, `build_adapters`, `is_loopback_url`. |
 | `claude_adapter.py` | `claude_cli`, `parse_result`, `child_environment`, `REQUIRED_FLAGS`. The Claude tier adapter. |
 | `free_tier.py` | The allow list for free models: `is_allowed`, `current_project`. |
+| `ollama.py` | `checked`, `configured_window`, `loaded_models`, `fetch_json`, `OllamaError`. |
 | `runner.py` | `run_task`, `RunResult`, `Attempt`, `TaskFailed`, `estimate_tokens`. |
 | `secretstore.py` | `open_store`, `select_backend`, `open_file_backend`, `set_secret`, `get_secret`, `delete_secret`, `list_secrets`, `default_passphrase`, `SecretsError`. |
 | `secrets_cli.py` | `secret` commands. |

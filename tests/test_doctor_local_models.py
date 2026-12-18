@@ -5,7 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from notostack.doctor import OK, WARN, DoctorInputs, ProbeError, check_local_models, run_checks
+from notostack.doctor import OK, WARN, DoctorInputs, check_local_models, run_checks
+from notostack.ollama import OllamaError
 
 WINDOW = 4096
 LOCAL = {"id": "loc:7b", "tier": "local", "provider": "ollama", "context_tokens": WINDOW}
@@ -28,11 +29,11 @@ class DoctorLocalModelTests(unittest.TestCase):
         def fetch(url, payload):
             self.paths.append(url)
             if down:
-                raise ProbeError("refused")
+                raise OllamaError("refused")
             if url.endswith("/api/ps"):
                 return {"models": list(loaded)}
             if shown is None:
-                raise ProbeError("HTTP 404")
+                raise OllamaError("HTTP 404")
             return shown
 
         return check_local_models(self.home, fetch)

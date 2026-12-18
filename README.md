@@ -263,9 +263,17 @@ ollama create qwen2.5-coder:7b-16k -f Modelfile
 
 How `run` protects you, for a local model with `context_tokens`:
 
-- **Before the call:** a prompt that is estimated not to fit is not sent. `run` says so and takes the next tier, **which may be a paid Claude tier**, or fails when there is none. `--size` does not switch this off. The estimate counts each digit, symbol and line end as one token, four letters as one, and three bytes of other scripts as one. On 16 kinds of text and three tokenizers it gave 0.5 to 2.1 times the real count: about a third too high for English and up to two thirds too high for code, so a prompt that only just fits may be passed on; too low for base64, emoji and Persian.
-- **After the call:** if the model reports more tokens for prompt and answer than the window holds, part of the prompt was lost. The answer is thrown away, the call is counted, and `run` goes on as above. The same happens when the server says the answer was cut off. This needs `context_tokens` to be the real window.
+- **A wrong declaration fails.** `run` asks Ollama for the model's real window (once per process, without loading the model). If `context_tokens` is larger, the prompt is not sent. A model without `num_ctx` has no window until it is loaded, so there the check comes right after the first call, and a bad answer is thrown away.
+- **A prompt that is estimated not to fit is not sent.** `--size` does not switch this off.
+- **A lossy answer is thrown away.** If prompt and answer took more tokens than the window, part of the prompt was lost. The same goes for an answer the server says was cut off. The call is counted.
+
+In each case `run` says why and takes the next tier, **which may be a paid Claude tier**, or fails when there is none.
+
+The estimate counts four letters as one token, each digit, symbol and line end as one, two bytes of other scripts as one, and each character of a long encoded run (base64, hex) as one. It leans high on purpose: on 16 kinds of text and three tokenizers it gave 0.94 to 3 times the real count (English about 1.35, code 1.3 to 1.7, Persian 1.2 to 1.4, Russian 2.5 to 3), with one exception of 0.5 for indented blank lines. So a prompt that only just fits may be passed on.
+
 - **Timeout:** 120 seconds, then the next tier. Raise `timeout_seconds` on a slow machine: too low a value turns a free answer into a paid one.
+
+The window checks against the real model cover the provider `ollama` only, not llama-swap or Ollama behind the gateway: there `context_tokens` is trusted.
 
 `notostack doctor` asks Ollama about each of these models and warns when a loaded model is not fully on the GPU, or when its window differs from `context_tokens`. It never loads a model. It does not check llama-swap or models behind the gateway.
 

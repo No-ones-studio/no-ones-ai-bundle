@@ -16,7 +16,7 @@
 - `notostack uninstall --dry-run` shows each file's change as a diff, like `install --dry-run`, and names the files it would delete.
 - Fix: `notostack report` no longer shows an unknown cost for Claude Code's own `<synthetic>` messages, which have no tokens.
 - New: free models are used only in projects listed in `<home>/free_tier.json`. The list starts empty.
-- Fix: `run` no longer returns an answer from a local model that lost part of the prompt. Ollama cuts a prompt that is larger than its context window and still reports success. A prompt that does not fit `context_tokens` goes to the next tier, and an answer that used more than the window, or was cut off, is a failed attempt.
+- Fix: `run` no longer returns an answer from a local model that lost part of the prompt. Ollama cuts a prompt that is larger than its context window and still reports success. A prompt that does not fit `context_tokens` goes to the next tier, and an answer that used more than the window, or was cut off, is a failed attempt. For Ollama, `run` also looks up the real window: a larger `context_tokens` fails instead of giving a wrong answer.
 - New: `timeout_seconds` per model. Local models now get 120 seconds, not 300; the other tiers keep 300. `run` names the model it tries next, since that may be a paid one.
 - New: `notostack doctor` warns when a local Ollama model is not fully on the GPU, or when its context window differs from `context_tokens`.
 - Fix: README declared 32000 tokens for an Ollama model that gets 4096 by default on most GPUs. It now shows how to fix the window.

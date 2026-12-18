@@ -64,8 +64,9 @@ class TimeoutTests(HomeCase):
             stalled.bind(("127.0.0.1", 0))
             stalled.listen()
             url = f"http://127.0.0.1:{stalled.getsockname()[1]}/v1"
-            (self.home / "providers.json").write_text(json.dumps({"ollama": url}), encoding="utf-8")
-            self.models({**LOCAL, "timeout_seconds": 1}, HAIKU)
+            # Not named ollama: that adapter would already fail on its question about the context window.
+            (self.home / "providers.json").write_text(json.dumps({"swap": url}), encoding="utf-8")
+            self.models({**LOCAL, "provider": "swap", "timeout_seconds": 1}, HAIKU)
             adapters = {**build_adapters(self.home), "anthropic": lambda m, p: Completion("paid", m, 1)}
             start = time.monotonic()
             result = run_task("hi", "trivial", home=self.home, adapters=adapters, clock=lambda: NOW,
@@ -147,7 +148,20 @@ class EstimateTests(unittest.TestCase):
         self.assertEqual(estimate_prompt_tokens(""), 0)
 
     def test_other_scripts_count_by_bytes(self):
-        self.assertEqual(estimate_prompt_tokens("سلام"), 3)  # 8 bytes / 3, rounded up
+        self.assertEqual(estimate_prompt_tokens("سلام"), 4)  # 8 bytes / 2
+
+    def test_base64_and_hex_count_every_character(self):
+        key = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo5ODc2"
+        self.assertEqual(estimate_prompt_tokens(key), len(key))
+        self.assertEqual(estimate_prompt_tokens(f"a {key} b"), len(key) + 2)
+
+    def test_a_huge_run_is_fast(self):
+        start = time.monotonic()
+        estimate_prompt_tokens("a" * 2_000_000 + " " + "=" * 2_000_000)
+        self.assertLess(time.monotonic() - start, 10)
+
+    def test_a_long_plain_word_is_still_a_word(self):
+        self.assertEqual(estimate_prompt_tokens("internationalizationsupport"), 7)
 
     def test_the_prompt_that_was_cut_is_seen_as_too_long(self):
         self.assertGreater(estimate_prompt_tokens(FACTS), WINDOW)

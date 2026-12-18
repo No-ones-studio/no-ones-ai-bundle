@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from notostack.adapters import Adapter, AdapterError, Completion
+from notostack.adapters import Adapter, AdapterError, Completion, check_window
 from notostack.catalog import LOCAL_TIER, Model, load_models, load_rules
 from notostack.free_tier import FREE_TIER_FILENAME, current_project, is_allowed
 from notostack.ledger import LEDGER_FILENAME, LedgerTooNew, Warn, load_ledger, record, warn_stderr
@@ -20,7 +20,9 @@ from notostack.router import FREE_TIER, SKIP_NONE_FIT, SKIP_NOT_ALLOWED, NoRoute
 DEFAULT_MAX_ATTEMPTS = 3
 # ponytail: 4 characters per token is a rough estimate; callers that know the size pass it.
 CHARS_PER_TOKEN = 4
-BYTES_PER_TOKEN = 3  # for text that is not ASCII
+BYTES_PER_TOKEN = 2  # for text that is not ASCII; 3 was too low for Persian and emoji
+# Base64, hex, hashes: a long run with a digit and a letter in it. Close to one token per character.
+LONG_RUN = re.compile(r"[A-Za-z0-9+/_=-]{24,}")
 WORDS = re.compile(r"[A-Za-z]+")
 SINGLES = re.compile(r"[!-@\[-`{-~\n]")  # ASCII digits, symbols and line ends
 
@@ -55,26 +57,22 @@ def estimate_tokens(prompt: str) -> int:
     return math.ceil(len(prompt) / CHARS_PER_TOKEN)
 
 
+def _looks_encoded(run: str) -> bool:
+    return any(char.isdigit() for char in run) and any(char.isalpha() for char in run)
+
+
 def estimate_prompt_tokens(prompt: str) -> int:
     """What the prompt may need in a context window. ``estimate_tokens`` is far too low for digits, code and other
     scripts: there a digit or a symbol is a token of its own.
 
-    ponytail: still an estimate (0.5 to 2.1 times the real count on 16 kinds of text, DECISIONS ge). Too low is caught
-    after the call, see ``_check_window``; an exact count needs each model's tokenizer."""
-    words = sum(math.ceil(len(word) / CHARS_PER_TOKEN) for word in WORDS.findall(prompt))
-    other = sum(len(char.encode("utf-8", "replace")) for char in prompt if not char.isascii())
-    return words + len(SINGLES.findall(prompt)) + math.ceil(other / BYTES_PER_TOKEN)
-
-
-def _check_window(model: Model, completion: Completion) -> None:
-    """Ollama drops the start of a prompt that does not fit, or that no longer fits while it answers, and still
-    reports success. The tokens it counted are then more than the window."""
-    window = model.context_tokens
-    if model.tier == LOCAL_TIER and window is not None and completion.tokens > window:
-        raise AdapterError(
-            f"prompt and answer took {completion.tokens} tokens, more than its context window of {window}, "
-            "so part of the prompt was lost", completion.headers, completion,
-        )
+    ponytail: still an estimate (0.94 to 3 times the real count on 16 kinds of text, 0.5 for indented blank lines on
+    one tokenizer; DECISIONS gg). Too low is caught after the call, see ``check_window``; an exact count needs each
+    model's tokenizer."""
+    encoded = [run for run in LONG_RUN.findall(prompt) if _looks_encoded(run)]
+    text = LONG_RUN.sub(lambda match: " " if _looks_encoded(match.group()) else match.group(), prompt)
+    words = sum(math.ceil(len(word) / CHARS_PER_TOKEN) for word in WORDS.findall(text))
+    other = sum(len(char.encode("utf-8", "replace")) for char in text if not char.isascii())
+    return sum(map(len, encoded)) + words + len(SINGLES.findall(text)) + math.ceil(other / BYTES_PER_TOKEN)
 
 
 def _record_usage(
@@ -159,7 +157,8 @@ def run_task(
             if adapter is None:
                 raise AdapterError(f"no adapter for provider {model.provider!r}")
             completion = adapter(model.id, prompt)
-            _check_window(model, completion)
+            if model.tier == LOCAL_TIER and model.context_tokens is not None:
+                check_window(completion, model.context_tokens)
         except AdapterError as exc:
             answered = exc.completion
             if exc.headers is not None or answered is not None:

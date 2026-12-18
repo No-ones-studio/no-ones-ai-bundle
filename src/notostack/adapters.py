@@ -21,6 +21,7 @@ from notostack.catalog import TIMEOUT_SECONDS, load_models, read_data
 
 PROVIDERS_FILENAME = "providers.json"
 CHAT_PATH = "/chat/completions"
+OLLAMA_PROVIDER = "ollama"  # the provider name that gets Ollama's own checks (notostack.ollama)
 # For a model the catalog does not name. Each answer arrives in one piece, so this bounds the whole call.
 REQUEST_TIMEOUT_SECONDS = float(TIMEOUT_SECONDS)
 # Why the model stopped, when it was not done: it ran out of context or reached an output limit.
@@ -60,6 +61,16 @@ class Completion:
 
 
 Adapter = Callable[[str, str], Completion]
+
+
+def check_window(completion: Completion, window: int) -> None:
+    """A local server may drop the start of a prompt that does not fit, or that no longer fits while it answers, and
+    still report success. The tokens it counted are then more than the window."""
+    if completion.tokens > window:
+        raise AdapterError(
+            f"prompt and answer took {completion.tokens} tokens, more than its context window of {window}, "
+            "so part of the prompt was lost", completion.headers, completion,
+        )
 
 
 def is_loopback_url(url: str) -> bool:
@@ -243,7 +254,11 @@ def openai_compatible(
 def build_adapters(home: Path) -> dict[str, Adapter]:
     from notostack.claude_adapter import claude_cli  # imported here: it needs this module's types
 
-    timeouts = {model.id: model.timeout for model in load_models(home)}
+    from notostack.ollama import checked
+
+    catalog = load_models(home)
+    timeouts = {model.id: model.timeout for model in catalog}
+    declared = {model.id: model.context_tokens for model in catalog}
 
     def adapter(provider: Provider) -> Adapter:
         if provider.api_key_file is None:
@@ -252,5 +267,9 @@ def build_adapters(home: Path) -> dict[str, Adapter]:
             return openai_compatible(provider.base_url, gateway_home=home, timeouts=timeouts)
         return openai_compatible(provider.base_url, api_key_file=home / provider.api_key_file, timeouts=timeouts)
 
-    built = {name: adapter(provider) for name, provider in load_providers(home).items()}
+    providers = load_providers(home)
+    built = {name: adapter(provider) for name, provider in providers.items()}
+    if OLLAMA_PROVIDER in built:
+        base_url = providers[OLLAMA_PROVIDER].base_url
+        built = {**built, OLLAMA_PROVIDER: checked(built[OLLAMA_PROVIDER], base_url, declared)}
     return {**built, "anthropic": claude_cli(home, timeouts=timeouts)}
