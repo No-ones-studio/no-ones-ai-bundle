@@ -376,18 +376,18 @@ All of these, each checkable:
 
 ### 13.7 Checkpoint (2026-12-18, second): continue from here
 
-For an agent that starts with no conversation history. Read this section, then section 11, then DECISIONS rows fb to gi. `DECISIONS.md`, `ROADMAP.md` and `local/` exist only in the owner's working copy (not in git). Rows fw and gh hold the machine details. Before acting, check `git log`, `git status` and CI, because this section ages.
+For an agent that starts with no conversation history. Read this section, then section 11, then DECISIONS rows fb to gj. `DECISIONS.md`, `ROADMAP.md` and `local/` exist only in the owner's working copy (not in git). Rows fw and gh hold the machine details. Before acting, check `git log`, `git status` and CI, because this section ages.
 
 **Where it stands.** Phases: A audit, B fixes, C real install, D platforms, E measurement, F other agents. A and B are done. C is done except Groq and the gateway, which wait for the owner. E is in design. v0.9.7 is unreleased on `phase1`: `origin/phase1` is at 3e87d3f (CI 14 of 14 green), and the local commits after it are **not pushed**, so the local-model guard has run on Linux only, not in CI.
 
 **Done in C:** 0.9.7 from 9db2b85 installed with the `secrets` extra, `doctor` all OK; hook live and checked (fl); Ollama limited to loopback; local model and its 16K variant fully on the GPU; `pc` profile run for real (gb); macOS gateway workflow passed (fy); guard against prompts that do not fit a local model (ge, gg); `models.json` written. Local-tier work is stopped. Its known limits are in 13.4 item 12.
 
-**Now: Phase E.** The design is `local/phase-e/DESIGN.md`, draft 2, with its hash in `DESIGN.sha256` (gi). It waits for the owner. After approval, still without cost: build tasks, checks and runner, hash them, show that hash, and wait for a second yes before the pilot of 3 sessions.
+**Now: Phase E.** The design is `local/phase-e/DESIGN.md`, draft 3, with its hash in `DESIGN.sha256` (gj). It waits for the owner. After approval, still without cost: build tasks, checks and runner, hash them, show that hash, and wait for a second yes before the pilot of 3 sessions.
 
 **Pending, from the owner:**
 
-1. Approval of draft 2 and its hash.
-2. Subscription or API billing. Section 7 of the design depends on it; a change there means a new hash.
+1. Approval of draft 3 and its hash.
+2. Subscription or API billing. Section 7 of the design depends on it; both cases are fixed there, so naming one needs no new hash.
 3. The word "push" for the local commits.
 4. Result of checking their editor's chat after the Ollama change.
 5. Groq: account, Zero Data Retention switch, `notostack secret set groq`. Then propose the gateway install and the Groq catalog entry as one design step with its diff. Only when the owner says when.
@@ -400,7 +400,7 @@ For an agent that starts with no conversation history. Read this section, then s
 
 - Any push, merge or tag, and any commit to `phase1` that the owner has not asked for.
 - The gateway on the real machine, every entry in `free_tier.json`, and any other change to `~/.claude` or `~/.notostack` (backup and diff first).
-- Any paid or quota call. **Phase E: no call, not even the pilot, before draft 2 and its hash are approved.**
+- Any paid or quota call. **Phase E: no call, not even the pilot, before draft 3 and its hash are approved, and the pilot needs its own yes after that.**
 - Any change under `.github/`, and removing the temporary push trigger before `main` (13.5).
 - Any new dependency; building the two-secrets field for Cloudflare (fr) or the hash lock (fv).
 - Deleting anything of the owner's: branches, worktrees, backups. The locked `chat-docs` worktree belongs to another session.
