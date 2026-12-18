@@ -360,7 +360,7 @@ All of these, each checkable:
 
 **Before any merge to `main` (every release, not only v1.0.0):** remove the temporary `push` trigger from `.github/workflows/gateway-handoff-macos.yml`. Check: `grep -nE '^  (push|pull_request)' .github/workflows/gateway-handoff-macos.yml` prints nothing (DECISIONS fo).
 
-**Not yet run, runner capacity (2026-12-18, commit 3e87d3f):** the `test (macos-latest, python 3.14)` job and the first run of the macOS gateway workflow (criterion 3). GitHub gave neither a macOS runner, so they count as neither red nor green. The other 13 CI jobs passed, macOS on Python 3.10 and 3.12 included.
+**macOS, run for real on 2026-12-18 (commit 3e87d3f):** the macOS gateway workflow passed on a GitHub `macos-latest` arm64 runner with LiteLLM 1.110.1 and a stub model server, which meets criterion 3 for that commit. It took several re-runs to get a runner. All 14 CI jobs passed, macOS on Python 3.10, 3.12 and 3.14 included. Not covered: a real model or provider behind the gateway on macOS, and Claude Code on macOS.
 
 ### 13.6 Health checks
 
