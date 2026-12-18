@@ -309,7 +309,7 @@ Phase 1 is complete on the roadmap and released as the public beta v0.9.2, with 
 ### 13.1 Released and installed
 
 - Released: tag `v0.9.2` (public beta, merge commit bf4c532) and `v0.9.3` (patch, merge commit 0fc927f). Versions 0.2.0 to 0.9.1 are internal milestones and have no tag. No GitHub Release. Not on PyPI. Later releases (section 3): `v0.9.4` (826e90c), `v0.9.5` (1e4ea0c) and `v0.9.6` (54db3c2), all 2026-12-18.
-- Installed on the owner's machine (updated 2026-12-18): notostack 0.9.7 (unreleased, commit b662290) from the local clone, with the `secrets` extra, one `PreToolUse` hook group in `~/.claude/settings.json`, recorded in `~/.notostack/manifest.json`; the hook decision log is live (`hook_log.jsonl`, mode 0600) and `~/.notostack` is 0700. No CLAUDE.md block, no gateway, no stored secrets. Releases v0.9.4 and v0.9.5 followed this handover (section 3).
+- Installed on the owner's machine (updated 2026-12-18): notostack 0.9.7 (unreleased, commit 9db2b85) from the local clone, with the `secrets` extra, one `PreToolUse` hook group in `~/.claude/settings.json`, recorded in `~/.notostack/manifest.json`; the hook decision log is live (`hook_log.jsonl`, mode 0600) and `~/.notostack` is 0700. `~/.notostack/models.json` names one local model (`qwen2.5-coder:7b-16k`, window 16384) and the three Claude tiers. No CLAUDE.md block, no gateway, no stored secrets. Releases v0.9.4 and v0.9.5 followed this handover (section 3).
 - Undo: `notostack uninstall --yes && uv tool uninstall notostack && rm -rf ~/.notostack`. From a clone: `sh install.sh --uninstall`.
 
 ### 13.2 What is proven
@@ -348,6 +348,7 @@ Owner decisions of 2026-12-18 (DECISIONS ev): v1.0.0 only after real tests with 
 9. Phase 1.x: Codex CLI integration, CLI-Anything skill, output-prose layer, sub-agents with own context, symlinked shared rules, more gateways and local servers, ccusage integration.
 10. Done on `phase1` for v0.9.6: `install.sh` and `install.ps1` printed that uv fetches `uv_build` from PyPI during the install. With the pinned uv 0.11.23 that is not true (its built-in backend is used, nothing is fetched); with another uv, `uv_build==0.11.23` is fetched from PyPI, pinned by version, not hash. Both messages now say so.
 11. Before v1.0.0: evaluate a hash-locked requirements file for the `secrets` extra, like the gateway's lock. Today its packages are pinned by version only (DECISIONS fv). Evaluate only; building it needs the owner's decision.
+12. Known limit: local models behind the gateway and llama-swap still trust the declared `context_tokens`, so a silently cut prompt is possible there. The check for the provider `ollama` needs Ollama 0.10.0 or newer; on an older one a model without its own `num_ctx` fails every call and `run` takes the next tier (DECISIONS gh; README, Local models).
 
 ### 13.5 Criteria for v1.0.0
 
@@ -373,41 +374,42 @@ All of these, each checkable:
 - `notostack gateway status`: `not running` (exit 1) is the normal state when no gateway is installed or started
 - `notostack uninstall --dry-run`: what notostack currently owns in `~/.claude`
 
-### 13.7 Checkpoint (2026-12-18): continue from here
+### 13.7 Checkpoint (2026-12-18, second): continue from here
 
-For an agent that starts with no conversation history. Read this section, then section 11, then DECISIONS rows fb to fw. `DECISIONS.md`, `ROADMAP.md` and `local/` exist only in the owner's working copy (not in git). Row fw holds the machine details: addresses, backups, commands and running tasks. Before acting, check `git log`, `git status` and CI, because this section ages.
+For an agent that starts with no conversation history. Read this section, then section 11, then DECISIONS rows fb to gi. `DECISIONS.md`, `ROADMAP.md` and `local/` exist only in the owner's working copy (not in git). Rows fw and gh hold the machine details. Before acting, check `git log`, `git status` and CI, because this section ages.
 
-**Where it stands.** Phases: A audit, B fixes, C real install, D platforms, E measurement, F other agents. A and B are done. C is in progress. v0.9.7 is unreleased on `phase1`: `origin/phase1` is at 3e87d3f, and local commits after it are not pushed.
+**Where it stands.** Phases: A audit, B fixes, C real install, D platforms, E measurement, F other agents. A and B are done. C is done except Groq and the gateway, which wait for the owner. E is in design. v0.9.7 is unreleased on `phase1`: `origin/phase1` is at 3e87d3f (CI 14 of 14 green), and the local commits after it are **not pushed**, so the local-model guard has run on Linux only, not in CI.
 
-**Phase C, in order:**
+**Done in C:** 0.9.7 from 9db2b85 installed with the `secrets` extra, `doctor` all OK; hook live and checked (fl); Ollama limited to loopback; local model and its 16K variant fully on the GPU; `pc` profile run for real (gb); macOS gateway workflow passed (fy); guard against prompts that do not fit a local model (ge, gg); `models.json` written. Local-tier work is stopped. Its known limits are in 13.4 item 12.
 
-1. Done: 0.9.7 installed with the `secrets` extra; hook live; one live check of three subagent calls passed (fl).
-2. Now: local model `qwen2.5-coder:7b`. When it is downloaded, make a 16K-context variant, check that it stays fully on the GPU, and get one `notostack run --task-type trivial` answered by it, in a throwaway home.
-3. The owner limits Ollama to loopback with commands they run themselves. Then check the value in the override file, the listening address, and a local answer. Ask the owner to check their editor's chat.
-4. `pc` profile test: llama-swap through `gateway start --profile pc --local-port 8234`, in a throwaway home with a throwaway gateway, with no Ollama model loaded (`ollama stop` first). This is criterion 4 of 13.5.
-5. The owner creates the Groq account, switches on Zero Data Retention, and runs `notostack secret set groq`.
-6. Then propose, as one design step with its diff: the gateway install on the real machine, and the catalog entries for the local model and Groq. Install and start nothing before the owner's yes.
-7. The owner names one non-confidential project for `free_tier.json`. Until then the list stays empty. Then one answered `run` per provider, checked in the ledger.
-8. Record friction as issues, report, and stop.
+**Now: Phase E.** The design is `local/phase-e/DESIGN.md`, draft 2, with its hash in `DESIGN.sha256` (gi). It waits for the owner. After approval, still without cost: build tasks, checks and runner, hash them, show that hash, and wait for a second yes before the pilot of 3 sessions.
 
-**Approved by the owner, still open:** steps 2 and 4 above; up to 6 re-runs of the two macOS CI jobs that never got a runner (stop and report if one fails after it started); at most 3 fix-and-push cycles for the push of 3e87d3f (none used).
+**Pending, from the owner:**
 
-**Decided:** hook routes only named subagent types (fb); overshoot documented only (fe); gateway unsupported on Windows for v1.0.0 (ff); no `run` adapter for Hermes, and Codex and Hermes findings unverified until a live test (fg); free-tier allow list (fj, fn); no CLAUDE.md block on the real machine until Phase E arm C against arm B (fp); no Ollama upgrade, and Gemma only if Phase E shows local tasks failing the quality check.
+1. Approval of draft 2 and its hash.
+2. Subscription or API billing. Section 7 of the design depends on it; a change there means a new hash.
+3. The word "push" for the local commits.
+4. Result of checking their editor's chat after the Ollama change.
+5. Groq: account, Zero Data Retention switch, `notostack secret set groq`. Then propose the gateway install and the Groq catalog entry as one design step with its diff. Only when the owner says when.
+6. One non-confidential project for `free_tier.json`. Until then the list stays empty.
+7. Removing the worktree `ns-wt-local-guard` and its branch `wt/local-guard` (same commit as 9db2b85). Ask first.
+
+**Decided:** hook routes only named subagent types (fb); overshoot documented only (fe); gateway unsupported on Windows for v1.0.0 (ff); no `run` adapter for Hermes, and Codex and Hermes findings unverified until a live test (fg); free-tier allow list (fj, fn); no CLAUDE.md block on the real machine until it is measured, now in round 2 of Phase E (fp, gi); no Ollama upgrade, and Gemma only if Phase E shows local tasks failing the quality check.
 
 **Needs the owner's yes, each separately:**
 
-- Any push, merge or tag, and any commit to `phase1` whose diff the owner has not seen.
-- The gateway and `models.json` on the real machine, every entry in `free_tier.json`, and any other change to `~/.claude` or `~/.notostack` (backup and diff first).
-- Any paid or quota call: state the number of calls and the cost cap first. **Phase E: no call before the owner has the design, its hash, the call count and the cost cap.**
+- Any push, merge or tag, and any commit to `phase1` that the owner has not asked for.
+- The gateway on the real machine, every entry in `free_tier.json`, and any other change to `~/.claude` or `~/.notostack` (backup and diff first).
+- Any paid or quota call. **Phase E: no call, not even the pilot, before draft 2 and its hash are approved.**
 - Any change under `.github/`, and removing the temporary push trigger before `main` (13.5).
 - Any new dependency; building the two-secrets field for Cloudflare (fr) or the hash lock (fv).
 - Deleting anything of the owner's: branches, worktrees, backups. The locked `chat-docs` worktree belongs to another session.
 
-**Rules from the owner's brief:** tests run in throwaway homes only. Never ask for, print or log a key. Standard library only in the core, exact pins. Every decision gets a dated DECISIONS row. Scan commits for private details before a push. Say what is verified, what ran only in CI, what is stub-only and what is unverified. Sub-sessions only for tasks large enough to justify their fixed overhead (fq), with `haiku` or `sonnet` requested explicitly; review their diffs and rerun their tests.
+**Rules from the owner's brief:** tests run in throwaway homes only. Never ask for, print or log a key. Standard library only in the core, exact pins. Every decision gets a dated DECISIONS row. Scan commits for private details before a push. At most 3 CI fix-and-push cycles per item. Say what is verified, what ran only in CI, what is stub-only and what is unverified. Sub-sessions only for tasks large enough to justify their fixed overhead (fq), with `haiku` or `sonnet` requested explicitly; review their diffs and rerun their tests.
 
-**After C.** D: a Windows checklist and PowerShell check script for the owner to run; the README says plainly what ran for real. E: the design takes its inputs from fq, fs and fu and from section 14. Arms: plain; hook only; hook and CLAUDE.md block; that plus `run` with local and free tiers; a cheaper main-session model (Sonnet or opusplan); a fork skill on a cheaper model; the same small task inline. Spend is split into cache reads, cache writes and output. Headline question: what share of total spend can any option move. F: design an agent integration interface as a DECISIONS row and stop for the owner; Codex first.
+**After E.** D: a Windows checklist and PowerShell check script for the owner to run; the README says plainly what ran for real. F: design an agent integration interface as a DECISIONS row and stop for the owner; Codex first.
 
-**Review files** (in `local/review-2026-12-18/`): `plan-for-review.md` (Phase A report and plan), `doc-drift.md`, `B1.diff` to `B3.diff`, the seven patches `0001` to `0007`, `research/` (Codex, Hermes, free providers, Windows and macOS) and `repros/` (concurrency repros and findings).
+**Review files** (in `local/review-2026-12-18/`): `plan-for-review.md` (Phase A report and plan), `doc-drift.md`, `B1.diff` to `B3.diff`, the seven patches `0001` to `0007`, `local-guard/`, `research/` (Codex, Hermes, free providers, Windows and macOS) and `repros/` (concurrency repros and findings).
 
 ## 14. Measurement phase (from 2026-12-18)
 

@@ -273,7 +273,9 @@ The estimate counts four letters as one token, each digit, symbol and line end a
 
 - **Timeout:** 120 seconds, then the next tier. Raise `timeout_seconds` on a slow machine: too low a value turns a free answer into a paid one.
 
-The window checks against the real model cover the provider `ollama` only, not llama-swap or Ollama behind the gateway: there `context_tokens` is trusted.
+**Where a silent cut is still possible:** the check against the real window covers the provider `ollama` only. For local models behind the gateway and for llama-swap, `context_tokens` is trusted. If it is larger than the window the server really uses, the server may cut the prompt, and `run` returns the answer as a success. Set it to the real window.
+
+**Ollama version:** the full check needs Ollama 0.10.0 or newer. On an older one, a model with its own `num_ctx` (like the variant above) is still checked. A model without it cannot be: each call ends with "cannot confirm its context window", the answer is thrown away, and `run` takes the next tier, which may be a paid one. Before 0.1.18 no model can be checked, so every local call fails before the prompt is sent. The version numbers come from Ollama's source; only 0.21.2 was run.
 
 `notostack doctor` asks Ollama about each of these models and warns when a loaded model is not fully on the GPU, or when its window differs from `context_tokens`. It never loads a model. It does not check llama-swap or models behind the gateway.
 
