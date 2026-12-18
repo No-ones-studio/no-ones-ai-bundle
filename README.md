@@ -113,7 +113,7 @@ shows your Claude Code usage per model at list prices and the hook's decisions. 
 
 ### Step 7 (optional). Local and free models
 
-- Local: install Ollama, pull a model, and add it to `~/.notostack/models.json` (example under "Running a task"). Then `notostack run --task-type explain "..."` routes small tasks to it.
+- Local: install Ollama, pull a model, give it a known context window, and add it to `~/.notostack/models.json` (see "Local models"). Then `notostack run --task-type explain "..."` routes small tasks to it.
 - Free cloud APIs and a single local endpoint: the LiteLLM gateway (Linux and macOS). Install it with `notostack install --only gateway` (it shows the license and asks), store keys with `notostack secret set NAME` (needs the `--secrets` install option), and run `notostack gateway start`. See "Gateway" and "Secrets" below.
 
 ### Step 8. Keep it up to date
@@ -188,7 +188,7 @@ Exit codes: `0` success, `1` runtime error (bad catalog or rules file, lock time
 
 Data files:
 
-- `models.json` entries: `{id, tier, provider, context_tokens?, limits?: {requests_per_window?, tokens_per_window?, window_seconds?}}`. The shipped file has only the `haiku`, `sonnet` and `opus` aliases. Put `local` and `free` models in `<home>/models.json`.
+- `models.json` entries: `{id, tier, provider, context_tokens?, timeout_seconds?, limits?: {requests_per_window?, tokens_per_window?, window_seconds?}}`. `timeout_seconds` is how long `run` waits for an answer (default 120 for `local`, 300 for the other tiers). The shipped file has only the `haiku`, `sonnet` and `opus` aliases. Put `local` and `free` models in `<home>/models.json`.
 - `rules.json` is `{"rules": [...], "subagents": {...}}`. Rule entries: `{id, task_type, max_size_tokens?, min_tier}`. Order matters and the first match wins. A size equal to `max_size_tokens` matches. `subagents` maps a Claude Code subagent type to a task type; a type it does not name is not routed (see Claude Code hook). A `"*"` entry, required before v0.9.7, is accepted and has no effect. Without `subagents`, or as a bare list of rules (the format before v0.5.0), the file uses the shipped `subagents` table.
 - A file at `<home>/models.json` or `<home>/rules.json` replaces the shipped file whole, with no merging. An override of `models.json` therefore needs the Claude aliases too if you want them. `<home>` is `$NOTOSTACK_HOME` or `~/.notostack`.
 
@@ -238,16 +238,36 @@ echo "explain this stack trace" | notostack run --task-type explain --json -
 
 A model's `provider` picks the adapter. Providers are listed in `providers.json` as `{"name": "base URL"}` or `{"name": {"base_url": ..., "api_key_file": "path relative to <home>"}}`. The shipped file has `ollama` at `http://127.0.0.1:11434/v1` and `litellm` (the gateway) at `http://127.0.0.1:4000/v1` with key file `gateway/master.key`. A file at `<home>/providers.json` replaces it whole. Every provider speaks the OpenAI-compatible `/chat/completions` API. Base URLs must be on localhost (`localhost` or a loopback IP). notostack ignores `http_proxy` and does not follow redirects, so requests never leave the machine. Remote free APIs are reached only through a local gateway.
 
-Example `<home>/models.json` for a local Ollama model (keep the Claude aliases if you want them):
+Exit codes for `run`: `0` success, `1` every attempt failed or nothing above the failed tier could take the task (also bad data files, lock timeout), `2` usage error or empty prompt, `3` no route at the first attempt.
+
+## Local models
+
+Ollama does not give a model the context window it was trained for. Below 24 GB of GPU memory it uses 4096 tokens unless the model says otherwise, and it **cuts a longer prompt without an error**. So make a variant with a fixed window, and declare the same number in `models.json`. For a 12 GB GPU:
+
+```
+ollama pull qwen2.5-coder:7b
+printf 'FROM qwen2.5-coder:7b\nPARAMETER num_ctx 16384\n' > Modelfile
+ollama create qwen2.5-coder:7b-16k -f Modelfile
+```
+
+`<home>/models.json` (it replaces the shipped file, so keep the Claude aliases you want):
 
 ```
 [
-  {"id": "qwen2.5-coder:7b", "tier": "local", "provider": "ollama", "context_tokens": 32000},
-  {"id": "haiku", "tier": "haiku", "provider": "anthropic"}
+  {"id": "qwen2.5-coder:7b-16k", "tier": "local", "provider": "ollama", "context_tokens": 16384},
+  {"id": "haiku", "tier": "haiku", "provider": "anthropic"},
+  {"id": "sonnet", "tier": "sonnet", "provider": "anthropic"},
+  {"id": "opus", "tier": "opus", "provider": "anthropic"}
 ]
 ```
 
-Exit codes for `run`: `0` success, `1` every attempt failed or nothing above the failed tier could take the task (also bad data files, lock timeout), `2` usage error or empty prompt, `3` no route at the first attempt.
+How `run` protects you, for a local model with `context_tokens`:
+
+- **Before the call:** a prompt that is estimated not to fit is not sent. `run` says so and takes the next tier, **which may be a paid Claude tier**, or fails when there is none. `--size` does not switch this off. The estimate counts each digit, symbol and line end as one token, four letters as one, and three bytes of other scripts as one. On 16 kinds of text and three tokenizers it gave 0.5 to 2.1 times the real count: about a third too high for English and up to two thirds too high for code, so a prompt that only just fits may be passed on; too low for base64, emoji and Persian.
+- **After the call:** if the model reports more tokens for prompt and answer than the window holds, part of the prompt was lost. The answer is thrown away, the call is counted, and `run` goes on as above. The same happens when the server says the answer was cut off. This needs `context_tokens` to be the real window.
+- **Timeout:** 120 seconds, then the next tier. Raise `timeout_seconds` on a slow machine: too low a value turns a free answer into a paid one.
+
+`notostack doctor` asks Ollama about each of these models and warns when a loaded model is not fully on the GPU, or when its window differs from `context_tokens`. It never loads a model. It does not check llama-swap or models behind the gateway.
 
 ## Claude tiers
 
@@ -378,7 +398,7 @@ uv run python -m unittest discover -s tests
 - Consent accepted by `notostack consent` alone is not persisted. The gateway install, through `notostack install`, records consent in its manifest entry.
 - `notostack install --accept-license TOOL` is repeatable; today the only tool is `litellm`. `notostack consent` still does not persist anything on its own.
 - The tool registry lists one tool, `litellm` 1.110.1. The CI wheel job checks that `tools.json`, `models.json`, `rules.json` and `providers.json` are in the installed wheel. It also checks `shared_rules.md` and both gateway lock files.
-- `notostack doctor` reads the environment only, with no network. Its probes are `uv --version`, `claude --version`, `claude --help`, and `node --version` only when a registered tool needs Node. It also checks that the recorded hook is still in `settings.json` and that its Python exists, and, when the gateway is installed, whether it runs. The only write: like `gateway status`, it removes the leftover key and state files of a gateway that has died. A missing `claude` is a warning, never a failure.
+- `notostack doctor` reads the environment only. Its one kind of request goes to Ollama on localhost, and only when `models.json` has a local model of the provider `ollama` (see Local models). Its probes are `uv --version`, `claude --version`, `claude --help`, and `node --version` only when a registered tool needs Node. It also checks that the recorded hook is still in `settings.json` and that its Python exists, and, when the gateway is installed, whether it runs. The only write: like `gateway status`, it removes the leftover key and state files of a gateway that has died. A missing `claude` is a warning, never a failure.
 - The manifest path is `$NOTOSTACK_HOME/manifest.json`, or `~/.notostack/manifest.json` when `NOTOSTACK_HOME` is unset. `secret set` and `secret delete` write the `secrets` list. The gateway install and uninstall functions write the `litellm` tool entry.
 - `install.sh` and `install.ps1` install notostack without the `secrets` extra unless you pass `--secrets` (`-Secrets`). With it, a source path containing `%`, `#` or `?` is refused. `install.ps1 -Secrets` and the PowerShell plan were not run on Linux; CI runs them.
 - `keyrings.cryptfile` 1.3.9 is the latest release (2022-11-20). It works on Python 3.10 to 3.14 in our tests, but upstream releases are rare.
@@ -397,7 +417,7 @@ uv run python -m unittest discover -s tests
 - The ledger is local to one machine and one `<home>`. `notostack run` records each call automatically. Usage made outside `notostack run` is not seen unless passed to `ledger record`. A provider that omits `usage.total_tokens` is recorded with 0 tokens.
 - The chat pack is text only. Its model-choice table uses rough sizes (2,000 and 100,000 tokens) and the untuned thresholds of `rules.json`, and a test keeps it equal to the router's answer. It says nothing about plan limits, caching or how Projects store files, because those were not verified.
 - Claude tier calls: `cost_usd` is a list-price estimate, not billing. A failed Claude attempt is counted only when its output carried usage data (see Claude tiers); a call that returned nothing usable is not counted, even if tokens were spent. A model mismatch and a real `is_error` result were tested with a stub only. The adapter sends one message with no tools and waits up to 300 seconds. Login through `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` in the environment does not work, because the child environment is scrubbed (use `claude auth login`). On Windows the adapter also passes `SYSTEMROOT`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP`; whether that is enough for `claude` there is unverified, as is macOS Keychain access.
-- `run` sends one user message and waits up to 300 seconds. There is no streaming and no conversation history.
+- `run` sends one user message and waits up to 120 seconds for a local model and 300 for the others (`timeout_seconds` changes it). There is no streaming and no conversation history.
 - Header-reported remaining values are used until their reset time. Without a reset time they expire 60 seconds after they were recorded. `retry-after` blocks the model until it passes.
 - Windows are fixed, not sliding. A per-window request or token limit without `window_seconds` is rejected. A model with no limits and no header data is treated as unlimited.
 - If the clock goes backwards, the window resets instead of using a negative elapsed time.
