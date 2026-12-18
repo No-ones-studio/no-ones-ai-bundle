@@ -352,7 +352,7 @@ All of these, each checkable:
 1. Real use: installed on the owner's real Claude Code setup for at least 4 weeks, with no open data-loss or security bug.
 2. Value: either (a) one measured saving, a before and after comparison on the same set of tasks with token and cost numbers recorded in DECISIONS, or (b) an explicit owner decision in DECISIONS that stable plumbing is the product, with the README headline saying so.
 3. macOS gateway run for real: LiteLLM 1.110.1 on macOS arm64 passes the live handoff check of DECISIONS ek.
-4. The `pc` profile (llama-swap) run once for real, with one `run` answered through it.
+4. The `pc` profile (llama-swap) run once for real, with one `run` answered through it. Met on 2026-12-18, Linux x86_64 (DECISIONS gb).
 5. Claude Code on macOS or Windows run once with the hook, or the README says plainly that the hook is verified on Linux only.
 6. `notostack doctor` passes its `claude` check with the Claude Code in use at the time of the tag, and the hook and adapter were rechecked on it (there is no version constant to match: DECISIONS ev).
 7. CI is green on every job on the tag commit, and the fresh-visitor check (clone, README commands, undo) is repeated on it.
