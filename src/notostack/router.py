@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from notostack.catalog import TASK_TYPES, TIERS, CatalogError, Model, Rule
+from notostack.catalog import LOCAL_TIER, TASK_TYPES, TIERS, CatalogError, Model, Rule
 from notostack.ledger import Ledger, Remaining, remaining
 
 SKIP_NO_MODELS = "no models"
@@ -103,8 +103,12 @@ def route(
     now: float,
     min_tier: str | None = None,
     free_allowed: bool = True,
+    prompt_tokens: int = 0,
 ) -> Decision:
-    """``free_allowed`` is whether the caller may send this task to a free model (see free_tier.is_allowed)."""
+    """``free_allowed`` is whether the caller may send this task to a free model (see free_tier.is_allowed).
+
+    ``prompt_tokens`` is what the prompt itself may need. A local model must have room for it too, because a local
+    server may cut a prompt that is too long without saying so."""
     if task_type not in TASK_TYPES:
         raise RouteError(f"unknown task type {task_type!r}; expected one of {list(TASK_TYPES)}")
     if isinstance(size_tokens, bool) or not isinstance(size_tokens, int) or size_tokens < 0:
@@ -119,7 +123,8 @@ def route(
         if tier == FREE_TIER and models and not free_allowed:
             skipped.append((tier, SKIP_NOT_ALLOWED))
             continue
-        chosen, why = _pick(models, size_tokens, ledger, now)
+        needed = max(size_tokens, prompt_tokens) if tier == LOCAL_TIER else size_tokens
+        chosen, why = _pick(models, needed, ledger, now)
         if chosen is not None:
             return Decision(tier, chosen.id, _describe(rule, skipped), tuple(skipped))
         skipped.append((tier, why))

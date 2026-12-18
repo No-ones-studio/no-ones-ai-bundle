@@ -17,12 +17,14 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 from urllib.parse import urlsplit
 
-from notostack.catalog import read_data
+from notostack.catalog import TIMEOUT_SECONDS, load_models, read_data
 
 PROVIDERS_FILENAME = "providers.json"
 CHAT_PATH = "/chat/completions"
-# ponytail: one fixed timeout; local generation on a slow machine is the ceiling. Make it per-provider if needed.
-REQUEST_TIMEOUT_SECONDS = 300.0
+# For a model the catalog does not name. Each answer arrives in one piece, so this bounds the whole call.
+REQUEST_TIMEOUT_SECONDS = float(TIMEOUT_SECONDS)
+# Why the model stopped, when it was not done: it ran out of context or reached an output limit.
+CUT_OFF = "length"
 ALLOWED_SCHEMES = frozenset({"http", "https"})
 LOCALHOST_NAMES = frozenset({"localhost"})
 PROVIDER_FIELDS = frozenset({"base_url", "api_key_file"})
@@ -157,7 +159,8 @@ def local_opener(check: Callable[[], bool] | None = None) -> urllib.request.Open
 def _parse_completion(body: bytes, requested: str, headers: Mapping[str, str]) -> Completion:
     try:
         data = json.loads(body)
-        text = data["choices"][0]["message"]["content"]
+        choice = data["choices"][0]
+        text = choice["message"]["content"]
     except (ValueError, KeyError, IndexError, TypeError) as exc:
         raise AdapterError(f"malformed response: {exc}", headers) from exc
     if not isinstance(text, str):
@@ -166,12 +169,15 @@ def _parse_completion(body: bytes, requested: str, headers: Mapping[str, str]) -
     tokens = usage.get("total_tokens")
     lowered = {key.lower(): value for key, value in headers.items()}
     model = lowered.get(ACTUAL_MODEL_HEADER) or data.get("model")
-    return Completion(
+    completion = Completion(
         text=text,
         model=model if isinstance(model, str) and model else requested,
         tokens=tokens if isinstance(tokens, int) and not isinstance(tokens, bool) and tokens >= 0 else 0,
         headers=headers,
     )
+    if choice.get("finish_reason") == CUT_OFF:
+        raise AdapterError("the answer was cut off (finish_reason: length)", headers, completion)
+    return completion
 
 
 def _read_key(path: Path) -> str:
@@ -197,9 +203,15 @@ def _gateway_credential(home: Path, url: str) -> tuple[str, Callable[[], bool]]:
 
 
 def openai_compatible(
-    base_url: str, timeout: float | None = None, api_key_file: Path | None = None, gateway_home: Path | None = None
+    base_url: str,
+    timeout: float = REQUEST_TIMEOUT_SECONDS,
+    api_key_file: Path | None = None,
+    gateway_home: Path | None = None,
+    timeouts: Mapping[str, float] | None = None,
 ) -> Adapter:
-    """Adapter for an OpenAI-compatible chat endpoint on localhost (Ollama, LiteLLM proxy)."""
+    """Adapter for an OpenAI-compatible chat endpoint on localhost (Ollama, LiteLLM proxy).
+
+    ``timeouts`` is seconds per model id; ``timeout`` is for a model it does not name."""
     if not is_loopback_url(base_url):
         raise ProviderConfigError(f"refusing non-localhost provider URL {base_url!r}")
     url = base_url.rstrip("/") + CHAT_PATH
@@ -215,8 +227,7 @@ def openai_compatible(
             headers["Authorization"] = f"Bearer {_read_key(api_key_file)}"
         request = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
         try:
-            wait = REQUEST_TIMEOUT_SECONDS if timeout is None else timeout
-            with local_opener(check).open(request, timeout=wait) as response:
+            with local_opener(check).open(request, timeout=(timeouts or {}).get(model_id, timeout)) as response:
                 headers = dict(response.headers.items())
                 body = response.read()
         except urllib.error.HTTPError as exc:
@@ -232,12 +243,14 @@ def openai_compatible(
 def build_adapters(home: Path) -> dict[str, Adapter]:
     from notostack.claude_adapter import claude_cli  # imported here: it needs this module's types
 
+    timeouts = {model.id: model.timeout for model in load_models(home)}
+
     def adapter(provider: Provider) -> Adapter:
         if provider.api_key_file is None:
-            return openai_compatible(provider.base_url)
+            return openai_compatible(provider.base_url, timeouts=timeouts)
         if PurePosixPath(provider.api_key_file).as_posix().lower() == GATEWAY_KEY_FILE:
-            return openai_compatible(provider.base_url, gateway_home=home)
-        return openai_compatible(provider.base_url, api_key_file=home / provider.api_key_file)
+            return openai_compatible(provider.base_url, gateway_home=home, timeouts=timeouts)
+        return openai_compatible(provider.base_url, api_key_file=home / provider.api_key_file, timeouts=timeouts)
 
     built = {name: adapter(provider) for name, provider in load_providers(home).items()}
-    return {**built, "anthropic": claude_cli(home)}
+    return {**built, "anthropic": claude_cli(home, timeouts=timeouts)}

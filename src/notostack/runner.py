@@ -5,20 +5,24 @@ for at most ``max_attempts`` calls.
 """
 
 import math
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from notostack.adapters import Adapter, AdapterError, Completion
-from notostack.catalog import Model, load_models, load_rules
+from notostack.catalog import LOCAL_TIER, Model, load_models, load_rules
 from notostack.free_tier import FREE_TIER_FILENAME, current_project, is_allowed
 from notostack.ledger import LEDGER_FILENAME, LedgerTooNew, Warn, load_ledger, record, warn_stderr
-from notostack.router import FREE_TIER, SKIP_NOT_ALLOWED, NoRoute, next_tier, route
+from notostack.router import FREE_TIER, SKIP_NONE_FIT, SKIP_NOT_ALLOWED, NoRoute, next_tier, route
 
 DEFAULT_MAX_ATTEMPTS = 3
 # ponytail: 4 characters per token is a rough estimate; callers that know the size pass it.
 CHARS_PER_TOKEN = 4
+BYTES_PER_TOKEN = 3  # for text that is not ASCII
+WORDS = re.compile(r"[A-Za-z]+")
+SINGLES = re.compile(r"[!-@\[-`{-~\n]")  # ASCII digits, symbols and line ends
 
 
 class TaskFailed(Exception):
@@ -47,7 +51,30 @@ class RunResult:
 
 
 def estimate_tokens(prompt: str) -> int:
+    """The task size for the routing rules."""
     return math.ceil(len(prompt) / CHARS_PER_TOKEN)
+
+
+def estimate_prompt_tokens(prompt: str) -> int:
+    """What the prompt may need in a context window. ``estimate_tokens`` is far too low for digits, code and other
+    scripts: there a digit or a symbol is a token of its own.
+
+    ponytail: still an estimate (0.5 to 2.1 times the real count on 16 kinds of text, DECISIONS ge). Too low is caught
+    after the call, see ``_check_window``; an exact count needs each model's tokenizer."""
+    words = sum(math.ceil(len(word) / CHARS_PER_TOKEN) for word in WORDS.findall(prompt))
+    other = sum(len(char.encode("utf-8", "replace")) for char in prompt if not char.isascii())
+    return words + len(SINGLES.findall(prompt)) + math.ceil(other / BYTES_PER_TOKEN)
+
+
+def _check_window(model: Model, completion: Completion) -> None:
+    """Ollama drops the start of a prompt that does not fit, or that no longer fits while it answers, and still
+    reports success. The tokens it counted are then more than the window."""
+    window = model.context_tokens
+    if model.tier == LOCAL_TIER and window is not None and completion.tokens > window:
+        raise AdapterError(
+            f"prompt and answer took {completion.tokens} tokens, more than its context window of {window}, "
+            "so part of the prompt was lost", completion.headers, completion,
+        )
 
 
 def _record_usage(
@@ -94,27 +121,45 @@ def run_task(
     ledger_path = home / LEDGER_FILENAME
     has_free = any(model.tier == FREE_TIER for model in catalog)
     free_allowed = has_free and is_allowed(home, project or current_project(), warn)
-    told = False
+    prompt_tokens = estimate_prompt_tokens(prompt)
+    told: set[str] = set()
+
+    def tell_skipped(skipped: Sequence[tuple[str, str]]) -> None:
+        reasons = {
+            (FREE_TIER, SKIP_NOT_ALLOWED): f"free tier not used: this project is not in {home / FREE_TIER_FILENAME}",
+            (LOCAL_TIER, SKIP_NONE_FIT): (
+                f"local tier not used: the task needs about {max(size, prompt_tokens)} tokens, "
+                "more than the context window of every local model"
+            ),
+        }
+        for pair, text in reasons.items():
+            if pair in skipped and text not in told:
+                told.add(text)
+                warn(text)
+
     attempts: list[Attempt] = []
     floor: str | None = None
     while len(attempts) < max_attempts:
         try:
             decision = route(
-                task_type, size, catalog, rules, load_ledger(ledger_path, warn), clock(), floor, free_allowed
+                task_type, size, catalog, rules, load_ledger(ledger_path, warn), clock(), floor, free_allowed,
+                prompt_tokens,
             )
         except NoRoute as exc:
+            tell_skipped(exc.skipped)
             if not attempts:
                 raise
             raise TaskFailed(f"no higher tier to escalate to: {exc.reason}", tuple(attempts)) from exc
-        if not told and (FREE_TIER, SKIP_NOT_ALLOWED) in decision.skipped:
-            warn(f"free tier not used: this project is not in {home / FREE_TIER_FILENAME}")
-            told = True
+        tell_skipped(decision.skipped)
+        if attempts:
+            warn(f"trying {decision.model_id} ({decision.tier}) instead")
         model = by_id[decision.model_id]
         adapter = adapters.get(model.provider)
         try:
             if adapter is None:
                 raise AdapterError(f"no adapter for provider {model.provider!r}")
             completion = adapter(model.id, prompt)
+            _check_window(model, completion)
         except AdapterError as exc:
             answered = exc.completion
             if exc.headers is not None or answered is not None:

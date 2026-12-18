@@ -8,12 +8,17 @@ from typing import Any
 TIERS = ("local", "free", "haiku", "sonnet", "opus")
 TASK_TYPES = ("trivial", "explain", "edit", "debug", "review", "refactor", "design")
 CLAUDE_TIERS = ("haiku", "sonnet", "opus")
+LOCAL_TIER = "local"
+# Local: a cold load plus 4,000 tokens of output took about 66 s on a 12 GB GPU; a stuck model must not hold `run`
+# for minutes. Too short would turn a free answer into a paid one (DECISIONS gc).
+LOCAL_TIMEOUT_SECONDS = 120
+TIMEOUT_SECONDS = 300
 RULES_SECTIONS = frozenset({"rules", "subagents"})
 # Catch-all key that rules.json files before v0.9.7 had to have. Accepted and ignored: an unnamed type is not routed.
 OTHER_SUBAGENTS = "*"
 MODELS_FILENAME = "models.json"
 RULES_FILENAME = "rules.json"
-MODEL_FIELDS = frozenset({"id", "tier", "provider", "context_tokens", "limits", "upstream", "secret"})
+MODEL_FIELDS = frozenset({"id", "tier", "provider", "context_tokens", "limits", "upstream", "secret", "timeout_seconds"})
 MODEL_REQUIRED = frozenset({"id", "tier", "provider"})
 LIMIT_FIELDS = frozenset({"requests_per_window", "tokens_per_window", "window_seconds"})
 RULE_FIELDS = frozenset({"id", "task_type", "max_size_tokens", "min_tier"})
@@ -43,6 +48,14 @@ class Model:
     # Gateway only: the model name upstream (LiteLLM form for free APIs) and the secret holding its API key.
     upstream: str | None = None
     secret: str | None = None
+    timeout_seconds: int | None = None
+
+    @property
+    def timeout(self) -> int:
+        """Seconds to wait for an answer."""
+        if self.timeout_seconds is not None:
+            return self.timeout_seconds
+        return LOCAL_TIMEOUT_SECONDS if self.tier == LOCAL_TIER else TIMEOUT_SECONDS
 
 
 @dataclass(frozen=True)
@@ -111,6 +124,7 @@ def _parse_model(value: Any, index: int) -> Model:
         limits=limits,
         upstream=_text(entry["upstream"], f"{where}.upstream") if "upstream" in entry else None,
         secret=_text(entry["secret"], f"{where}.secret") if "secret" in entry else None,
+        timeout_seconds=_optional_int(entry, "timeout_seconds", where, 1),
     )
 
 
