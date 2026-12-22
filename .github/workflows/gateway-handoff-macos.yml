@@ -5,10 +5,6 @@ name: Gateway live handoff (macOS)
 
 on:
   workflow_dispatch:
-  # TEMPORARY: GitHub offers the manual trigger only for a file on main. Remove before merging to main.
-  push:
-    branches: [phase1]
-    paths: [.github/workflows/gateway-handoff-macos.yml]
 
 permissions:
   contents: read
