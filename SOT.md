@@ -309,7 +309,7 @@ Phase 1 is complete on the roadmap and released as the public beta v0.9.2, with 
 ### 13.1 Released and installed
 
 - Released: tag `v0.9.2` (public beta, merge commit bf4c532) and `v0.9.3` (patch, merge commit 0fc927f). Versions 0.2.0 to 0.9.1 are internal milestones and have no tag. No GitHub Release. Not on PyPI. Later releases (section 3): `v0.9.4` (826e90c), `v0.9.5` (1e4ea0c) and `v0.9.6` (54db3c2), all 2026-12-18.
-- Installed on the owner's machine (updated 2026-12-18): notostack 0.9.7 (unreleased, commit 9db2b85) from the local clone, with the `secrets` extra, one `PreToolUse` hook group in `~/.claude/settings.json`, recorded in `~/.notostack/manifest.json`; the hook decision log is live (`hook_log.jsonl`, mode 0600) and `~/.notostack` is 0700. `~/.notostack/models.json` names one local model (`qwen2.5-coder:7b-16k`, window 16384) and the three Claude tiers. No CLAUDE.md block, no gateway, no stored secrets. Releases v0.9.4 and v0.9.5 followed this handover (section 3).
+- Installed on the owner's machine (updated 2026-12-18): notostack 0.9.7 (unreleased, commit 9db2b85) from the local clone, with the `secrets` extra, one `PreToolUse` hook group in `~/.claude/settings.json`, recorded in `~/.notostack/manifest.json`; the hook decision log is live (`hook_log.jsonl`, mode 0600) and `~/.notostack` is 0700. No CLAUDE.md block, no gateway, no stored secrets. Releases v0.9.4 and v0.9.5 followed this handover (section 3).
 - Undo: `notostack uninstall --yes && uv tool uninstall notostack && rm -rf ~/.notostack`. From a clone: `sh install.sh --uninstall`.
 
 ### 13.2 What is proven
@@ -363,7 +363,7 @@ All of these, each checkable:
 7. CI is green on every job on the tag commit, and the fresh-visitor check (clone, README commands, undo) is repeated on it.
 8. O7 is settled (keep or rename) and the backlog items in 13.4 numbered 1 are closed or consciously deferred.
 
-**Before any merge to `main` (every release, not only v1.0.0):** remove the temporary `push` trigger from `.github/workflows/gateway-handoff-macos.yml`. Check: `grep -nE '^  (push|pull_request)' .github/workflows/gateway-handoff-macos.yml` prints nothing (DECISIONS fo).
+**Before any merge to `main` (every release, not only v1.0.0):** `.github/workflows/gateway-handoff-macos.yml` must have no `push` trigger (the temporary one was removed on 2026-12-22). Check: `grep -nE '^  (push|pull_request)' .github/workflows/gateway-handoff-macos.yml` prints nothing (DECISIONS fo).
 
 **macOS, run for real on 2026-12-18 (commit 3e87d3f):** the macOS gateway workflow passed on a GitHub `macos-latest` arm64 runner with LiteLLM 1.110.1 and a stub model server, which meets criterion 3 for that commit. It took several re-runs to get a runner. All 14 CI jobs passed, macOS on Python 3.10, 3.12 and 3.14 included. Not covered: a real model or provider behind the gateway on macOS, and Claude Code on macOS.
 
@@ -376,34 +376,24 @@ All of these, each checkable:
 
 ### 13.7 Checkpoint (2026-12-18, second): continue from here
 
-For an agent that starts with no conversation history. Read this section, then section 11, then DECISIONS rows fb to gj. `DECISIONS.md`, `ROADMAP.md` and `local/` exist only in the owner's working copy (not in git). Rows fw and gh hold the machine details. Before acting, check `git log`, `git status` and CI, because this section ages.
+For an agent that starts with no conversation history. In the owner's working copy, start with `HANDOFF.md` (not in git), which is newer and more detailed. Read this section, then section 11, then DECISIONS rows fb to gl. `DECISIONS.md`, `ROADMAP.md` and `local/` exist only in the owner's working copy (not in git). Before acting, check `git log`, `git status` and CI, because this section ages.
 
-**Where it stands.** Phases: A audit, B fixes, C real install, D platforms, E measurement, F other agents. A and B are done. C is done except Groq and the gateway, which wait for the owner. E is in design. v0.9.7 is unreleased on `phase1`: `origin/phase1` is at 3e87d3f (CI 14 of 14 green), and the local commits after it are **not pushed**, so the local-model guard has run on Linux only, not in CI.
+**Where it stands.** Phases: A audit, B fixes, C real install, D platforms, E measurement, F other agents. A and B are done. C is done except Groq and the gateway. E has its kit built and waits for the pilot. v0.9.7 is unreleased and pushed to `origin/phase1` (2026-12-22). The local-model guard's tests pass in CI on Linux, Windows and macOS (macOS on Python 3.10 and 3.12).
 
-**Done in C:** 0.9.7 from 9db2b85 installed with the `secrets` extra, `doctor` all OK; hook live and checked (fl); Ollama limited to loopback; local model and its 16K variant fully on the GPU; `pc` profile run for real (gb); macOS gateway workflow passed (fy); guard against prompts that do not fit a local model (ge, gg); `models.json` written. Local-tier work is stopped. Its known limits are in 13.4 item 12.
+**Done in C:** 0.9.7 from 9db2b85 installed with the `secrets` extra, `doctor` all OK; hook live and checked (fl); `pc` profile run for real (gb); macOS gateway workflow passed (fy); guard against prompts that do not fit a local model (ge, gg). Local-tier work is stopped. Its known limits are in 13.4 item 12.
 
-**Now: Phase E.** The design is `local/phase-e/DESIGN.md`, draft 3, with its hash in `DESIGN.sha256` (gj). It waits for the owner. After approval, still without cost: build tasks, checks and runner, hash them, show that hash, and wait for a second yes before the pilot of 3 sessions.
+**Now: Phase E.** The design (`local/phase-e/DESIGN.md`, draft 3) and the kit of tasks, checks, runner and proxy are approved, with their hashes (gk, gl). Billing is the subscription. The owner starts the pilot of 3 sessions; its results are reported and do not count in the main results. The main run needs its own yes. No model call has been made yet.
 
-**Pending, from the owner:**
-
-1. Approval of draft 3 and its hash.
-2. Subscription or API billing. Section 7 of the design depends on it; both cases are fixed there, so naming one needs no new hash.
-3. The word "push" for the local commits.
-4. Result of checking their editor's chat after the Ollama change.
-5. Groq: account, Zero Data Retention switch, `notostack secret set groq`. Then propose the gateway install and the Groq catalog entry as one design step with its diff. Only when the owner says when.
-6. One non-confidential project for `free_tier.json`. Until then the list stays empty.
-7. Removing the worktree `ns-wt-local-guard` and its branch `wt/local-guard` (same commit as 9db2b85). Ask first.
-
-**Decided:** hook routes only named subagent types (fb); overshoot documented only (fe); gateway unsupported on Windows for v1.0.0 (ff); no `run` adapter for Hermes, and Codex and Hermes findings unverified until a live test (fg); free-tier allow list (fj, fn); no CLAUDE.md block on the real machine until it is measured, now in round 2 of Phase E (fp, gi); no Ollama upgrade, and Gemma only if Phase E shows local tasks failing the quality check.
+**Decided:** hook routes only named subagent types (fb); overshoot documented only (fe); gateway unsupported on Windows for v1.0.0 (ff); no `run` adapter for Hermes, and Codex and Hermes findings unverified until a live test (fg); free-tier allow list (fj, fn); no CLAUDE.md block on the real machine until it is measured, now in round 2 of Phase E (fp, gi).
 
 **Needs the owner's yes, each separately:**
 
 - Any push, merge or tag, and any commit to `phase1` that the owner has not asked for.
 - The gateway on the real machine, every entry in `free_tier.json`, and any other change to `~/.claude` or `~/.notostack` (backup and diff first).
 - Any paid or quota call. **Phase E: no call, not even the pilot, before draft 3 and its hash are approved, and the pilot needs its own yes after that.**
-- Any change under `.github/`, and removing the temporary push trigger before `main` (13.5).
+- Any change under `.github/`.
 - Any new dependency; building the two-secrets field for Cloudflare (fr) or the hash lock (fv).
-- Deleting anything of the owner's: branches, worktrees, backups. The locked `chat-docs` worktree belongs to another session.
+- Deleting anything of the owner's: branches, worktrees, backups.
 
 **Rules from the owner's brief:** tests run in throwaway homes only. Never ask for, print or log a key. Standard library only in the core, exact pins. Every decision gets a dated DECISIONS row. Scan commits for private details before a push. At most 3 CI fix-and-push cycles per item. Say what is verified, what ran only in CI, what is stub-only and what is unverified. Sub-sessions only for tasks large enough to justify their fixed overhead (fq), with `haiku` or `sonnet` requested explicitly; review their diffs and rerun their tests.
 
