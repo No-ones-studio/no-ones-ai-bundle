@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from notostack import claude_hooks, gateway, handoff, shared_rules
+from notostack import ccusage, claude_hooks, gateway, handoff, shared_rules
 from notostack.agents import AGENTS, CLAUDE_CODE, CODEX, CODEX_OVERRIDE, Agent, agent_root, found_agents, missing_message
 from notostack.consent import has_consent, is_accepted_answer, license_lines
 from notostack.doctor import render_text, run_checks
@@ -41,18 +41,20 @@ HOOK_ITEM = "hook"
 RULES_ITEM = "rules"
 GATEWAY_ITEM = "gateway"
 HANDOFF_ITEM = "handoff"
+CCUSAGE_ITEM = "ccusage"
 COMPONENTS = {  # every item, in the order of the menu, with what the menu says about it
     HOOK_ITEM: "routing hook: sets the model of some Claude Code subagents",
     RULES_ITEM: "rules block: advice in each agent's own instructions file",
     GATEWAY_ITEM: "gateway to local and free models (third party: LiteLLM; about 700 MB)",
     HANDOFF_ITEM: "idle handoff: two Claude Code plugins (one is third party)",
+    CCUSAGE_ITEM: "ccusage: Codex CLI and Hermes usage in `notostack report` (third party)",
 }
 ONLY_CHOICES = tuple(COMPONENTS)
 DEFAULT_ITEMS = (HOOK_ITEM, RULES_ITEM)
-LICENSED_ITEMS = {GATEWAY_ITEM: GATEWAY_TOOL, HANDOFF_ITEM: handoff.TOOL}
+LICENSED_ITEMS = {GATEWAY_ITEM: GATEWAY_TOOL, HANDOFF_ITEM: handoff.TOOL, CCUSAGE_ITEM: ccusage.TOOL}
 CLAUDE_ONLY_ITEMS = frozenset({HOOK_ITEM, HANDOFF_ITEM})
 HANDLED_ERRORS = (
-    claude_hooks.HooksError, shared_rules.SharedRulesError, GatewayError, handoff.HandoffError, SecretsError,
+    claude_hooks.HooksError, shared_rules.SharedRulesError, GatewayError, handoff.HandoffError, ccusage.CcusageError, SecretsError,
     ValueError, OSError,
 )
 
@@ -69,8 +71,8 @@ class Item:
 
 def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     install = subcommands.add_parser(
-        "install", help="set up the agents found here: the routing hook, the rules block and, optionally, the gateway "
-                        "and the idle handoff",
+        "install", help="set up the agents found here: the routing hook, the rules block and, optionally, the gateway, "
+                        "the idle handoff and ccusage",
     )
     install.add_argument(
         "--agent", action="append", default=[], choices=tuple(AGENTS), metavar="AGENT",
@@ -84,7 +86,7 @@ def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser
     )
     install.add_argument(
         "--accept-license", action="append", default=[], metavar="TOOL",
-        help="accept a tool's license and install it (repeatable; today: litellm, auto-handoff)",
+        help="accept a tool's license and install it (repeatable; today: litellm, auto-handoff, ccusage)",
     )
     install.add_argument(
         "--only", action="append", default=[], choices=ONLY_CHOICES, metavar="ITEM",
@@ -154,8 +156,11 @@ def _set_up_before(home: Path, claude: Path, agent: Agent) -> bool:
     return agent_root(agent, claude) / agent.rules_file in shared_rules.recorded_paths(read_manifest(home))
 
 
-def _choose_agents(ctx: "Context", names: list[str], asks: bool) -> tuple[Agent, ...]:
-    """The agents to set up: the ones named, or chosen from those found. Raises when a named one is missing."""
+def _choose_agents(ctx: "Context", names: list[str], asks: bool, matters: bool) -> tuple[Agent, ...]:
+    """The agents to set up: the ones named, or chosen from those found. Raises when a named one is missing.
+
+    ``matters`` is false when no wanted item differs per agent: then nothing is asked or said about agents.
+    """
     claude = ctx.claude_dir()
     found = found_agents(claude)
     if names:
@@ -164,14 +169,14 @@ def _choose_agents(ctx: "Context", names: list[str], asks: bool) -> tuple[Agent,
             if agent not in found:
                 raise shared_rules.SharedRulesError(missing_message(agent, agent_root(agent, claude)))
         return chosen
-    if asks and len(found) > 1:
+    if asks and matters and len(found) > 1:
         picked = choose(ctx.ask, "Agents found:", [agent.label for agent in found], range(len(found)))
         return tuple(found[index] for index in picked)
     if AGENTS[CLAUDE_CODE] not in found:
         return found
     chosen = tuple(a for a in found if a.name == CLAUDE_CODE or _set_up_before(ctx.home(), claude, a))
     for agent in found:
-        if agent not in chosen:
+        if matters and agent not in chosen:
             print(f"note: {agent.label} was found too; to set it up, run notostack install --agent {agent.name}")
     return chosen
 
@@ -229,11 +234,15 @@ def _preview_license(ctx: "Context", home: Path, tool: str) -> None:
         print(line)
 
 
-def _choose_items(ctx: "Context", args: argparse.Namespace, has_claude: bool, asks: bool) -> frozenset[str]:
+def _choose_items(ctx: "Context", args: argparse.Namespace, agents: tuple[Agent, ...], asks: bool) -> frozenset[str]:
     """The items to act on: the --only names, else the ones picked in the menu, else all the agents can have."""
     if args.only:
         return frozenset(args.only)
-    offered = [item for item in ONLY_CHOICES if has_claude or item not in CLAUDE_ONLY_ITEMS]
+    has_claude = AGENTS[CLAUDE_CODE] in agents
+    left_out = frozenset() if has_claude else CLAUDE_ONLY_ITEMS
+    if agents == (AGENTS[CLAUDE_CODE],) and ccusage.TOOL not in args.accept_license:
+        left_out |= {CCUSAGE_ITEM}  # the report reads Claude Code itself
+    offered = [item for item in ONLY_CHOICES if item not in left_out]
     if not asks:
         return frozenset(offered)
     offered = [item for item in offered if item != GATEWAY_ITEM or GATEWAY_SUPPORTED]
@@ -287,12 +296,34 @@ def _install_handoff(ctx: "Context", accepted: frozenset[str], interactive: bool
     return done
 
 
+def _report_ccusage(ctx: "Context", chosen: bool, home: Path) -> bool:
+    """Print ccusage's status line. True when it is to be installed."""
+    spec = _spec(ctx, ccusage.TOOL)
+    if ccusage.is_installed(home, spec.pinned_version):
+        print(f"ccusage: installed at {home / ccusage.DIRNAME}")
+        return False
+    print(ccusage.plan_line(home, spec) if chosen
+          else f"ccusage: not installed (pass --accept-license {ccusage.TOOL} to install it)")
+    return chosen
+
+
+def _install_ccusage(ctx: "Context", accepted: frozenset[str], interactive: bool) -> bool:
+    done = ccusage.install(
+        ctx.home(), _spec(ctx, ccusage.TOOL), accepted=accepted, ask=ctx.ask if interactive else None, write=print,
+        clock=ctx.clock, fetch=ctx.fetch,
+    )
+    if done:
+        print("applied: ccusage")
+    return done
+
+
 def _report_optional(ctx: "Context", chosen: frozenset[str], wanted: frozenset[str]) -> list[str]:
     """Print a status line for each wanted third-party item, and return those to install."""
     home = ctx.home()
     reports = {
         GATEWAY_ITEM: lambda: _report_gateway(GATEWAY_ITEM in chosen, home),
         HANDOFF_ITEM: lambda: _report_handoff(ctx, HANDOFF_ITEM in chosen, home),
+        CCUSAGE_ITEM: lambda: _report_ccusage(ctx, CCUSAGE_ITEM in chosen, home),
     }
     return [item for item, report in reports.items() if item in wanted and report()]
 
@@ -304,7 +335,7 @@ def _apply(
     for item in items:
         item.apply()
         print(f"applied: {item.label}")
-    installers = {GATEWAY_ITEM: _install_gateway, HANDOFF_ITEM: _install_handoff}
+    installers = {GATEWAY_ITEM: _install_gateway, HANDOFF_ITEM: _install_handoff, CCUSAGE_ITEM: _install_ccusage}
     return any([bool(items), *[installers[name](ctx, accepted, interactive) for name in optional]])
 
 
@@ -326,7 +357,7 @@ def run_install(args: argparse.Namespace, ctx: "Context") -> int:
     home = ctx.home()
     asks = interactive and not args.dry_run
     try:
-        agents = _choose_agents(ctx, args.agent, asks)
+        agents = _choose_agents(ctx, args.agent, asks, matters=not args.only or RULES_ITEM in args.only)
         has_claude = AGENTS[CLAUDE_CODE] in agents
         claude_only = _asks_for_claude_only(args)
         if agents and claude_only and not has_claude:
@@ -335,7 +366,7 @@ def run_install(args: argparse.Namespace, ctx: "Context") -> int:
             return USAGE_EXIT_CODE
         if not agents and (not args.only or set(args.only) & {HOOK_ITEM, RULES_ITEM}):
             raise claude_hooks.HooksError(_none_found_message(ctx.claude_dir()))
-        wanted = _choose_items(ctx, args, has_claude, asks)
+        wanted = _choose_items(ctx, args, agents, asks)
         planned = _plan_items(home, ctx.claude_dir(), wanted, agents)
         items = [item for item in planned if item.before != item.after or item.adopts]
         _show_items(planned, items)
@@ -415,6 +446,7 @@ def _uninstall_all(ctx: "Context", manifest: Manifest, purge: bool) -> None:
     home = ctx.home()
     if manifest.tools:
         gateway.uninstall(home)
+        ccusage.uninstall(home)
         for warning in handoff.uninstall(home, ctx.claude_run):
             print(f"warning: {warning}", file=sys.stderr)
     shared_rules.uninstall(home)

@@ -18,6 +18,8 @@ from notostack.gateway_cli import run as run_gateway
 from notostack.manifest import empty_manifest
 from notostack.paths import notostack_home
 from notostack.registry import ToolSpec, find_tool, load_bundled_registry
+from notostack.ccusage import Fetch, RunReport, download
+from notostack.ccusage import run_report as run_ccusage
 from notostack.report_cli import add_parsers as add_report_parsers
 from notostack.report_cli import run as run_report
 from notostack.routing_cli import add_parsers as add_routing_parsers
@@ -47,6 +49,8 @@ class Context:
     claude_dir: Callable[[], Path] = claude_dir
     gateway_run: Run = run_command
     claude_run: Run = run_command
+    fetch: Fetch = download
+    ccusage_run: RunReport = run_ccusage
 
 
 def default_context() -> Context:
@@ -125,5 +129,5 @@ def main(argv: list[str] | None = None, context: Context | None = None) -> int:
     if args.command == "run":
         return run_task_command(args, active.home(), active.epoch, active.adapters)
     if args.command == "report":
-        return run_report(args, active.home(), active.claude_dir(), active.epoch())
+        return run_report(args, active.home(), active.claude_dir(), active.epoch(), active.ccusage_run)
     return run_install(args, active) if args.command == "install" else run_uninstall(args, active)
