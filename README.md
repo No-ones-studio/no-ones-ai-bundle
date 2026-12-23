@@ -2,15 +2,16 @@
 
 A command-line tool for Claude Code users: a deterministic model router with a local quota ledger, a hook that sets the model tier of subagent calls, a loopback gateway for local and free models (Linux and macOS), and Claude tier calls that log the model that actually ran and its list-price cost. It changes only what it declares in a manifest, and `notostack uninstall` removes it.
 
-Savings depend on how much of your work goes through `notostack run` and subagents; your main Claude Code session is not routed. **No end-to-end saving has been measured.**
+**notostack is plumbing, not a promised saving:** fixed routing rules, a local quota ledger, a hook that sets subagent model tiers, and an optional gateway to local and free models. **No token saving has been measured, and none is claimed.** Your main Claude Code session is not routed.
 
 **Status: public beta (0.9.7).** The commands work, interfaces and defaults may still change, and there is no v1.0.0 yet. Why it works this way, and what was decided, built and left out: [docs/PROJECT_RECORD.md](docs/PROJECT_RECORD.md).
 
 - **Proven** by hand on one Linux x86_64 machine with Claude Code 2.1.339 (2026-12-09, on 0.9.1; 0.9.2 and 0.9.3 change documents, what is printed and one install message only): the install script, `install` and `uninstall` against a real `~/.claude` (the files came back byte-identical), `route` and the ledger, the subagent hook in a live call, one Claude tier call, the gateway with a local Ollama model (`laptop` profile), its refusal of another program on port 4000, and secrets in Linux Secret Service and in the encrypted file. On 2026-12-15 the install, `notostack install` and undo commands of this README were also run from a fresh clone of `main` in a throwaway home. On 2026-12-18 v0.9.5 was installed over 0.9.3 on that machine with Claude Code 2.1.352: `settings.json` and the manifest were byte-identical before and after, `doctor` passed, and a live subagent call fired the hook, which wrote its first decision to the log.
 - **CI only:** the test suite on Linux, Windows and macOS (Python 3.10, 3.12, 3.14); the install scripts on Linux, macOS, Windows PowerShell 5.1 and pwsh; the gateway tests on macOS, with a stand-in proxy instead of LiteLLM.
 - **Run once for real on 2026-12-18, on 0.9.7 before its release:** the gateway with LiteLLM 1.110.1 on macOS arm64 (GitHub runner, stub model server, so no real model behind it), and the `pc` gateway profile with llama-swap and a local model on Linux x86_64.
-- **Not verified:** Claude Code on Windows or macOS; a real model behind the gateway on macOS; any cloud free-tier provider with a real key; escalation into the Claude tiers (tested with stubs); macOS Keychain and Windows Credential Manager; the chat pack inside claude.ai.
-- **No token saving has been measured.** Measurement runs weekly from 2026-12-18 with `notostack report`; v1.0.0 waits for those results.
+- **Run once for real on 2026-12-23, on 0.9.7:** free-tier providers with real keys through the gateway. Z.ai answered a `notostack run` call; Groq, NVIDIA and OpenRouter each answered one direct gateway call.
+- **Not verified:** Claude Code on Windows or macOS; a real model behind the gateway on macOS; Gemini and SambaNova with a real key (both were tried and did not answer); escalation into the Claude tiers (tested with stubs); macOS Keychain and Windows Credential Manager; the chat pack inside claude.ai.
+- **No token saving has been measured, and none is claimed.** `notostack report` shows your own usage and hook decisions.
 
 ## Install guide (step by step)
 
