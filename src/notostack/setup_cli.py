@@ -54,8 +54,8 @@ DEFAULT_ITEMS = (HOOK_ITEM, RULES_ITEM)
 LICENSED_ITEMS = {GATEWAY_ITEM: GATEWAY_TOOL, HANDOFF_ITEM: handoff.TOOL, CCUSAGE_ITEM: ccusage.TOOL}
 CLAUDE_ONLY_ITEMS = frozenset({HOOK_ITEM, HANDOFF_ITEM})
 HANDLED_ERRORS = (
-    claude_hooks.HooksError, shared_rules.SharedRulesError, GatewayError, handoff.HandoffError, ccusage.CcusageError, SecretsError,
-    ValueError, OSError,
+    claude_hooks.HooksError, shared_rules.SharedRulesError, GatewayError, handoff.HandoffError,
+    ccusage.CcusageError, SecretsError, ValueError, OSError,
 )
 
 

@@ -1,6 +1,7 @@
 """ccusage: install with a stub download, and the report with output recorded from the real 20.1.3."""
 
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -198,6 +199,14 @@ class ReportTests(CcusageSandbox):
 
 
 class RunTests(unittest.TestCase):
+    def test_a_broken_download_is_an_error(self):
+        for broken in (OSError("no network"), http.client.IncompleteRead(b"")):
+            with self.subTest(broken=broken), mock.patch("urllib.request.urlopen", side_effect=broken):
+                with self.assertRaisesRegex(ccusage.CcusageError, "cannot download"):
+                    ccusage.download("https://example.invalid/x")
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(b"data")):
+            self.assertEqual(ccusage.download("https://example.invalid/x"), b"data")
+
     def test_a_process_that_fails_or_does_not_start_is_an_error(self):
         script = "import os,sys; print(os.environ['A']); sys.exit(int(os.environ['A']))"
         self.assertEqual(ccusage.run_report([sys.executable, "-c", script], {**os.environ, "A": "0"}, Path.cwd()), "0\n")

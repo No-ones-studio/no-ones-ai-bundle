@@ -9,6 +9,8 @@ from pathlib import Path
 
 from notostack import __version__
 from notostack.adapters import Adapter, build_adapters
+from notostack.ccusage import Fetch, RunReport, download
+from notostack.ccusage import run_report as run_ccusage
 from notostack.claude_hooks import claude_dir
 from notostack.consent import Ask, grant_consent
 from notostack.doctor import DoctorInputs, exit_code, real_inputs, render_json, render_text, run_checks
@@ -18,8 +20,6 @@ from notostack.gateway_cli import run as run_gateway
 from notostack.manifest import empty_manifest
 from notostack.paths import notostack_home
 from notostack.registry import ToolSpec, find_tool, load_bundled_registry
-from notostack.ccusage import Fetch, RunReport, download
-from notostack.ccusage import run_report as run_ccusage
 from notostack.report_cli import add_parsers as add_report_parsers
 from notostack.report_cli import run as run_report
 from notostack.routing_cli import add_parsers as add_routing_parsers

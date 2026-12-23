@@ -6,6 +6,7 @@ user's ccusage settings. Without it the report is what it is without it: nothing
 """
 
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -92,8 +93,11 @@ class AgentUsage:
 
 
 def download(url: str) -> bytes:
-    with urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
-        return response.read(MAX_DOWNLOAD_BYTES)
+    try:
+        with urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
+            return response.read(MAX_DOWNLOAD_BYTES)
+    except (OSError, http.client.HTTPException) as exc:
+        raise CcusageError(f"cannot download {url}: {exc}") from exc
 
 
 def target() -> str:
