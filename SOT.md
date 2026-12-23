@@ -276,7 +276,7 @@ Scope: 80 tracked files; no runtime dependencies (`dependencies = []`); the `sec
 
 Scan of all tracked files and of every commit message: no local paths, usernames, hostnames, emails other than the GitHub noreply address, secrets or confidential names.
 
-Unverified (stated, not guessed): native keychains (macOS Keychain, Windows Credential Locker, Secret Service) are tested with a fake backend only; the real encrypted-file backend ran in CI on Ubuntu; the gateway ran against a real Ollama on Linux only, on macOS with a stub proxy, never on the `pc` profile (llama-swap), and is unsupported on Windows; Claude Code 2.1.337 was used on Linux only, so the Claude adapter, the hook and `install` against a real Claude Code on Windows and macOS are untested (CI uses a stub `claude` and throwaway directories); a model mismatch and a real `is_error` result were proven with stubs only; how Claude Code rewrites `settings.json` was observed on Linux and one version; `install.ps1 -Secrets` and the PowerShell plan ran on CI only; the real `~/.claude` of the owner has never been touched by `install` (a first real run is the owner's).
+Unverified (stated, not guessed): native keychains (macOS Keychain, Windows Credential Locker, Secret Service) are tested with a fake backend only; the real encrypted-file backend ran in CI on Ubuntu; the gateway ran against a real Ollama on Linux only, on macOS with a stub proxy, never on the `pc` profile (llama-swap) (both ran for real once on 2026-12-18, see 13.2), and is unsupported on Windows; Claude Code 2.1.337 was used on Linux only, so the Claude adapter, the hook and `install` against a real Claude Code on Windows and macOS are untested (CI uses a stub `claude` and throwaway directories); a model mismatch and a real `is_error` result were proven with stubs only; how Claude Code rewrites `settings.json` was observed on Linux and one version; `install.ps1 -Secrets` and the PowerShell plan ran on CI only; the real `~/.claude` of the owner has never been touched by `install` (a first real run is the owner's).
 
 ## 11. Rules for agents
 
@@ -319,7 +319,8 @@ Phase 1 is complete on the roadmap and released as the public beta v0.9.2, with 
 | Proven by hand (one Linux x86_64 machine, Claude Code 2.1.339, 2026-12-09 and 2026-12-15) | install script and tool install; `install` and `uninstall` against a real `~/.claude` (byte-identical round trip); `route` and ledger; the subagent hook in a live call (lowers `sonnet` to `haiku`); one Claude tier call through `run`; the gateway with LiteLLM 1.110.1 and a local Ollama model (`laptop`); refusal of another program on port 4000 (three attack replays, zero bytes received); secrets in Linux Secret Service and in the encrypted file; escalation from a failed local model to a free-tier slot; failure paths (corrupt and newer ledger, missing key file, busy port, bad hook home); README install and undo commands from a fresh clone in a throwaway home |
 | CI only | test suite on Linux, Windows and macOS (Python 3.10, 3.12, 3.14); install scripts on Linux, macOS, Windows PowerShell 5.1 and pwsh; gateway lifecycle and port checks on macOS with a stand-in proxy |
 | Stub only | escalation into the Claude tiers; a model mismatch and a real `is_error` result; cloud free-tier providers (no real key ever used); native keychain backends other than Linux Secret Service |
-| Unverified | Claude Code on Windows and macOS; real LiteLLM on macOS; the `pc` profile (llama-swap); macOS Keychain and Windows Credential Manager; the chat pack inside claude.ai; no token saving has been measured |
+| Run once for real, 2026-12-18 (0.9.7 before its release) | the gateway with LiteLLM 1.110.1 on macOS arm64 with a stub model server (commit 3e87d3f, DECISIONS fy); the `pc` profile with llama-swap and a local model on Linux x86_64 (DECISIONS gb) |
+| Unverified | Claude Code on Windows and macOS; a real model behind the gateway on macOS; macOS Keychain and Windows Credential Manager; the chat pack inside claude.ai; no token saving has been measured |
 | Seen live, 2026-12-18 (Claude Code 2.1.352, v0.9.5) | the hook lowers a `sonnet` subagent to `haiku` and logs each decision; in auto mode a changed call is refused once ("a hook changed this call's input") and runs when sent again with the changed input |
 
 ### 13.3 Known limits
@@ -339,12 +340,12 @@ Owner decisions of 2026-12-18 (DECISIONS ev): v1.0.0 only after real tests with 
 
 1. Done on `phase1` for v0.9.5 (DECISIONS eo, eu, ev): `install --only`; the CLAUDE.md block lists only tiers with a model; README notes on a hook with a missing `--home`, the `*.lock` files and uv's installer messages; `doctor` checks for Claude Code, the hook and the gateway; no Claude Code version pin; measurement tooling (`hook_log.jsonl`, `notostack report`). Deferred with a reason: hash-pinning `uv_build` for a uv other than 0.11.23 (see 13.3).
 2. Value measurement: decide how to measure a saving on real work (see 13.5, condition 2). This is the largest open question.
-3. Real macOS and `pc` runs (13.5, conditions 3 to 5).
+3. Claude Code on macOS or Windows (13.5, condition 5). The real macOS gateway run and the `pc` run (conditions 3 and 4) were done on 2026-12-18.
 4. O7: the npm `notistack` name risk, to settle before any announcement or PyPI upload.
 5. O12: the Windows gateway, only if a Windows lock can be built and tested on `windows-latest`.
 6. O9: context-mode ELv2 licence review, before context-mode joins any phase.
 7. PyPI publication (check that https://pypi.org/pypi/notostack/json returns 404 first).
-8. A GitHub Release (none exists; tags only).
+8. GitHub Releases: v0.9.7 gets the first one (decided on 2026-12-23). Earlier versions have tags only.
 9. Phase 1.x: Codex CLI integration, CLI-Anything skill, output-prose layer, sub-agents with own context, symlinked shared rules, more gateways and local servers, ccusage integration.
 10. Done on `phase1` for v0.9.6: `install.sh` and `install.ps1` printed that uv fetches `uv_build` from PyPI during the install. With the pinned uv 0.11.23 that is not true (its built-in backend is used, nothing is fetched); with another uv, `uv_build==0.11.23` is fetched from PyPI, pinned by version, not hash. Both messages now say so.
 11. Before v1.0.0: evaluate a hash-locked requirements file for the `secrets` extra, like the gateway's lock. Today its packages are pinned by version only (DECISIONS fv). Evaluate only; building it needs the owner's decision.
@@ -356,7 +357,7 @@ All of these, each checkable:
 
 1. Real use: installed on the owner's real Claude Code setup for at least 4 weeks, with no open data-loss or security bug.
 2. Value: either (a) one measured saving, a before and after comparison on the same set of tasks with token and cost numbers recorded in DECISIONS, or (b) an explicit owner decision in DECISIONS that stable plumbing is the product, with the README headline saying so.
-3. macOS gateway run for real: LiteLLM 1.110.1 on macOS arm64 passes the live handoff check of DECISIONS ek.
+3. macOS gateway run for real: LiteLLM 1.110.1 on macOS arm64 passes the live handoff check of DECISIONS ek. Met on 2026-12-18 for commit 3e87d3f, with a stub model server (DECISIONS fy).
 4. The `pc` profile (llama-swap) run once for real, with one `run` answered through it. Met on 2026-12-18, Linux x86_64 (DECISIONS gb).
 5. Claude Code on macOS or Windows run once with the hook, or the README says plainly that the hook is verified on Linux only.
 6. `notostack doctor` passes its `claude` check with the Claude Code in use at the time of the tag, and the hook and adapter were rechecked on it (there is no version constant to match: DECISIONS ev).
