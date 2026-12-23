@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- New install item `handoff` (`notostack install --only handoff`, or `--accept-license auto-handoff`): installs the third-party plugin auto-handoff, pinned to one commit, and notostack's own `handoff-move`, and sets `autoCompactWindow` to 300000 when it is not set. An idle session writes a note before its prompt cache expires and moves to a new session. Undone by `uninstall`. `install` now asks one more question.
+- The CLAUDE.md block tells Claude to offer the code graph, once per session and never without a yes, in repositories with about 300 or more code files, when `code-review-graph` is installed.
+- New document: `docs/CONTEXT_COST.md`, where Claude Code's cost went in one person's logs, and what was chosen and left out.
+
+Upgrade notes: run `notostack install` once to refresh the CLAUDE.md block.
+
 ## v0.9.7 - 2026-12-23, patch
 
 Merged to `main` as 4b59f52 and tagged `v0.9.7`. GitHub Release: https://github.com/No-ones-studio/no-ones-ai-bundle/releases/tag/v0.9.7. CI: all 10 Linux and Windows jobs green on `phase1` (https://github.com/No-ones-studio/no-ones-ai-bundle/actions/runs/51316146351) and on `main` (https://github.com/No-ones-studio/no-ones-ai-bundle/actions/runs/51320673003). On `main`, macOS passed for the install script and Python 3.10; its jobs for Python 3.12 and 3.14 got no runner, so GitHub shows both runs as failed.

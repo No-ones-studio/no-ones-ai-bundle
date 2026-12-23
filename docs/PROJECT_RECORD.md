@@ -66,6 +66,10 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 22. **The task type of a subagent comes from a table in `rules.json`. A missing `subagent_type` means `general-purpose`.** The defaults are untuned. A type the table does not name is not routed. (2026-12-03, az; amended 2026-12-18, fb)
 23. **The hook logs each decision to `hook_log.jsonl`, never the prompt text, and the file is owner-only.** The log exists for measurement. (2026-12-18, ew, ez)
 
+### Idle handoff
+
+- **An idle session writes a note and moves to a new session before its prompt cache expires.** auto-handoff is installed unmodified and pinned by commit; the move is a separate plugin of ours, so the upstream one stays replaceable. Both are Claude Code plugins, unlike the routing hook (decision 10), because these hooks exist only as plugins; the leftovers after uninstall are documented. The compaction window is 300,000 tokens. Why: [CONTEXT_COST.md](CONTEXT_COST.md). (2026-12-23, hd, he)
+
 ### Claude tiers (`claude -p`)
 
 24. **A Claude tier is one more provider adapter. It runs `claude -p` with fixed flags, no tools and no MCP servers.** The flags keep the user's hooks, plugins and project files out of an automated call. (2026-12-07, cq)
@@ -116,7 +120,7 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 | Item | Reason | Status | Ref |
 |---|---|---|---|
 | RTK for Bash output | Measured saving about 17 percent overall, near zero on large outputs. Diff and failing-test filters truncate. Its history store can keep command output. The full edition, its engine and its proxy are permanently out of scope. | Rejected for V1. Revisit needs a new owner decision. | 2026-12-03, bw, bs |
-| code-review-graph | Measured token cost above a plain grep-and-read on both repositories it was tried on. Wrong test attributions. | Rejected for V1, confirmed by the owner 2026-12-06. | 2026-12-03, cb, cl |
+| code-review-graph | Measured token cost above a plain grep-and-read on both repositories it was tried on. Wrong test attributions. | Rejected for V1, confirmed by the owner 2026-12-06. Since 2026-12-23 an option per repository: Claude offers it in large ones. | 2026-12-03, cb, cl; 2026-12-23, hf |
 | LLM call for routing | Adds cost to every task. Breaks deterministic routing. | Rejected. | locked |
 | Node for the core | Python chosen. Node stays only for tools that need it. | Rejected. | locked |
 | Blanket `--yes` for licence consent | Defeats per-tool consent. | Rejected. | locked |
@@ -175,7 +179,7 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 | Claude Code on macOS or Windows | The hook and adapter were proven on Linux only. | Before v1.0.0, or state it in README | SOT 13.5 item 5 |
 | Native keychains on macOS and Windows | Tested with a fake backend only. | Before v1.0.0 | SOT 13.2 |
 | O7: name risk | The npm package `notistack` is one letter away. Settle keep or rename before any announcement or PyPI upload. | Owner | 2026-12-03, locked |
-| O9: context-mode licence | ELv2 review needed before context-mode joins any phase. | Owner | roadmap |
+| O9: context-mode licence | ELv2 review needed before context-mode joins any phase. The next candidate against long-session cost, after the handoff has been compared on new logs. | Owner | roadmap |
 | O12: Windows gateway | Revisit only if a Windows lock can be built and tested on CI. | Owner | 2026-12-03, as |
 | Repository settings check | Part of the checks before v1.0.0. | Owner, around 0.9.9 | 2026-12-18, ev |
 | Held lock file deletion on Windows | No test. Documented. | Revisit if a bug is reported | O5 |

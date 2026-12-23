@@ -102,6 +102,8 @@ class SecurityPolicyTests(unittest.TestCase):
 class ChangelogTests(unittest.TestCase):
     def test_current_version_is_first_and_older_ones_are_marked(self):
         sections = re.split(r"^## ", read("CHANGELOG.md"), flags=re.M)[1:]
+        if sections[0].startswith("Unreleased\n"):  # work after the release, until the owner picks its version
+            sections = sections[1:]
         self.assertTrue(sections[0].startswith(f"v{__version__} "), sections[0][:20])
         tagged = ("v0.1.", "v0.9.2 ", "v0.9.3 ", "v0.9.4 ", "v0.9.5 ", "v0.9.6 ", "v0.9.7 ")  # releases that have a git tag; every other older entry is an untagged milestone
         older = [s for s in sections[1:] if not s.startswith(tagged)]

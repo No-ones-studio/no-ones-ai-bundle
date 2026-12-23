@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from notostack import claude_hooks, gateway, shared_rules
+from notostack import claude_hooks, gateway, handoff, shared_rules
 from notostack.consent import has_consent, is_accepted_answer, license_lines
 from notostack.gateway import GatewayError
 from notostack.hook_log import LOCK_FILENAME, LOG_FILENAME, ROTATED_FILENAME
@@ -36,11 +36,16 @@ GATEWAY_TOOL = "litellm"
 GATEWAY_SUPPORTED = os.name != "nt"
 APPLY_PROMPT = "Apply this change? [y/N] "
 GATEWAY_PROMPT = "Install the gateway (uses the network)? [y/N] "
+HANDOFF_PROMPT = "Install the idle handoff plugins (uses the network)? [y/N] "
 HOOK_ITEM = "hook"
 RULES_ITEM = "rules"
 GATEWAY_ITEM = "gateway"
-ONLY_CHOICES = (HOOK_ITEM, RULES_ITEM, GATEWAY_ITEM)
-HANDLED_ERRORS = (claude_hooks.HooksError, shared_rules.SharedRulesError, GatewayError, SecretsError, ValueError, OSError)
+HANDOFF_ITEM = "handoff"
+ONLY_CHOICES = (HOOK_ITEM, RULES_ITEM, GATEWAY_ITEM, HANDOFF_ITEM)
+HANDLED_ERRORS = (
+    claude_hooks.HooksError, shared_rules.SharedRulesError, GatewayError, handoff.HandoffError, SecretsError,
+    ValueError, OSError,
+)
 
 
 @dataclass(frozen=True)
@@ -54,7 +59,9 @@ class Item:
 
 
 def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
-    install = subcommands.add_parser("install", help="add the routing hook, the CLAUDE.md block and (optionally) the gateway")
+    install = subcommands.add_parser(
+        "install", help="add the routing hook, the CLAUDE.md block and (optionally) the gateway and the idle handoff",
+    )
     install.add_argument("--dry-run", action="store_true", help="show each change as a diff and write nothing")
     install.add_argument(
         "--yes", action="store_true",
@@ -62,11 +69,11 @@ def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser
     )
     install.add_argument(
         "--accept-license", action="append", default=[], metavar="TOOL",
-        help="accept a tool's license and install it (repeatable; today: litellm)",
+        help="accept a tool's license and install it (repeatable; today: litellm, auto-handoff)",
     )
     install.add_argument(
         "--only", action="append", default=[], choices=ONLY_CHOICES, metavar="ITEM",
-        help="plan only this item (repeatable; one of: hook, rules, gateway; default: all of them)",
+        help="plan only this item (repeatable; one of: hook, rules, gateway, handoff; default: all of them)",
     )
     uninstall = subcommands.add_parser("uninstall", help="remove everything the manifest records, in reverse order")
     uninstall.add_argument("--dry-run", action="store_true", help="show what would be removed, with diffs, and write nothing")
@@ -145,26 +152,26 @@ def _gateway_plan(accepted: frozenset[str], home: Path) -> tuple[str, bool]:
             f"(hash-pinned {GATEWAY_TOOL}; uses the network)"), True
 
 
-def _gateway_spec(ctx: "Context") -> ToolSpec:
-    spec = find_tool(ctx.registry(), GATEWAY_TOOL)
+def _spec(ctx: "Context", tool: str) -> ToolSpec:
+    spec = find_tool(ctx.registry(), tool)
     if spec is None:
-        raise GatewayError(f"{GATEWAY_TOOL} is not in the tool registry")
+        raise GatewayError(f"{tool} is not in the tool registry")
     return spec
 
 
 def _install_gateway(ctx: "Context", accepted: frozenset[str], interactive: bool) -> bool:
     return gateway.install(
-        ctx.home(), _gateway_spec(ctx), accepted=accepted, ask=ctx.ask if interactive else None, write=print,
+        ctx.home(), _spec(ctx, GATEWAY_TOOL), accepted=accepted, ask=ctx.ask if interactive else None, write=print,
         clock=ctx.clock, run=ctx.gateway_run,
     )
 
 
-def _preview_license(ctx: "Context", home: Path) -> None:
-    """Dry run: print the license text the install would show before installing the gateway. Records nothing.
+def _preview_license(ctx: "Context", home: Path, tool: str) -> None:
+    """Dry run: print the license text the install would show before installing the tool. Records nothing.
 
     Like the install, it prints nothing when consent is already recorded.
     """
-    spec = _gateway_spec(ctx)
+    spec = _spec(ctx, tool)
     if has_consent(read_manifest(home), spec.tool, spec.pinned_version):
         return
     for line in license_lines(spec):
@@ -214,6 +221,41 @@ def _gateway_step(
     return _install_gateway(ctx, accepted, interactive)
 
 
+def _report_handoff(
+    ctx: "Context", wanted: frozenset[str], accepted: frozenset[str], home: Path,
+) -> tuple[bool, bool]:
+    """Print the handoff's status line when it is wanted: whether the flag asks for it, and whether it can be offered."""
+    if HANDOFF_ITEM not in wanted:
+        return False, False
+    planned = handoff.plan(home, ctx.claude_dir())
+    if planned.is_installed:
+        print(f"handoff: installed at {home / handoff.DIRNAME}")
+        return False, False
+    if not planned.plugins and not planned.sets_window:
+        print("handoff: already set up outside notostack; left alone")
+        return False, False
+    window = (f"set {handoff.WINDOW_KEY} to {handoff.WINDOW_TOKENS}" if planned.sets_window
+              else f"keep your {handoff.WINDOW_KEY}")
+    is_requested = handoff.TOOL in accepted
+    how = "will" if is_requested else f"pass --accept-license {handoff.TOOL} to"
+    print(f"handoff: not installed; {how} copy its catalog to {home / handoff.DIRNAME}, install these plugins with "
+          f"`claude plugin`: {', '.join(planned.plugins) or 'none'} (obie/auto-handoff is pinned to one commit; "
+          f"uses the network), and {window} in {ctx.claude_dir() / claude_hooks.SETTINGS_FILENAME}")
+    return is_requested, True
+
+
+def _handoff_step(ctx: "Context", requested: bool, offered: bool, accepted: frozenset[str], interactive: bool) -> bool:
+    if not (requested or (offered and interactive and _approved(ctx, HANDOFF_PROMPT))):
+        return False
+    done = handoff.install(
+        ctx.home(), ctx.claude_dir(), _spec(ctx, handoff.TOOL), accepted=accepted,
+        ask=ctx.ask if interactive else None, write=print, clock=ctx.clock, run=ctx.claude_run,
+    )
+    if done:
+        print("applied: handoff (restart open Claude Code sessions to load it)")
+    return done
+
+
 def run_install(args: argparse.Namespace, ctx: "Context") -> int:
     accepted = frozenset(args.accept_license)
     unknown = sorted(name for name in accepted if find_tool(ctx.registry(), name) is None)
@@ -231,19 +273,23 @@ def run_install(args: argparse.Namespace, ctx: "Context") -> int:
         items = [item for item in planned if item.before != item.after or item.adopts]
         _show_items(planned, items)
         requested = _report_gateway(wanted, accepted, home)
-        if items or requested:
+        handoff_requested, handoff_offered = _report_handoff(ctx, wanted, accepted, home)
+        if items or requested or handoff_requested:
             print(f"manifest: {home / MANIFEST_FILENAME} records these changes (used by uninstall)")
         if args.dry_run:
             if requested:
-                _preview_license(ctx, home)
+                _preview_license(ctx, home, GATEWAY_TOOL)
+            if handoff_requested:
+                _preview_license(ctx, home, handoff.TOOL)
             print("dry run: nothing was written")
             return 0
         applied = _apply_items(ctx, items, args.yes)
         gateway_done = _gateway_step(ctx, wanted, requested, accepted, interactive, home)
+        handoff_done = _handoff_step(ctx, handoff_requested, handoff_offered, accepted, interactive)
     except HANDLED_ERRORS as exc:
         print(f"error: {exc}", file=sys.stderr)
         return FAILURE_EXIT_CODE
-    if items and not applied and not gateway_done:
+    if items and not applied and not gateway_done and not handoff_done:
         print("nothing was applied", file=sys.stderr)
         return FAILURE_EXIT_CODE
     return 0
@@ -252,7 +298,11 @@ def run_install(args: argparse.Namespace, ctx: "Context") -> int:
 def _uninstall_lines(manifest: Manifest, purge: bool) -> list[str]:
     lines = [f"remove the hook group from {h.path}" for h in manifest.hooks]
     lines += [f"remove the {b.block_id} block from {b.path}" for b in manifest.blocks]
-    lines += [f"remove {t.tool}: {', '.join(t.files_touched)}" for t in manifest.tools]
+    keys = [(k.path, k.key) for t in manifest.tools for k in t.json_keys]
+    lines += [f"remove {key} from {path} (kept if you changed it)" for path, key in keys]
+    edited = {path for path, _ in keys}  # files that only lose a key, so they are not listed as removed
+    removed = [(t.tool, [f for f in t.files_touched if f not in edited]) for t in manifest.tools]
+    lines += [f"remove {tool}: {', '.join(files)}" for tool, files in removed if files]
     verb = "delete" if purge else "keep (use --purge-secrets to delete)"
     lines += [f"{verb} secret {s.name}" for s in manifest.secrets]
     return lines
@@ -296,6 +346,8 @@ def _uninstall_all(ctx: "Context", manifest: Manifest, purge: bool) -> None:
     home = ctx.home()
     if manifest.tools:
         gateway.uninstall(home)
+        for warning in handoff.uninstall(home, ctx.claude_run):
+            print(f"warning: {warning}", file=sys.stderr)
     shared_rules.uninstall(home)
     for warning in claude_hooks.uninstall(home):
         print(f"warning: {warning}", file=sys.stderr)

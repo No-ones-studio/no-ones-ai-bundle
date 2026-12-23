@@ -1,0 +1,5 @@
+{
+  "name": "handoff-move",
+  "version": "0.1.0",
+  "description": "After auto-handoff writes its idle handoff, clears to a new session and gives the next prompt the handoff to read."
+}

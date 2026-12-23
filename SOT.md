@@ -97,8 +97,8 @@ The current test count is in the snapshot line at the top. At v0.9.0: 459 locall
 | `notostack gateway start [--profile laptop\|pc]`, `gateway stop`, `gateway status [--json]` | LiteLLM proxy on `127.0.0.1:4000`. `start` refuses a port in use, binds it itself, writes a new master key and waits for health. The key is sent only after connecting and checking the proxy's pid and start time. `stop` ends the whole process group. `status` exits 0 only when running and healthy. Errors exit 1. POSIX only. |
 | `notostack run --task-type T [--size N] [--json] PROMPT` | Routes, calls the model through its provider adapter, records the call in the ledger (through `ledger.record`, the only write path), escalates one tier on failure, at most 3 attempts. `-` reads the prompt from stdin. Prints the model that actually ran and, for a Claude tier, `total_cost_usd` as a list-price estimate. |
 | `doctor`, `consent`, `version` | Phase 0. |
-| `notostack install [--dry-run] [--yes] [--only ITEM]... [--accept-license TOOL]...` | Diff per item, one question each; `--only` limits it to `hook`, `rules` or `gateway`. Hook group in `settings.json`, `routing` block in `CLAUDE.md`, gateway only with `--accept-license litellm` (not on Windows). Exit 0 done, up to date or dry run; 1 refused, failed or all declined; 2 unknown tool. |
-| `notostack uninstall [--dry-run] [--yes] [--purge-secrets]` | Reverse of the manifest: gateway, block, hook, then secrets only with `--purge-secrets`; deletes an empty manifest and `<home>`; asks once. `--dry-run` shows the diffs. A recorded item that is gone is a warning. |
+| `notostack install [--dry-run] [--yes] [--only ITEM]... [--accept-license TOOL]...` | Diff per item, one question each; `--only` limits it to `hook`, `rules`, `gateway` or `handoff`. Hook group in `settings.json`, `routing` block in `CLAUDE.md`, gateway only with `--accept-license litellm` (not on Windows), idle handoff only with `--accept-license auto-handoff` (5.4c). Exit 0 done, up to date or dry run; 1 refused, failed or all declined; 2 unknown tool. |
+| `notostack uninstall [--dry-run] [--yes] [--purge-secrets]` | Reverse of the manifest: gateway, handoff, block, hook, then secrets only with `--purge-secrets`; deletes an empty manifest and `<home>`; asks once. `--dry-run` shows the diffs. A recorded item that is gone is a warning. |
 | `notostack report [--days N] [--baseline TIER] [--json]` | Read-only. Claude Code usage from its transcripts, hook decisions matched to their subagents, and the ledger, at list price. Exit 0; 1 on a broken catalog or a newer ledger. |
 
 ### 5.2 Tier ladder
@@ -146,6 +146,15 @@ Ties follow catalog order. Same input always gives the same output. Reason for f
 - Only types named in the `subagents` table are routed (shipped: `Explore`, `Plan`, `claude-code-guide`, `statusline-setup`). `general-purpose`, custom agents and any other type keep their model, so an agent definition's `model` is never overridden. `fork` is never routed, even when named. A missing `subagent_type` means `general-purpose`. A `"*"` entry is accepted and ignored. An unrouted call is logged with a null `task_type` and `routed_tier`. The size (characters / 4) is logged only. DECISIONS fb.
 - Fails open: exit 0 with no output on any error of its own. No deny or warn mode, no switches.
 
+### 5.4c Idle handoff (owner, 2026-12-23; not released)
+
+- `handoff.install` copies `data/handoff/` to `<home>/handoff` and installs `auto-handoff@notostack` and `handoff-move@notostack` with `claude plugin`. auto-handoff is third party, pinned to commit b69214c in the catalog, never vendored. `handoff-move` is ours: after the idle note is written it runs `/clear` and attaches the note's path to the next prompt.
+- `autoCompactWindow` is set to 300000 only when absent, and removed only while it still has that value.
+- A plugin the user already runs from another source is not installed again: two copies would run two timers.
+- The manifest entry is the tool `auto-handoff`, with the setting in `json_keys`. Uninstall is `claude plugin marketplace remove notostack`, which also removes the plugins; if that fails, a warning gives the command.
+- Main path (owner, 2026-12-23): Claude plus free APIs. A paid gateway is only a fallback for when the tokens run out completely.
+- Findings, estimates and limits: `docs/CONTEXT_COST.md`. The code graph is offered per repository through the CLAUDE.md block.
+
 ### 5.5 Catalog and rules
 
 - Shipped in `src/notostack/data/`: `models.json`, `rules.json`, `providers.json` and `shared_rules.md`, which a file of the same name in `<home>` replaces whole, and `tools.json`, `prices.json` and the gateway locks, which cannot be replaced.
@@ -188,6 +197,7 @@ The CLI rejects unknown task type and negative size at argument parsing (exit 2)
 | `gateway_launcher.py` | Serves LiteLLM's app on the socket notostack bound. |
 | `hook_handler.py` | `respond`, `route_subagent`, `run_hook`, `main`, `HANDLERS`, `matcher`. |
 | `claude_hooks.py` | `install`, `uninstall`, `hook_group`, `add_group`, `remove_group`, `HooksError`. |
+| `handoff.py` | `plan`, `install`, `uninstall`, `HandoffError`. |
 | `shared_rules.py` | `render`, `TARGETS`, `Target`, `install`, `uninstall`, `SharedRulesError`. |
 | `routing_cli.py` | `route`, `ledger` and `run` commands and their exit handling. |
 | `setup_cli.py` | `add_parsers`, `run_install`, `run_uninstall`, `GATEWAY_SUPPORTED`. |
@@ -199,7 +209,7 @@ The CLI rejects unknown task type and negative size at argument parsing (exit 2)
 
 ### 5.8 Files under `$NOTOSTACK_HOME`
 
-`models.json` (optional), `rules.json` (optional), `providers.json` (optional), `free_tier.json` (optional), `ledger.json`, `ledger.json.lock`, `ledger.json.bad-<timestamp>`, `manifest.json`, `manifest.json.lock`, `hook_log.jsonl` and `hook_log.jsonl.1` (the hook's decisions), `hook_log.jsonl.lock`, `secrets.cfg` (only without a native keychain), `gateway/` (`venv/`, `lock.txt`, `config.yaml`, `proxy.log`; `proxy.pid` and `master.key` while running), `claude/` (the empty working directory of the Claude adapter).
+`models.json` (optional), `rules.json` (optional), `providers.json` (optional), `free_tier.json` (optional), `ledger.json`, `ledger.json.lock`, `ledger.json.bad-<timestamp>`, `manifest.json`, `manifest.json.lock`, `hook_log.jsonl` and `hook_log.jsonl.1` (the hook's decisions), `hook_log.jsonl.lock`, `secrets.cfg` (only without a native keychain), `gateway/` (`venv/`, `lock.txt`, `config.yaml`, `proxy.log`; `proxy.pid` and `master.key` while running), `claude/` (the empty working directory of the Claude adapter), `handoff/` (the plugin catalog; Claude Code loads `handoff-move` from it).
 
 ## 6. Phase 0 machinery (locked)
 

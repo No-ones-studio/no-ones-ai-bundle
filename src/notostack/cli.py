@@ -46,6 +46,7 @@ class Context:
     read_secret: Callable[[str], str] = getpass.getpass
     claude_dir: Callable[[], Path] = claude_dir
     gateway_run: Run = run_command
+    claude_run: Run = run_command
 
 
 def default_context() -> Context:

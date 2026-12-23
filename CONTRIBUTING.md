@@ -8,6 +8,12 @@ uv run python -m unittest discover -s tests
 
 The suite uses the standard library `unittest` only.
 
+The `handoff-move` plugin has its own tests, which need Claude Code (no login, no model call) and do not run in CI:
+
+```
+claude plugin test src/notostack/data/handoff/handoff-move
+```
+
 ## Coverage
 
 `coverage` is not a project dependency. Run it ephemerally:

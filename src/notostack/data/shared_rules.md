@@ -10,3 +10,8 @@ $task_rules
 
 Subagent type to task type: $subagents.
 $run_advice
+
+When a repository has about 300 or more code files and no `.code-review-graph/` folder, and the `code-review-graph`
+command is installed, offer once per session to set up the code graph there. Never install it without a yes.
+Setup, from the repository root:
+`code-review-graph install --platform claude-code --repo . --yes && code-review-graph build --repo .`

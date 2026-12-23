@@ -17,7 +17,7 @@ A command-line tool for Claude Code users: a deterministic model router with a l
 
 This walks you from nothing to a working setup. It takes about five minutes, plus downloads. Every step that changes your machine shows its plan first and asks before doing it, and everything can be undone (step 9).
 
-**What you end up with:** the `notostack` command; optionally a Claude Code hook that picks the model for the subagent types its table names, such as Explore and Plan (and logs each decision); optionally a block of model-choice advice in `~/.claude/CLAUDE.md`; optionally a local gateway for local and free models. Your main Claude Code session is never re-routed.
+**What you end up with:** the `notostack` command; optionally a Claude Code hook that picks the model for the subagent types its table names, such as Explore and Plan (and logs each decision); optionally a block of model-choice advice in `~/.claude/CLAUDE.md`; optionally a local gateway for local and free models; optionally an idle handoff that starts a new session before the prompt cache expires. Your main Claude Code session is never re-routed.
 
 ### Step 0. Check what you need
 
@@ -90,6 +90,7 @@ This prints every change as a diff and writes nothing. These are the only things
 | one hook group that sets the model of some subagent calls | `~/.claude/settings.json` |
 | one marked block of routing advice | `~/.claude/CLAUDE.md` |
 | the gateway, only if you answer yes to "Install the gateway?" or pass `--accept-license litellm` (not on Windows) | `~/.notostack/gateway` (about 600 to 700 MB) |
+| the idle handoff, only if you answer yes to "Install the idle handoff plugins?" or pass `--accept-license auto-handoff`: two Claude Code plugins and `autoCompactWindow` | `~/.notostack/handoff`, `~/.claude/plugins` and `~/.claude/settings.json` |
 | a record of the above | `~/.notostack/manifest.json` |
 
 ### Step 5. Wire Claude Code
@@ -98,7 +99,7 @@ Pick one:
 
 ```
 notostack install --yes --only hook    # the hook only: a good start
-notostack install                      # asks item by item: hook, CLAUDE.md block, gateway
+notostack install                      # asks item by item: hook, CLAUDE.md block, gateway, handoff
 ```
 
 Then start a new Claude Code session, so it loads the hook. `notostack doctor` now shows `OK hook: installed in .../settings.json`.
@@ -118,6 +119,8 @@ shows your Claude Code usage per model at list prices and the hook's decisions. 
 - Local: install Ollama, pull a model, give it a known context window, and add it to `~/.notostack/models.json` (see "Local models"). Then `notostack run --task-type explain "..."` routes small tasks to it.
 - Free cloud APIs and a single local endpoint: the LiteLLM gateway (Linux and macOS). Install it with `notostack install --only gateway` (it shows the license and asks), store keys with `notostack secret set NAME` (needs the `--secrets` install option), and run `notostack gateway start`. See "Gateway" and "Secrets" below.
 
+- Long sessions: `notostack install --only handoff` (see "Idle handoff" below).
+
 ### Step 8. Keep it up to date
 
 ```
@@ -133,7 +136,7 @@ The hook picks up the new version without running `notostack install` again. Rea
 sh install.sh --uninstall          # Windows: powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
 ```
 
-That runs `notostack uninstall` (removes the hook, the CLAUDE.md block and the gateway, exactly as recorded in `~/.notostack/manifest.json`), then removes the tool. uv stays. Your usage data stays too: `uninstall` prints the paths of the hook log and the ledger it kept, and you can delete them, and then `~/.notostack`, yourself. Stored secrets are kept unless you pass `--purge-secrets` to `notostack uninstall`.
+That runs `notostack uninstall` (removes the hook, the CLAUDE.md block, the gateway and the idle handoff, exactly as recorded in `~/.notostack/manifest.json`), then removes the tool. uv stays. Your usage data stays too: `uninstall` prints the paths of the hook log and the ledger it kept, and you can delete them, and then `~/.notostack`, yourself. Stored secrets are kept unless you pass `--purge-secrets` to `notostack uninstall`.
 
 ### Troubleshooting
 
@@ -163,14 +166,15 @@ If uv is missing, the scripts download Astral's installer for uv 0.11.23, check 
 
 ```
 notostack install --dry-run                 # show every change as a diff, write nothing
-notostack install                           # asks per item: hook, CLAUDE.md block, gateway
+notostack install                           # asks per item: hook, CLAUDE.md block, gateway, handoff
 notostack install --yes --accept-license litellm   # no questions; --yes never accepts a license
-notostack install --yes --only hook         # only the hook; --only is repeatable: hook, rules, gateway
+notostack install --yes --only hook         # only the hook; --only is repeatable: hook, rules, gateway, handoff
+notostack install --yes --only handoff --accept-license auto-handoff
 notostack uninstall --dry-run
 notostack uninstall [--purge-secrets]
 ```
 
-`install` changes only these, all recorded in `<home>/manifest.json` (which it creates, with a `manifest.json.lock` beside it): one hook group in `~/.claude/settings.json`, one marked `routing` block in `~/.claude/CLAUDE.md`, and with `--accept-license litellm` the gateway under `<home>/gateway` (Linux and macOS; it uses the network and takes about 600 to 700 MB of disk). It never edits shell profiles, `settings.local.json`, project settings or the ledger, and it does not reinstall notostack (use `--secrets` on the install script for the extra). Without a terminal and without `--yes` it changes nothing and exits 1. `--only ITEM` (repeatable: `hook`, `rules`, `gateway`) limits every mode, `--dry-run`, `--yes` and the questions, to those items. A dry run that would install the gateway also prints its license text, and records no consent. `uninstall` removes what the manifest records in reverse order, keeps your ledger and other files in `<home>`, keeps stored secrets unless you pass `--purge-secrets`, and removes `manifest.json` and an empty `<home>`. Exit codes: 0 done, up to date or dry run; 1 refused or failed; 2 unknown tool name or `--only` item. Run `uninstall` before removing the tool: the hook command points into the tool's own Python.
+`install` changes only these, all recorded in `<home>/manifest.json` (which it creates, with a `manifest.json.lock` beside it): one hook group in `~/.claude/settings.json`, one marked `routing` block in `~/.claude/CLAUDE.md`, and with `--accept-license litellm` the gateway under `<home>/gateway` (Linux and macOS; it uses the network and takes about 600 to 700 MB of disk), and with `--accept-license auto-handoff` the idle handoff (below). It never edits shell profiles, `settings.local.json`, project settings or the ledger, and it does not reinstall notostack (use `--secrets` on the install script for the extra). Without a terminal and without `--yes` it changes nothing and exits 1. `--only ITEM` (repeatable: `hook`, `rules`, `gateway`, `handoff`) limits every mode, `--dry-run`, `--yes` and the questions, to those items. A dry run that would install the gateway or the handoff also prints its license text, and records no consent. `uninstall` removes what the manifest records in reverse order, keeps your ledger and other files in `<home>`, keeps stored secrets unless you pass `--purge-secrets`, and removes `manifest.json` and an empty `<home>`. Exit codes: 0 done, up to date or dry run; 1 refused or failed; 2 unknown tool name or `--only` item. Run `uninstall` before removing the tool: the hook command points into the tool's own Python.
 
 A `<home>` that notostack creates is owner-only (mode 0700); an existing one keeps its mode. `manifest.json` and `ledger.json` are written owner-only (0600). `manifest.json.lock` and `ledger.json.lock` in `<home>` are lock files that stop two notostack processes writing the same file at once. They are empty and safe to leave. `uninstall` removes `manifest.json.lock` with the manifest and keeps `ledger.json.lock` with the ledger.
 
@@ -320,6 +324,17 @@ Each decision, changed or not, is appended as one JSON line to `<home>/hook_log.
 
 If the `--home` directory in the hook command no longer exists, the hook still routes, with the shipped rules and catalog and no ledger, and writes no log (it never creates the directory).
 
+## Idle handoff
+
+In Claude Code's main session the prompt cache lasts one hour. Coming back later writes the whole context to the cache again. `notostack install --only handoff` installs two Claude Code plugins against that:
+
+- [auto-handoff](https://github.com/obie/auto-handoff) (MIT, third party, pinned to one commit) writes a note to `docs/handoffs/` after 50 idle minutes.
+- `handoff-move` (part of notostack) then runs `/clear`, so you come back to a new session. Your first message there tells Claude to read the note first. It does not clear while you have a half-typed message or a background agent is running, and never after a handoff you started yourself. The old session stays in `/resume`.
+
+It also sets `autoCompactWindow` to 300000 in `~/.claude/settings.json`, unless you already have a value. A plugin you already have from another source is not installed a second time. Restart open Claude Code sessions afterwards.
+
+Claude Code has to stay open for the note to be written, and the notes appear as untracked files in your repository. To turn off only the automatic move: `claude plugin disable handoff-move@notostack`. `notostack uninstall` removes both plugins, and the setting if it still has the value notostack set. No saving has been measured; the findings, estimates and limits are in [docs/CONTEXT_COST.md](docs/CONTEXT_COST.md).
+
 ## Measuring: `notostack report`
 
 ```
@@ -407,9 +422,10 @@ uv run python -m unittest discover -s tests
 - The hook was seen live on Linux only: lowering a `sonnet` subagent to `haiku` on Claude Code 2.1.339 (stream-json call; earlier proofs on 2.1.337 and 2.1.335), and on 2.1.352 (2026-12-18) setting `haiku` on subagent calls that named no model, lowering a `sonnet` request to `haiku`, and logging its decisions. The Claude tier adapter was last run for real on 2.1.339. notostack checks behaviour, not the version (see "Claude tiers"). If a Claude Code update changed the hook's input or output format, the hook would stop routing (it fails open: Claude Code runs the subagent unchanged); `notostack doctor` cannot see that, so recheck the hook after a large Claude Code update. Claude Code itself was not run on macOS or Windows; the hook and the adapter are tested there with a stub `claude` only.
 - Marked text blocks (CLAUDE.md and env files) are for text files only. Their content must not contain its own begin or end marker line.
 - Consent: `notostack consent <tool>` shows the license and asks; only `yes` or `y` (any case, surrounding spaces ignored) accepts. `--accept-license` accepts without prompting; the license text is still printed. Without a TTY and without the flag, it declines and exits 1. Consent is recorded per tool and version, and a version change needs a new prompt.
-- Consent accepted by `notostack consent` alone is not persisted. The gateway install, through `notostack install`, records consent in its manifest entry.
+- Consent accepted by `notostack consent` alone is not persisted. The gateway and handoff installs, through `notostack install`, record consent in their manifest entries.
 - `notostack install --accept-license TOOL` is repeatable; today the only tool is `litellm`. `notostack consent` still does not persist anything on its own.
-- The tool registry lists one tool, `litellm` 1.110.1. The CI wheel job checks that `tools.json`, `models.json`, `rules.json` and `providers.json` are in the installed wheel. It also checks `shared_rules.md` and both gateway lock files.
+- The idle handoff was proven on Linux with Claude Code 2.1.357 in the terminal only. It uses Claude Code's early-access plugin hooks, so an update can break it. After `uninstall`, Claude Code leaves empty `enabledPlugins` and `extraKnownMarketplaces` keys in `settings.json` and its own `plugins` folder.
+- The tool registry lists two tools, `litellm` 1.110.1 and `auto-handoff` 0.1.0. The CI wheel job checks that `tools.json`, `models.json`, `rules.json` and `providers.json` are in the installed wheel. It also checks `shared_rules.md` and both gateway lock files.
 - `notostack doctor` reads the environment only. Its one kind of request goes to Ollama on localhost, and only when `models.json` has a local model of the provider `ollama` (see Local models). Its probes are `uv --version`, `claude --version`, `claude --help`, and `node --version` only when a registered tool needs Node. It also checks that the recorded hook is still in `settings.json` and that its Python exists, and, when the gateway is installed, whether it runs. The only write: like `gateway status`, it removes the leftover key and state files of a gateway that has died. A missing `claude` is a warning, never a failure.
 - The manifest path is `$NOTOSTACK_HOME/manifest.json`, or `~/.notostack/manifest.json` when `NOTOSTACK_HOME` is unset. `secret set` and `secret delete` write the `secrets` list. The gateway install and uninstall functions write the `litellm` tool entry.
 - `install.sh` and `install.ps1` install notostack without the `secrets` extra unless you pass `--secrets` (`-Secrets`). With it, a source path containing `%`, `#` or `?` is refused. `install.ps1 -Secrets` and the PowerShell plan were not run on Linux; CI runs them.
