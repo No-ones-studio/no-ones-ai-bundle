@@ -1,10 +1,13 @@
 import os
+import re
 import shutil
 import stat
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+
+from notostack import __version__
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 INSTALL_SH = REPO_ROOT / "install.sh"
@@ -155,7 +158,7 @@ class InstallShTests(unittest.TestCase):
         result = self._plan()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("notostack install --dry-run", result.stdout)
-        self.assertIn("does not edit ~/.claude", result.stdout)
+        self.assertIn("do not edit ~/.claude", result.stdout)
 
     def test_secrets_flag_installs_the_pinned_extra(self):
         plain, with_extra = self._plan(), self._plan("--secrets")
@@ -224,6 +227,118 @@ class InstallShTests(unittest.TestCase):
     def test_shellcheck_passes_when_installed(self):
         result = subprocess.run(["shellcheck", str(INSTALL_SH)], capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+def _run_in_terminal(command, cwd, env, answers):
+    """Run a shell command whose controlling terminal is a pty, and type the answers into it."""
+    import pty
+
+    pid, terminal = pty.fork()
+    if pid == 0:
+        os.chdir(cwd)
+        os.execvpe("sh", ["sh", "-c", command], env)
+    os.write(terminal, answers.encode())
+    output = b""
+    while True:
+        try:
+            chunk = os.read(terminal, 4096)
+        except OSError:  # Linux reports the closed terminal as an error, macOS as an empty read
+            break
+        if not chunk:
+            break
+        output += chunk
+    os.close(terminal)
+    return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), output.decode()
+
+
+@unittest.skipIf(IS_WINDOWS, "POSIX installer")
+class StandaloneAndOfferTests(unittest.TestCase):
+    """The script away from its clone, and the offer to go on with `notostack install`. uv and notostack are stubs."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.log = self.root / "log"
+        bin_dir, tool_bin = self.root / "bin", self.root / "toolbin"
+        self.elsewhere = self.root / "else where"
+        for path in (bin_dir, tool_bin, self.elsewhere, self.root / "home"):
+            path.mkdir()
+        self.env = _isolated_env(self.root / "home", extra_path=str(bin_dir))
+        self._stub(bin_dir / "uv", f'[ "$1 $2" = "tool dir" ] && echo "{tool_bin}"\n'
+                                   f'[ "$1 $2" = "tool install" ] && echo "uv: $4" >> "{self.log}"\nexit 0\n')
+        self._stub(tool_bin / "notostack", f'[ -t 0 ] && t=terminal || t=no-terminal\n'
+                                           f'echo "notostack $* $t" >> "{self.log}"\n[ "$1" != "$FAILS" ]\n')
+
+    def _stub(self, path, body):
+        path.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        path.chmod(0o755)
+
+    def calls(self):
+        return self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+
+    def alone(self):
+        return shutil.copy(INSTALL_SH, self.elsewhere / "get.sh")
+
+    def plan(self, command, **env):
+        return subprocess.run(["sh", "-c", command], cwd=self.elsewhere, env={**self.env, **env}, input="",
+                              capture_output=True, text=True, check=False)
+
+    def test_the_pinned_release_is_this_version_in_both_scripts(self):
+        for path, pattern in ((INSTALL_SH, r"^RELEASE_TAG=(\S+)$"), (INSTALL_PS1, r"^\$ReleaseTag = '(\S+)'$")):
+            found = re.search(pattern, path.read_text(encoding="utf-8"), re.M)
+            self.assertEqual(found.group(1), f"v{__version__}", path.name)
+
+    def test_alone_it_plans_the_pinned_release_and_in_a_clone_the_clone(self):
+        self.alone()
+        url = f"archive/refs/tags/v{__version__}.tar.gz"
+        self.assertIn(f'"notostack @ https://github.com/No-ones-studio/no-ones-ai-bundle/{url}"',
+                      self.plan("sh get.sh --dry-run").stdout)
+        self.assertIn("notostack[secrets] @ https://", self.plan("sh get.sh --dry-run --secrets").stdout)
+        self.assertIn(f'"{REPO_ROOT}"', self.plan(f"sh '{INSTALL_SH}' --dry-run").stdout)
+        self.assertIn('"/x"', self.plan("sh get.sh --dry-run", NOTOSTACK_SOURCE="/x").stdout)
+
+    def test_piped_it_never_takes_the_current_directory_as_the_source(self):
+        (self.elsewhere / "pyproject.toml").write_text('name = "notostack"\n', encoding="utf-8")
+        result = self.plan(f"cat '{INSTALL_SH}' | sh -s -- --dry-run")
+        self.assertIn("archive/refs/tags/", result.stdout)
+
+    def test_yes_never_offers_the_setup(self):
+        code, output = _run_in_terminal(f"sh '{INSTALL_SH}' --yes", self.elsewhere, self.env, "")
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("Set up your coding agents", output)
+        self.assertEqual(self.calls()[1:], ["notostack doctor terminal"])
+
+    def test_a_yes_goes_on_into_the_setup(self):
+        code, output = _run_in_terminal(f"sh '{INSTALL_SH}'", self.elsewhere, self.env, "y\ny\n")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.calls()[-1], "notostack install terminal")
+        self.assertNotIn("next:", output)
+
+    def test_piped_it_reads_the_answers_from_the_terminal(self):
+        code, output = _run_in_terminal(f"cat '{INSTALL_SH}' | sh", self.elsewhere, self.env, "y\ny\n")
+        self.assertEqual(code, 0, output)
+        self.assertIn("uv: notostack @ https://", self.calls()[0])
+        self.assertEqual(self.calls()[-1], "notostack install terminal")
+
+    def test_a_no_and_a_setup_that_fails_both_leave_the_tool_and_name_the_next_step(self):
+        for answers, fails in (("y\nn\n", ""), ("y\ny\n", "install")):
+            with self.subTest(answers=answers):
+                code, output = _run_in_terminal(
+                    f"sh '{INSTALL_SH}'", self.elsewhere, {**self.env, "FAILS": fails}, answers)
+                self.assertEqual(code, 0, output)
+                self.assertIn("next: notostack install --dry-run", output)
+
+    def test_without_a_terminal_an_answer_on_stdin_still_installs_and_nothing_is_offered(self):
+        result = subprocess.run(["sh", str(INSTALL_SH)], cwd=self.elsewhere, env=self.env, input="y\ny\n",
+                                capture_output=True, text=True, check=False, start_new_session=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls()[1:], ["notostack doctor no-terminal"])
+
+    def test_piped_without_a_terminal_it_declines(self):
+        result = subprocess.run(["sh"], cwd=self.elsewhere, env=self.env, input=INSTALL_SH.read_text(encoding="utf-8"),
+                                capture_output=True, text=True, check=False, start_new_session=True)
+        self.assertEqual((result.returncode, self.calls()), (1, []), result.stdout)
 
 
 @unittest.skipUnless(IS_WINDOWS, "Windows PowerShell installer")

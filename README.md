@@ -54,7 +54,9 @@ Windows (PowerShell):
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-The script prints a plan (install uv if missing, install notostack with `uv tool install`, run `notostack doctor`) and asks `[y/N]`. Add `--dry-run` (`-DryRun`) to see the plan without doing anything. It does not touch `~/.claude` and does not edit your shell profile.
+The script prints a plan (install uv if missing, install notostack with `uv tool install`, run `notostack doctor`) and asks `[y/N]`. Add `--dry-run` (`-DryRun`) to see the plan without doing anything. It does not edit your shell profile.
+
+Then it offers to go straight on: "Set up your coding agents now (notostack install)?" A yes runs `notostack install`, which has its own menus, shows its whole plan and asks before it changes anything (steps 4 and 5). With a no, nothing under `~/.claude` or another agent's directory is touched, and you can do steps 3 to 5 yourself.
 
 If your shell then says `notostack: command not found`, add the PATH line the script printed (on Linux and macOS usually `export PATH="$HOME/.local/bin:$PATH"` in your shell profile) and open a new terminal.
 
@@ -77,7 +79,7 @@ OK   hook: not installed
 
 `WARN claude` means Claude Code is missing or lacks a flag notostack uses; install or update Claude Code first if you want the hook and the Claude tiers.
 
-### Step 4. Preview the changes to Claude Code
+### Step 4. Preview the changes to your agents
 
 ```
 notostack install --dry-run
@@ -90,18 +92,20 @@ This prints every change as a diff and writes nothing. These are the only things
 | one hook group that sets the model of some subagent calls | `~/.claude/settings.json` |
 | one marked block of routing advice | `~/.claude/CLAUDE.md` |
 | for Codex CLI and Hermes, only when you choose them: one marked block of notes | `~/.codex/AGENTS.md`, `~/.hermes/SOUL.md` |
-| the gateway, only if you answer yes to "Install the gateway?" or pass `--accept-license litellm` (not on Windows) | `~/.notostack/gateway` (about 600 to 700 MB) |
-| the idle handoff, only if you answer yes to "Install the idle handoff plugins?" or pass `--accept-license auto-handoff`: two Claude Code plugins and `autoCompactWindow` | `~/.notostack/handoff`, `~/.claude/plugins` and `~/.claude/settings.json` |
+| the gateway, only if you choose it and accept its license, or pass `--accept-license litellm` (not on Windows) | `~/.notostack/gateway` (about 600 to 700 MB) |
+| the idle handoff, only if you choose it and accept its license, or pass `--accept-license auto-handoff`: two Claude Code plugins and `autoCompactWindow` | `~/.notostack/handoff`, `~/.claude/plugins` and `~/.claude/settings.json` |
 | a record of the above | `~/.notostack/manifest.json` |
 
-### Step 5. Wire Claude Code
+### Step 5. Set up your agents
 
 Pick one:
 
 ```
 notostack install --yes --only hook    # the hook only: a good start
-notostack install                      # asks item by item: hook, CLAUDE.md block, gateway, handoff
+notostack install                      # menus for agents and parts, one plan, one question
 ```
+
+The second form lists the agents it found (when there is more than one) and the parts it can set up. Answer with numbers, or press Enter for the hook and the rules block. It then shows every change in one plan and asks once. The gateway and the idle handoff contain third-party software, so each also shows its license and asks. At the end it prints the `notostack doctor` checks.
 
 Then start a new Claude Code session, so it loads the hook. `notostack doctor` now shows `OK hook: installed in .../settings.json`.
 
@@ -151,23 +155,31 @@ That runs `notostack uninstall` (removes the hook, the CLAUDE.md block, the gate
 
 ### Install script options
 
-Both scripts print the plan and ask `[y/N]` before changing anything. They install the tool only: they do not edit `~/.claude` and do not run `notostack install`; they end by printing `next: notostack install --dry-run`. Options:
+Both scripts print the plan and ask `[y/N]` before changing anything. In a terminal they then offer to run `notostack install`. They never edit an agent's files themselves. Without a terminal, with `--yes`, or after a no, they end by printing `next: notostack install --dry-run`. Options:
 
 | Option (sh) | Option (PowerShell) | Effect |
 |---|---|---|
-| `--yes` | `-Yes` | skip the confirmation only |
+| `--yes` | `-Yes` | skip the confirmation; installs the tool only and never sets up an agent |
 | `--dry-run` | `-DryRun` | print every action, perform none, no network |
 | `--secrets` | `-Secrets` | install the tool with the pinned `secrets` extra (keyring, keyrings.cryptfile) |
 | `--uninstall` | `-Uninstall` | run `notostack uninstall --yes` first (stops if it fails), then remove the tool; uv is left in place |
 
 If uv is missing, the scripts download Astral's installer for uv 0.11.23, check its SHA-256 against a hash pinned in the script, and only then run it. That installer prints its own messages (where it put uv, and a PATH hint); they come from uv, not notostack. They do not edit shell profiles; they print the PATH line to add. Set `NOTOSTACK_SOURCE` to install from a directory other than the clone.
 
+**Without a clone.** This works only once a release contains it; v0.9.7 and earlier do not. Until then, use the clone (step 1). The scripts of a later release can be fetched on their own, and then install that same release from its tag on GitHub:
+
+```
+curl -fsSL https://raw.githubusercontent.com/No-ones-studio/no-ones-ai-bundle/TAG/install.sh | sh
+```
+
+Replace `TAG` with the release, the newest one on the releases page. The questions are read from your terminal, not from the pipe; without a terminal, add `-s -- --yes` after `sh`. On Windows, save `install.ps1` from the same address to a file and run it as in step 2; it refuses to run through `Invoke-Expression`. The download is protected by HTTPS and the tag, not by a checksum: GitHub does not promise that a tag's archive keeps the same bytes. To read before you run, use the clone.
+
 
 ## Wiring Claude Code: `notostack install` and `uninstall`
 
 ```
 notostack install --dry-run                 # show every change as a diff, write nothing
-notostack install                           # asks per item: hook, CLAUDE.md block, gateway, handoff
+notostack install                           # menus for agents and parts, one plan, one question
 notostack install --yes --accept-license litellm   # no questions; --yes never accepts a license
 notostack install --yes --only hook         # only the hook; --only is repeatable: hook, rules, gateway, handoff
 notostack install --yes --only handoff --accept-license auto-handoff

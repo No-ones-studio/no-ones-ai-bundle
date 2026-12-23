@@ -30,7 +30,7 @@
 | `report.py`, `report_render.py`, `report_cli.py` | `notostack report`: usage per model, hook decisions joined to their subagents with a counterfactual on the requested model (or an explicit `--baseline`, labelled as assumed), and the ledger; text and JSON output. Read-only. |
 | `agents.py` | The table of agents (Claude Code, Codex CLI, Hermes): directory, instructions file, label; which are found on this machine. |
 | `menu.py` | `choose`: a numbered menu on the terminal. |
-| `setup_cli.py` | `install` and `uninstall`. Plans each change as a diff (`claude_hooks.plan_hook`, the rendered CLAUDE.md block), asks per item or applies with `--yes`, calls the pieces' own `install`, and on uninstall calls them in reverse order (`gateway`, `shared_rules`, `claude_hooks`), then deletes an empty manifest and `<home>`. `GATEWAY_SUPPORTED` is false on Windows. |
+| `setup_cli.py` | `install` and `uninstall`. Plans each change as a diff (`claude_hooks.plan_hook`, the rendered CLAUDE.md block), asks with two menus and one question, or applies with `--yes`, calls the pieces' own `install`, and on uninstall calls them in reverse order (`gateway`, `shared_rules`, `claude_hooks`), then deletes an empty manifest and `<home>`. `install` ends with the `doctor` checks. `GATEWAY_SUPPORTED` is false on Windows. |
 | `cli.py` | Entry point. Builds the parser, dispatches. `Context` carries everything that touches the machine (terminal, clocks, directories, adapters, secrets, gateway commands) so tests can replace it. |
 
 `chat/` at the repository root is text only (README and Project instructions for claude.ai). It is not part of the package, and `tests/test_chat_pack.py` checks its model table against the router.

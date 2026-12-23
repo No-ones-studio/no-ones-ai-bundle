@@ -6,16 +6,13 @@ from collections.abc import Callable, Sequence
 def choose(
     ask: Callable[[str], str], title: str, options: Sequence[str], default: Sequence[int],
 ) -> tuple[int, ...]:
-    """The chosen positions (from 0), in menu order. Enter takes the default; no input at all chooses nothing."""
+    """The chosen positions (from 0), in menu order. Enter takes the default. EOFError passes through."""
     print(title)
     for number, option in enumerate(options, start=1):
         print(f"  {number}. {option}")
     usual = " ".join(str(index + 1) for index in default)
     while True:
-        try:
-            answer = ask(f"Numbers, separated by spaces [{usual}]: ").replace(",", " ").split()
-        except EOFError:
-            return ()
+        answer = ask(f"Numbers, separated by spaces [{usual}]: ").replace(",", " ").split()
         if not answer:
             return tuple(default)
         if all(word.isdecimal() and 1 <= int(word) <= len(options) for word in answer):

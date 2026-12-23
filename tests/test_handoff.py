@@ -193,7 +193,7 @@ class InteractiveTests(HandoffSandbox):
     @OFFERS_GATEWAY
     def test_a_yes_still_asks_for_the_license(self):
         code, out, _ = self.run_cli("install", *ONLY, tty=True, answers=("y", "n"))
-        self.assertEqual((code, len(self.asked), self.calls), (0, 2, []))
+        self.assertEqual((code, len(self.asked), self.calls), (1, 2, []))
         for text in ("License: MIT", KEY, "obie/auto-handoff"):
             self.assertIn(text, out)
 

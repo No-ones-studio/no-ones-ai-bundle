@@ -2,9 +2,11 @@
 
 ## Unreleased
 
-- New install item `handoff` (`notostack install --only handoff`, or `--accept-license auto-handoff`): installs the third-party plugin auto-handoff, pinned to one commit, and notostack's own `handoff-move`, and sets `autoCompactWindow` to 300000 when it is not set. An idle session writes a note before its prompt cache expires and moves to a new session. Undone by `uninstall`. `install` now asks one more question.
+- New install item `handoff` (`notostack install --only handoff`, or `--accept-license auto-handoff`): installs the third-party plugin auto-handoff, pinned to one commit, and notostack's own `handoff-move`, and sets `autoCompactWindow` to 300000 when it is not set. An idle session writes a note before its prompt cache expires and moves to a new session. Undone by `uninstall`.
 - The CLAUDE.md block tells Claude to offer the code graph, once per session and never without a yes, in repositories with about 300 or more code files, when `code-review-graph` is installed.
 - `notostack install` no longer needs Claude Code. It finds Claude Code, Codex CLI and Hermes by their directories, asks which to set up, and takes a repeatable `--agent`. With `--yes` it still sets up Claude Code alone when it is there, plus agents set up before. Codex gets a marked block in its global `AGENTS.md` and Hermes one in `SOUL.md`; both are removed byte for byte by `uninstall`. The text has no Claude model tiers. New template `agent_rules.md`.
+- `notostack install` in a terminal has a menu of parts, shows one plan and asks one question instead of one per item. Licenses are still asked one by one. `--only` skips the menu. It ends with the `doctor` checks. Declining a license when nothing else was chosen now exits 1, like any other install where nothing was applied.
+- `install.sh` and `install.ps1` offer to go on into `notostack install` after installing the tool. With `--yes` or without a terminal they do not. Fetched on their own instead of run from a clone, they install the release they were published with, from its tag.
 - `notostack doctor` checks that each recorded rules block is still in its file.
 - New document: `docs/CONTEXT_COST.md`, where Claude Code's cost went in one person's logs, and what was chosen and left out.
 

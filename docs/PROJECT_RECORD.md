@@ -42,7 +42,7 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 ### Install and undo
 
 6. **Two installers, `install.sh` and `install.ps1`, print the plan and ask for confirmation first.** Each installs uv from a pinned, SHA-256-checked Astral installer. Shell profiles are never edited. An existing uv is reused, never upgraded. Native shells mean no Node. (2026-12-02, locked "Installers" and "uv bootstrap")
-7. **The scripts never edit `~/.claude`. They print the next step, and `install` is a separate command.** The uninstall script runs `notostack uninstall` before it removes the tool, because the hook points into the tool's Python. (2026-12-07, dn, dl, dr)
+7. **The scripts never edit an agent's files. `install` is a separate command with its own plan and question.** Since 2026-12-24 (hj) the scripts offer to run it in a terminal; with `--yes` they do not. The uninstall script runs `notostack uninstall` before it removes the tool, because the hook points into the tool's Python. (2026-12-07, dn, dl, dr)
 8. **Consent is explicit yes, per tool, default no. There is no blanket `--yes` for licences.** A decline records nothing. (2026-12-02, locked "Consent rules"; 2026-12-03, locked "Licensing consent")
 9. **`install` shows a diff for each item and asks one question per item.** `--yes` applies without asking but never accepts a licence. With no terminal and no `--yes`, nothing changes and the command exits 1. A dry run writes nothing. (2026-12-07, di, du)
 10. **The routing hook is a group in user `settings.json`, not a Claude Code plugin.** The plugin route left files behind and rewrote the user's settings. (2026-12-03, av, aw)
@@ -140,7 +140,7 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 | Gateway challenge before sending the key | No endpoint proves knowledge of the key without receiving it. | Rejected. | 2026-12-08, ee |
 | Gateway on a Unix socket | Stronger against other users, but it changes the documented address and every client. | Not chosen. | 2026-12-08, ee |
 | Blanket `.pth` allowance | Untested on Windows. | Rejected. | 2026-12-03, as |
-| Auto-running `install` from the installer scripts | Edits `~/.claude` from a shell script. | Rejected. | 2026-12-07, dn |
+| Auto-running `install` from the installer scripts | Edits `~/.claude` from a shell script. | Still rejected. The scripts only offer it, and `install` asks for itself. | 2026-12-07, dn; 2026-12-24, hj |
 | Shell profile edits | Out of scope for installers. | Rejected. | locked |
 | Fast-forward release merge, or tag before CI is green on `main` | Loses the merge commit or tags untested code. | Rejected. | 2026-12-07, eb |
 | Extracting shared validation helpers | Different exception classes and messages. | Not done. Revisit if a third copy appears. | O8 |

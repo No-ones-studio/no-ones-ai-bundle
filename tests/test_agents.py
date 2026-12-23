@@ -114,7 +114,7 @@ class SelectionTests(AgentSandbox):
         self.with_codex()
         self.with_hermes()
         with mock.patch("notostack.setup_cli.GATEWAY_SUPPORTED", False):
-            code, out, err = self.run_cli("install", tty=True, answers=["9", "2,3", "y", "y"])
+            code, out, err = self.run_cli("install", tty=True, answers=["9", "2,3", "", "y"])
         self.assertEqual(code, 0, err)
         self.assertIn("1. Claude Code", out)
         self.assertEqual(self.block_files(), ["AGENTS.md", "SOUL.md"])
@@ -122,7 +122,7 @@ class SelectionTests(AgentSandbox):
     def test_no_answer_to_the_menu_changes_nothing(self):
         self.with_codex()
         before = self.snapshot()
-        with mock.patch("notostack.setup_cli.choose", return_value=()):
+        with mock.patch("notostack.setup_cli.choose", side_effect=EOFError):
             self.assertEqual(self.run_cli("install", tty=True)[0], 1)
         self.assertEqual(self.snapshot(), before)
 
