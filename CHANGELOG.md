@@ -1,8 +1,48 @@
 # Changelog
 
+## v0.9.7 - 2026-12-23, patch
+
+**Bug in v0.9.6 and earlier (tagged releases v0.9.2 to v0.9.6), fixed here: the hook ran subagents on a weaker model than you chose.** If you installed the hook, update.
+
+- A `general-purpose` subagent ran on `haiku` even when the call asked for `opus` or `sonnet`.
+- Your own agents and plugin agents ran on `haiku` too. The hook set a model on the call, which overrides the `model` in the agent's definition.
+- Cause: the shipped `subagents` table sent `general-purpose`, and through its `"*"` entry every type it did not name, to the `edit` task type, which routes to `haiku`.
+- `notostack report` shows how many calls were changed, and from which requested model (hook log, v0.9.5 and later).
+
+Changes:
+
+- Fix: the hook no longer overrides a custom agent's own model. It routes only the subagent types named in the `subagents` table of `rules.json` (shipped: `Explore`, `Plan`, `claude-code-guide`, `statusline-setup`). `general-purpose` and every other type keep the model they have or were asked for. The named types are still routed when a call asks for a higher model: `Plan` to `sonnet` at most, the other three to `haiku`.
+- The hook no longer uses the prompt's length. A short prompt can ask for a lot of work, and it sent such calls to `haiku`. The log still records the estimated size.
+- Fix: the hook no longer claims or logs a model change for a `fork`, which always runs on its parent's model.
+- `notostack report` counts the calls the hook did not route in rows marked `not routed`.
+- Fix: a `rules.json` object without `subagents` is accepted and uses the shipped table. It was refused, which also switched the hook off without a message.
+- Fix: `notostack run` returns an answer even when the ledger cannot be written (locked for 10 seconds, disk full). It warns that the usage was not recorded. Before, the paid answer was lost.
+- Fix: recording reads the clock under the ledger lock. Parallel calls could record out of order, which reset the window and lost earlier counts.
+- Fix: `settings.json` and `CLAUDE.md` are replaced atomically, so Claude Code never reads a half-written file and a crash leaves the old one. File mode, owner, group and symlinks are kept; a read-only file is still refused. A file notostack creates is now owner-only (0600).
+- New: `notostack gateway start --local-port PORT`, for an Ollama or llama-swap that does not listen on its default port (8080 is often taken).
+- Fix: of two `gateway start` at the same time, the one that loses the port no longer deletes the other's key and state files. `gateway stop` could then not find the running proxy.
+- Fix: two hooks that rotate a full `hook_log.jsonl` at the same time no longer lose the log that was just rotated, and a record is kept when the log cannot be rotated.
+- `notostack uninstall --dry-run` shows each file's change as a diff, like `install --dry-run`, and names the files it would delete. `uninstall` also lists `hook_log.jsonl.lock` among the files it keeps.
+- Fix: `notostack report` no longer shows an unknown cost for Claude Code's own `<synthetic>` messages, which have no tokens.
+- New: free models are used only in projects listed in `<home>/free_tier.json`. The list starts empty.
+- Fix: `run` no longer returns an answer from a local model that lost part of the prompt. Ollama cuts a prompt that is larger than its context window and still reports success. A prompt that does not fit `context_tokens` goes to the next tier, and an answer that used more than the window, or was cut off, is a failed attempt. For Ollama, `run` also looks up the real window: a larger `context_tokens` fails instead of giving a wrong answer.
+- Fix: an answer cut off at a length limit is a failed attempt for every OpenAI-compatible provider, free models included, and `run` tries the next tier, which may be a paid one.
+- New: `timeout_seconds` per model. Local models now get 120 seconds, not 300; the other tiers keep 300. `run` names the model it tries next, since that may be a paid one.
+- New: `notostack doctor` warns when a local Ollama model is not fully on the GPU, or when its context window differs from `context_tokens`.
+- Fix: README declared 32000 tokens for an Ollama model that gets 4096 by default on most GPUs. It now shows how to fix the window.
+- `install` without a `~/.claude` directory now says what to do next.
+- SOT and ARCHITECTURE corrected where they had fallen behind the code (ledger schema, test count, Claude Code pin, missing commands, modules and files).
+- README: says that calls running at the same time can go over a budget, and no longer calls the `pc` profile and LiteLLM on macOS unverified: both ran for real once on 2026-12-18.
+
+macOS testing: the last commit that changed code (efb96f6) passed CI on macOS for the install script and the tests on Python 3.10 and 3.12. Python 3.14 on macOS did not run on it: GitHub gave no runner. On the later commit bfb2fef no macOS job got a runner. After efb96f6 only documents and one workflow file changed.
+
+Upgrade notes: if you use a local Ollama model, run `notostack doctor`: it tells you when `context_tokens` is not the real window. If your `models.json` has models in the `free` tier, they are no longer used until you list your projects in `<home>/free_tier.json` (README, Free models and your code). The hook changes fewer calls than before, so subagent spend can go up. If you have your own `<home>/rules.json`, its `"*"` entry has no effect now, and a `general-purpose` entry still routes that type: delete the entry to stop it. If you installed the CLAUDE.md block, run `notostack install` once to refresh it. Hook log records from before and after this version are not comparable.
+
 ## v0.9.6 - 2026-12-18, patch
 
 Merged to `main` as 54db3c2 and tagged `v0.9.6`. CI green, 14 of 14 jobs, on `phase1` (https://github.com/No-ones-studio/no-ones-ai-bundle/actions/runs/50207004856) and on `main` (https://github.com/No-ones-studio/no-ones-ai-bundle/actions/runs/50276841114). No GitHub Release.
+
+**Known issue, fixed in v0.9.7:** the hook lowers `general-purpose` subagents to `haiku` even when `opus` was asked for, and overrides the model of your own agents. See v0.9.7.
 
 Documents only, plus one corrected installer message. No change to routing, the hook, the ledger or the gateway.
 

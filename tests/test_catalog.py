@@ -134,25 +134,25 @@ class SubagentTableTests(unittest.TestCase):
     def test_object_form_and_old_list_form(self):
         text = json.dumps({"rules": [self.RULE], "subagents": {"Explore": "explain", "*": "edit"}})
         self.assertEqual([r.id for r in parse_rules(text, lambda _: None)], ["x"])
-        self.assertEqual(parse_subagents(text), {"Explore": "explain", "*": "edit"})
+        self.assertEqual(parse_subagents(text), {"Explore": "explain"})  # "*" is accepted and has no effect
         self.assertIsNone(parse_subagents(json.dumps([self.RULE])))
+        self.assertIsNone(parse_subagents(json.dumps({"rules": [self.RULE]})))  # no table: the shipped one applies
 
     def test_old_list_override_uses_the_shipped_table(self):
         with tempfile.TemporaryDirectory() as home:
             shipped = load_subagents(Path(home))
-            self.assertEqual(shipped["*"], "edit")
+            self.assertEqual(set(shipped), {"Explore", "Plan", "claude-code-guide", "statusline-setup"})
             Path(home, "rules.json").write_text(json.dumps([self.RULE]), encoding="utf-8")
             self.assertEqual(load_subagents(Path(home)), shipped)
             Path(home, "rules.json").write_text(
-                json.dumps({"rules": [self.RULE], "subagents": {"*": "design"}}), encoding="utf-8"
+                json.dumps({"rules": [self.RULE], "subagents": {"Plan": "edit"}}), encoding="utf-8"
             )
-            self.assertEqual(load_subagents(Path(home)), {"*": "design"})
+            self.assertEqual(load_subagents(Path(home)), {"Plan": "edit"})
 
     def test_rejects_bad_tables(self):
         for data, message in (
-            ({"rules": [self.RULE]}, "top level"),
+            ({"subagents": {}}, "top level"),
             ({"rules": {}, "subagents": {"*": "edit"}}, "rules must be a list"),
-            ({"rules": [], "subagents": {"Explore": "explain"}}, "'\\*' entry"),
             ({"rules": [], "subagents": []}, "must be an object"),
             ({"rules": [], "subagents": {"*": "write"}}, "subagents.\\* must be one of"),
             ("x", "top level"),

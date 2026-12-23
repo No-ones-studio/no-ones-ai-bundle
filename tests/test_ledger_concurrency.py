@@ -3,10 +3,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
+from unittest import mock
 
 import notostack
-from notostack.ledger import load_ledger
+from notostack.catalog import Model
+from notostack.ledger import load_ledger, record
 
 PROCESSES = 4
 RECORDS_PER_PROCESS = 40
@@ -24,6 +27,28 @@ WORKER = (
 
 
 class ConcurrentRecordTests(unittest.TestCase):
+    def test_clock_is_read_under_the_lock(self):
+        """A writer that waited for the lock must not bring an older time than the writer before it."""
+        catalog = (Model("m", "free", "p", None, None),)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "ledger.json")
+            events = []
+
+            @contextmanager
+            def lock(_):
+                events.append("locked")
+                yield
+                events.append("released")
+
+            def clock():
+                events.append("clock")
+                return 1000.0
+
+            with mock.patch("notostack.ledger.file_lock", lock):
+                record(path, catalog, "m", 1, 3, clock)
+            self.assertEqual(events, ["locked", "clock", "released"])
+            self.assertEqual(load_ledger(path).models["m"].updated_at, 1000.0)
+
     def test_parallel_processes_lose_no_updates(self):
         env = {**os.environ, "PYTHONPATH": os.pathsep.join([SOURCE_ROOT, os.environ.get("PYTHONPATH", "")])}
         with tempfile.TemporaryDirectory() as directory:

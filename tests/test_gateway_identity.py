@@ -161,7 +161,7 @@ class PortOwnershipTests(Gateway):
 
     def test_cli_exits_1_and_never_reports_healthy(self):
         self.impostor()
-        with mock.patch("notostack.gateway_cli.start", lambda *a: start(*a, port=self.port, timeout=5)):
+        with mock.patch("notostack.gateway_cli.start", lambda *a, **k: start(*a, **k, port=self.port, timeout=5)):
             code, out, err = self.cli("gateway", "start")
         self.assertEqual((code, out), (1, ""))
         self.assertIn("in use", err)

@@ -43,10 +43,9 @@ LOG_FILENAME = "proxy.log"
 HOST = "127.0.0.1"
 PORT = 4000
 GATEWAY_PYTHON = "3.12"
-OLLAMA_BASE = "http://127.0.0.1:11434"
-# ponytail: llama-swap's default address. Make it configurable when a machine needs another port.
-LLAMA_SWAP_BASE = "http://127.0.0.1:8080/v1"
-PROFILES = ("laptop", "pc")
+LOCAL_PORTS = {"laptop": 11434, "pc": 8080}  # profile to its local server's default port: Ollama, llama-swap
+PROFILES = tuple(LOCAL_PORTS)
+MAX_PORT = 65535
 GATEWAY_BINARY = "litellm-gateway"
 HEALTH_PATH = "/health/liveliness"
 SECRET_ENV_PREFIX = "NOTOSTACK_SECRET_"
@@ -227,10 +226,21 @@ def secret_env_name(name: str) -> str:
     return SECRET_ENV_PREFIX + name.upper().replace(".", "_").replace("-", "_")
 
 
-def render_config(catalog: Sequence[Model], profile: str, secret_names: Collection[str]) -> GatewayConfig:
-    """LiteLLM config for every catalog model with provider "litellm"."""
+def _local_base(profile: str, local_port: int | None) -> str:
     if profile not in PROFILES:
         raise GatewayError(f"unknown profile {profile!r}; expected one of {list(PROFILES)}")
+    port = LOCAL_PORTS[profile] if local_port is None else local_port
+    if not 1 <= port <= MAX_PORT or port == PORT:
+        raise GatewayError(f"local port {port} must be 1 to {MAX_PORT} and not {PORT}, the gateway's own port")
+    return f"http://{HOST}:{port}"
+
+
+def render_config(
+    catalog: Sequence[Model], profile: str, secret_names: Collection[str], local_port: int | None = None
+) -> GatewayConfig:
+    """LiteLLM config for every catalog model with provider "litellm". ``local_port`` is where Ollama or
+    llama-swap listens, when it is not that program's default."""
+    local_base = _local_base(profile, local_port)
     entries, needed, skipped = [], [], []
     for model in catalog:
         if model.provider != TOOL:
@@ -239,9 +249,9 @@ def render_config(catalog: Sequence[Model], profile: str, secret_names: Collecti
             raise GatewayError(f"model {model.id!r}: Claude tiers never go through the gateway (subscription OAuth)")
         upstream = model.upstream or model.id
         if model.tier == "local" and profile == "laptop":
-            params = {"model": f"ollama_chat/{upstream}", "api_base": OLLAMA_BASE}
+            params = {"model": f"ollama_chat/{upstream}", "api_base": local_base}
         elif model.tier == "local":
-            params = {"model": f"openai/{upstream}", "api_base": LLAMA_SWAP_BASE, "api_key": "none"}
+            params = {"model": f"openai/{upstream}", "api_base": f"{local_base}/v1", "api_key": "none"}
         elif model.secret is None:
             params = {"model": upstream}
         elif model.secret in secret_names:
@@ -451,6 +461,7 @@ def start(
     get_secret: GetSecret,
     *,
     port: int = PORT,
+    local_port: int | None = None,
     timeout: float = START_TIMEOUT_SECONDS,
     healthy: Callable[[int], bool] = _healthy,
 ) -> tuple[Status, GatewayConfig]:
@@ -460,12 +471,12 @@ def start(
         raise GatewayError("the gateway is not installed")
     if status(home, healthy).running:
         raise GatewayError("the gateway is already running")
-    _clear_run_files(home)
     base = gateway_dir(home)
     base.chmod(PRIVATE_DIR_MODE)
     with _claim_port(port) as listener:
+        _clear_run_files(home)  # only with the port in hand: a start that lost it must not touch the winner's files
         manifest = read_manifest(home)
-        rendered = render_config(catalog, profile, {entry.name for entry in manifest.secrets})
+        rendered = render_config(catalog, profile, {entry.name for entry in manifest.secrets}, local_port)
         values = {}
         for name in rendered.secrets:
             value = get_secret(name)

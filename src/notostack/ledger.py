@@ -359,13 +359,15 @@ def record(
     model_id: str,
     requests: int,
     tokens: int,
-    now: float,
+    now: float | Callable[[], float],
     headers: Mapping[str, Any] | None = None,
     warn: Warn = warn_stderr,
     *,
     cost_usd: float = 0.0,
     actual_model: str | None = None,
 ) -> Ledger:
+    """Add usage under the ledger lock. Pass a clock as ``now`` when other processes may record too: it is read
+    under the lock, so a writer that waited cannot bring an older time and reset the window."""
     model = next((item for item in catalog if item.id == model_id), None)
     if model is None:
         raise UnknownModel(model_id)
@@ -380,9 +382,10 @@ def record(
     except PermissionError:
         pass  # Windows: another process is replacing the file; the read under the lock decides
     with file_lock(path.with_name(path.name + LOCK_SUFFIX)):
-        current = _load_for_write(path, now, warn)
+        moment = now() if callable(now) else now
+        current = _load_for_write(path, moment, warn)
         updated = apply_record(
-            current, model_id, requests, tokens, now, headers, window_seconds,
+            current, model_id, requests, tokens, moment, headers, window_seconds,
             cost_usd=cost_usd, actual_model=actual_model,
         )
         atomic_write_text(path, dumps_ledger(updated))

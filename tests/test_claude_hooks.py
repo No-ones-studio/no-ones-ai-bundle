@@ -3,6 +3,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from notostack.claude_hooks import (
     HooksError,
@@ -86,6 +87,14 @@ class InstallTests(unittest.TestCase):
                 self.assertEqual(self.settings.read_bytes(), text.encode())
                 self.assertEqual(read_manifest(self.home).hooks, ())
 
+    def test_failed_write_leaves_settings_as_they_were(self):
+        self.settings.write_text(CANONICAL, encoding="utf-8")
+        with mock.patch("notostack.fileio.os.fsync", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.install()
+        self.assertEqual(self.settings.read_text(encoding="utf-8"), CANONICAL)
+        self.assertEqual([p.name for p in self.claude.iterdir()], ["settings.json"])
+
     def test_files_notostack_created_are_removed(self):
         self.install()
         self.assertEqual(self.settings.read_text().splitlines()[1], '  "hooks": {')
@@ -144,7 +153,7 @@ class InstallTests(unittest.TestCase):
     def test_installed_command_runs_the_hook(self):
         group = hook_group(self.home)
         hook = group["hooks"][0]
-        payload = {"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {"prompt": "p"}}
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {"prompt": "p", "subagent_type": "Explore"}}
         done = subprocess.run([hook["command"], *hook["args"]], input=json.dumps(payload).encode(),
                               capture_output=True, timeout=hook["timeout"] * 3)
         self.assertEqual(done.returncode, 0, done.stderr)

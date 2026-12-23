@@ -4,18 +4,19 @@ A command-line tool for Claude Code users: a deterministic model router with a l
 
 Savings depend on how much of your work goes through `notostack run` and subagents; your main Claude Code session is not routed. **No end-to-end saving has been measured.**
 
-**Status: public beta (0.9.6).** The commands work, interfaces and defaults may still change, and there is no v1.0.0 yet. Why it works this way, and what was decided, built and left out: [docs/PROJECT_RECORD.md](docs/PROJECT_RECORD.md).
+**Status: public beta (0.9.7).** The commands work, interfaces and defaults may still change, and there is no v1.0.0 yet. Why it works this way, and what was decided, built and left out: [docs/PROJECT_RECORD.md](docs/PROJECT_RECORD.md).
 
 - **Proven** by hand on one Linux x86_64 machine with Claude Code 2.1.339 (2026-12-09, on 0.9.1; 0.9.2 and 0.9.3 change documents, what is printed and one install message only): the install script, `install` and `uninstall` against a real `~/.claude` (the files came back byte-identical), `route` and the ledger, the subagent hook in a live call, one Claude tier call, the gateway with a local Ollama model (`laptop` profile), its refusal of another program on port 4000, and secrets in Linux Secret Service and in the encrypted file. On 2026-12-15 the install, `notostack install` and undo commands of this README were also run from a fresh clone of `main` in a throwaway home. On 2026-12-18 v0.9.5 was installed over 0.9.3 on that machine with Claude Code 2.1.352: `settings.json` and the manifest were byte-identical before and after, `doctor` passed, and a live subagent call fired the hook, which wrote its first decision to the log.
-- **CI only:** the test suite on Linux, Windows and macOS (Python 3.10, 3.12, 3.14); the install scripts on Linux, macOS, Windows PowerShell 5.1 and pwsh; the gateway on macOS, with a stand-in proxy instead of LiteLLM.
-- **Not verified:** Claude Code on Windows or macOS; real LiteLLM on macOS; the `pc` gateway profile; any cloud free-tier provider with a real key; escalation into the Claude tiers (tested with stubs); macOS Keychain and Windows Credential Manager; the chat pack inside claude.ai.
+- **CI only:** the test suite on Linux, Windows and macOS (Python 3.10, 3.12, 3.14); the install scripts on Linux, macOS, Windows PowerShell 5.1 and pwsh; the gateway tests on macOS, with a stand-in proxy instead of LiteLLM.
+- **Run once for real on 2026-12-18, on 0.9.7 before its release:** the gateway with LiteLLM 1.110.1 on macOS arm64 (GitHub runner, stub model server, so no real model behind it), and the `pc` gateway profile with llama-swap and a local model on Linux x86_64.
+- **Not verified:** Claude Code on Windows or macOS; a real model behind the gateway on macOS; any cloud free-tier provider with a real key; escalation into the Claude tiers (tested with stubs); macOS Keychain and Windows Credential Manager; the chat pack inside claude.ai.
 - **No token saving has been measured.** Measurement runs weekly from 2026-12-18 with `notostack report`; v1.0.0 waits for those results.
 
 ## Install guide (step by step)
 
 This walks you from nothing to a working setup. It takes about five minutes, plus downloads. Every step that changes your machine shows its plan first and asks before doing it, and everything can be undone (step 9).
 
-**What you end up with:** the `notostack` command; optionally a Claude Code hook that picks the model for each subagent Claude starts (and logs each decision); optionally a block of model-choice advice in `~/.claude/CLAUDE.md`; optionally a local gateway for local and free models. Your main Claude Code session is never re-routed.
+**What you end up with:** the `notostack` command; optionally a Claude Code hook that picks the model for the subagent types its table names, such as Explore and Plan (and logs each decision); optionally a block of model-choice advice in `~/.claude/CLAUDE.md`; optionally a local gateway for local and free models. Your main Claude Code session is never re-routed.
 
 ### Step 0. Check what you need
 
@@ -85,7 +86,7 @@ This prints every change as a diff and writes nothing. These are the only things
 
 | What it changes | Where |
 |---|---|
-| one hook group that sets the model of subagent calls | `~/.claude/settings.json` |
+| one hook group that sets the model of some subagent calls | `~/.claude/settings.json` |
 | one marked block of routing advice | `~/.claude/CLAUDE.md` |
 | the gateway, only if you answer yes to "Install the gateway?" or pass `--accept-license litellm` (not on Windows) | `~/.notostack/gateway` (about 600 to 700 MB) |
 | a record of the above | `~/.notostack/manifest.json` |
@@ -103,7 +104,7 @@ Then start a new Claude Code session, so it loads the hook. `notostack doctor` n
 
 ### Step 6. See it work
 
-Use Claude Code as usual. Each time Claude starts a subagent (the `Agent` tool), the hook decides its model and appends one line to `~/.notostack/hook_log.jsonl` (no prompt text, owner-only file). After a session:
+Use Claude Code as usual. Each time Claude starts a subagent (the `Agent` tool), the hook decides whether to change its model and appends one line to `~/.notostack/hook_log.jsonl` (no prompt text, owner-only file). After a session:
 
 ```
 notostack report --days 1
@@ -113,7 +114,7 @@ shows your Claude Code usage per model at list prices and the hook's decisions. 
 
 ### Step 7 (optional). Local and free models
 
-- Local: install Ollama, pull a model, and add it to `~/.notostack/models.json` (example under "Running a task"). Then `notostack run --task-type explain "..."` routes small tasks to it.
+- Local: install Ollama, pull a model, give it a known context window, and add it to `~/.notostack/models.json` (see "Local models"). Then `notostack run --task-type explain "..."` routes small tasks to it.
 - Free cloud APIs and a single local endpoint: the LiteLLM gateway (Linux and macOS). Install it with `notostack install --only gateway` (it shows the license and asks), store keys with `notostack secret set NAME` (needs the `--secrets` install option), and run `notostack gateway start`. See "Gateway" and "Secrets" below.
 
 ### Step 8. Keep it up to date
@@ -188,8 +189,8 @@ Exit codes: `0` success, `1` runtime error (bad catalog or rules file, lock time
 
 Data files:
 
-- `models.json` entries: `{id, tier, provider, context_tokens?, limits?: {requests_per_window?, tokens_per_window?, window_seconds?}}`. The shipped file has only the `haiku`, `sonnet` and `opus` aliases. Put `local` and `free` models in `<home>/models.json`.
-- `rules.json` is `{"rules": [...], "subagents": {...}}`. Rule entries: `{id, task_type, max_size_tokens?, min_tier}`. Order matters and the first match wins. A size equal to `max_size_tokens` matches. `subagents` maps a Claude Code subagent type to a task type, with `"*"` for any other (see Claude Code hook). A bare list of rules, the format before v0.5.0, still works and uses the shipped `subagents` table.
+- `models.json` entries: `{id, tier, provider, context_tokens?, timeout_seconds?, limits?: {requests_per_window?, tokens_per_window?, window_seconds?}}`. `timeout_seconds` is how long `run` waits for an answer (default 120 for `local`, 300 for the other tiers). The shipped file has only the `haiku`, `sonnet` and `opus` aliases. Put `local` and `free` models in `<home>/models.json`.
+- `rules.json` is `{"rules": [...], "subagents": {...}}`. Rule entries: `{id, task_type, max_size_tokens?, min_tier}`. Order matters and the first match wins. A size equal to `max_size_tokens` matches. `subagents` maps a Claude Code subagent type to a task type; a type it does not name is not routed (see Claude Code hook). A `"*"` entry, required before v0.9.7, is accepted and has no effect. Without `subagents`, or as a bare list of rules (the format before v0.5.0), the file uses the shipped `subagents` table.
 - A file at `<home>/models.json` or `<home>/rules.json` replaces the shipped file whole, with no merging. An override of `models.json` therefore needs the Claude aliases too if you want them. `<home>` is `$NOTOSTACK_HOME` or `~/.notostack`.
 
 Ranking within a tier: models with no budget left are excluded. Among the rest, a model with no limits and no header data ranks first. Next come models with a computable remaining fraction (remaining divided by the catalog limit, the lower of requests and tokens), ranked by that fraction. Then models with only header-reported tokens, ranked by raw tokens, and last models with only header-reported requests, ranked by raw requests.
@@ -208,6 +209,25 @@ The shipped thresholds are untuned defaults:
 
 The ledger is `<home>/ledger.json` (`schema_version` 2; a version 1 ledger is read and upgraded on the next write). Per model it keeps request, token and cost counters in a fixed window (the model's `window_seconds`), plus values reported by response headers. `x-ratelimit-remaining-requests`, `x-ratelimit-remaining-tokens`, `x-ratelimit-reset-requests`, `x-ratelimit-reset-tokens` and `retry-after` are read, case-insensitively. Reset values may be `1s`, `6m0s`, `250ms` or plain seconds, and `retry-after` may be seconds or an HTTP date. Malformed values are ignored. `anthropic-ratelimit-*` headers are not read.
 
+## Free models and your code
+
+Free models are remote. `run` sends nothing to one unless you have listed the project in `<home>/free_tier.json` (`~/.notostack/free_tier.json` by default):
+
+```
+{"allowed_projects": ["~/code/my-public-project"]}
+```
+
+- The list starts empty. A project counts as listed when you run `notostack run` in that directory or below it, after following symlinks. Anywhere else the free tier is skipped: `run` uses a local model where the task's rule allows one, or the next paid tier, and says so on stderr. It is not an error. `route` gives the same answer.
+- **Never list a broad parent, such as your home folder or the folder that holds all your projects.** Everything below a listed directory is allowed, so that would include every private project in it. notostack does not stop you. List each project by itself. A second worktree of a project elsewhere needs its own entry.
+- The list is never read from a project, so a repository you clone cannot allow itself. A file that cannot be read or has a mistake in it turns the free tier off, with a warning.
+- notostack checks the directory, not the text. Private code pasted into a prompt in a listed project is sent. A model you put in the `local` tier is trusted to be local; Ollama's cloud models are not.
+
+Free providers may log prompts, even those that do not train on them. From their own pages on 2026-12-18 (terms change, check them yourself):
+
+- **Groq:** does not train on API data. It can keep requests up to 30 days for reliability or abuse cases, unless you switch on Zero Data Retention in your account's Data Controls. notostack cannot check that setting.
+- **Cloudflare Workers AI:** does not train on your content. AI Gateway logging, if you use it, stores whole prompts.
+- **OpenRouter `:free` models:** the provider behind a model may train on prompts. Do not use them for private code.
+
 ## Running a task
 
 ```
@@ -219,16 +239,46 @@ echo "explain this stack trace" | notostack run --task-type explain --json -
 
 A model's `provider` picks the adapter. Providers are listed in `providers.json` as `{"name": "base URL"}` or `{"name": {"base_url": ..., "api_key_file": "path relative to <home>"}}`. The shipped file has `ollama` at `http://127.0.0.1:11434/v1` and `litellm` (the gateway) at `http://127.0.0.1:4000/v1` with key file `gateway/master.key`. A file at `<home>/providers.json` replaces it whole. Every provider speaks the OpenAI-compatible `/chat/completions` API. Base URLs must be on localhost (`localhost` or a loopback IP). notostack ignores `http_proxy` and does not follow redirects, so requests never leave the machine. Remote free APIs are reached only through a local gateway.
 
-Example `<home>/models.json` for a local Ollama model (keep the Claude aliases if you want them):
+Exit codes for `run`: `0` success, `1` every attempt failed or nothing above the failed tier could take the task (also bad data files, lock timeout), `2` usage error or empty prompt, `3` no route at the first attempt.
+
+## Local models
+
+Ollama does not give a model the context window it was trained for. Below 24 GB of GPU memory it uses 4096 tokens unless the model says otherwise, and it **cuts a longer prompt without an error**. So make a variant with a fixed window, and declare the same number in `models.json`. For a 12 GB GPU:
+
+```
+ollama pull qwen2.5-coder:7b
+printf 'FROM qwen2.5-coder:7b\nPARAMETER num_ctx 16384\n' > Modelfile
+ollama create qwen2.5-coder:7b-16k -f Modelfile
+```
+
+`<home>/models.json` (it replaces the shipped file, so keep the Claude aliases you want):
 
 ```
 [
-  {"id": "qwen2.5-coder:7b", "tier": "local", "provider": "ollama", "context_tokens": 32000},
-  {"id": "haiku", "tier": "haiku", "provider": "anthropic"}
+  {"id": "qwen2.5-coder:7b-16k", "tier": "local", "provider": "ollama", "context_tokens": 16384},
+  {"id": "haiku", "tier": "haiku", "provider": "anthropic"},
+  {"id": "sonnet", "tier": "sonnet", "provider": "anthropic"},
+  {"id": "opus", "tier": "opus", "provider": "anthropic"}
 ]
 ```
 
-Exit codes for `run`: `0` success, `1` every attempt failed or nothing above the failed tier could take the task (also bad data files, lock timeout), `2` usage error or empty prompt, `3` no route at the first attempt.
+How `run` protects you, for a local model with `context_tokens`:
+
+- **A wrong declaration fails.** `run` asks Ollama for the model's real window (once per process, without loading the model). If `context_tokens` is larger, the prompt is not sent. A model without `num_ctx` has no window until it is loaded, so there the check comes right after the first call, and a bad answer is thrown away.
+- **A prompt that is estimated not to fit is not sent.** `--size` does not switch this off.
+- **A lossy answer is thrown away.** If prompt and answer took more tokens than the window, part of the prompt was lost. The same goes for an answer the server says was cut off. The call is counted.
+
+In each case `run` says why and takes the next tier, **which may be a paid Claude tier**, or fails when there is none.
+
+The estimate counts four letters as one token, each digit, symbol and line end as one, two bytes of other scripts as one, and each character of a long encoded run (base64, hex) as one. It leans high on purpose: on 16 kinds of text and three tokenizers it gave 0.94 to 3 times the real count (English about 1.35, code 1.3 to 1.7, Persian 1.2 to 1.4, Russian 2.5 to 3), with one exception of 0.5 for indented blank lines. So a prompt that only just fits may be passed on.
+
+- **Timeout:** 120 seconds, then the next tier. Raise `timeout_seconds` on a slow machine: too low a value turns a free answer into a paid one.
+
+**Where a silent cut is still possible:** the check against the real window covers the provider `ollama` only. For local models behind the gateway and for llama-swap, `context_tokens` is trusted. If it is larger than the window the server really uses, the server may cut the prompt, and `run` returns the answer as a success. Set it to the real window.
+
+**Ollama version:** the full check needs Ollama 0.10.0 or newer. On an older one, a model with its own `num_ctx` (like the variant above) is still checked. A model without it cannot be: each call ends with "cannot confirm its context window", the answer is thrown away, and `run` takes the next tier, which may be a paid one. Before 0.1.18 no model can be checked, so every local call fails before the prompt is sent. The version numbers come from Ollama's source; only 0.21.2 was run.
+
+`notostack doctor` asks Ollama about each of these models and warns when a loaded model is not fully on the GPU, or when its window differs from `context_tokens`. It never loads a model. It does not check llama-swap or models behind the gateway.
 
 ## Claude tiers
 
@@ -260,12 +310,12 @@ Names are 1 to 64 characters of `a-z`, `0-9`, `.` and `-`. `manifest.json` recor
 
 `notostack install` adds the hook and the advice to Claude Code's user settings (`~/.claude`), through `notostack.claude_hooks.install` and `notostack.shared_rules.install`.
 
-- One `PreToolUse` hook group in `settings.json`, matching the `Agent` tool (and its older name `Task`). When Claude starts a subagent, the hook maps its `subagent_type` to a task type with the `subagents` table in `rules.json`, estimates the size from the prompt (4 characters per token), and routes it among the Claude tiers. If the call names no model, the hook sets the routed tier. If it names a higher tier, the hook lowers it. A lower or equal tier, or a model outside haiku, sonnet and opus, is left alone. Each change comes with a note to Claude naming the new model and the reason.
+- One `PreToolUse` hook group in `settings.json`, matching the `Agent` tool (and its older name `Task`). The hook routes only the subagent types that the `subagents` table in `rules.json` names. Shipped: `Explore`, `Plan`, `claude-code-guide` and `statusline-setup`. It maps the type to a task type and routes that among the Claude tiers, using the task type's smallest size band: the prompt's length is not used, because a short prompt can ask for a lot of work. If the call names no model, the hook sets the routed tier. If it names a higher tier, the hook lowers it. A lower or equal tier, or a model outside haiku, sonnet and opus, is left alone. Each change comes with a note to Claude naming the new model and the reason. Every other type keeps the model it has: `general-purpose`, your own agents (a `model` in an agent's definition is never overridden) and forks, which always run on their parent's model. To route one of those types too, name it in your own `<home>/rules.json`; a fork is never routed.
 - A marked block in `CLAUDE.md` with the shared rules: routing advice rendered from the template `shared_rules.md` and `rules.json`. The block names only tiers that have a model in your catalog: a rule whose minimum tier has none shows the next tier up that has one (the tier the router would use), or `no model`. It suggests `notostack run` only when your catalog has a `local` or `free` model, so run `notostack install` again after changing the catalog. Put your own `<home>/shared_rules.md` there to change the wording. It can use `$tiers`, `$task_rules`, `$subagents` and `$run_advice` (empty without such a model), and any other `$` must be written `$$`. The markers are HTML comments, which Claude Code strips before reading the file. Claude Code's `CLAUDE.md` is the only target for now. Other agents come after V1.
 
 The hook fails open: if notostack itself fails, the call goes ahead unchanged. It never blocks a call and never changes permission prompts. There is no switch to turn it off; uninstalling removes it. `uninstall` removes only the group notostack added, even after Claude Code has reordered `settings.json`, and deletes a key or file only if notostack created it.
 
-Each decision, changed or not, is appended as one JSON line to `<home>/hook_log.jsonl`: time, session and tool-use ids, subagent type, task type, estimated size, requested model, routed tier and whether it changed. Never the prompt. Past 5 MB the file is renamed to `hook_log.jsonl.1`, replacing the previous one. A failure to write the log never changes the hook's answer. The log is created owner-only (mode 0600; Windows has no such mode), and a file with broader permissions is tightened to 0600 on its next write. The hook never creates `<home>`: with no `<home>` there is no log. `uninstall` keeps the log and the ledger, prints their paths and says to delete them yourself if you want them gone.
+Each decision, changed or not, is appended as one JSON line to `<home>/hook_log.jsonl`: time, session and tool-use ids, subagent type, task type, estimated size, requested model, routed tier and whether it changed. For a type the hook does not route, the task type and the routed tier are null. Never the prompt. Past 5 MB the file is renamed to `hook_log.jsonl.1`, replacing the previous one. A failure to write the log never changes the hook's answer. The log is created owner-only (mode 0600; Windows has no such mode), and a file with broader permissions is tightened to 0600 on its next write. The hook never creates `<home>`: with no `<home>` there is no log. `uninstall` keeps the log and the ledger, prints their paths and says to delete them yourself if you want them gone.
 
 If the `--home` directory in the hook command no longer exists, the hook still routes, with the shipped rules and catalog and no ledger, and writes no log (it never creates the directory).
 
@@ -278,7 +328,7 @@ notostack report [--days 7] [--baseline haiku|sonnet|opus] [--json] [--claude-di
 Reads only, and makes no network call. For the last `--days` days it prints:
 
 - Claude Code usage from its transcripts in `~/.claude/projects`, per model, split into main session and subagents: input, output, cache writes (5 minute and 1 hour), cache reads, and a cost at list prices. A response Claude Code wrote on several lines is counted once.
-- The hook's decisions from `hook_log.jsonl`, per requested and routed model. A changed decision is matched to its subagent's transcript, and the same tokens are priced on the requested model. That difference is an estimate: the requested model might have used a different number of tokens. A subagent call that named no model has no observed counterfactual, because the model Claude Code would have picked is not recorded. Without `--baseline` the report shows those decisions' counts and observed costs, and says plainly that no saving can be stated for them. With `--baseline <tier>` it prices them on that tier, and every such figure is labelled `assumed baseline: <tier> (not observed)`. There is no default baseline: which tier Claude Code would have used is your assumption, not a measurement.
+- The hook's decisions from `hook_log.jsonl`, per requested and routed model. A changed decision is matched to its subagent's transcript, and the same tokens are priced on the requested model. That difference is an estimate: the requested model might have used a different number of tokens. A subagent call that named no model has no observed counterfactual, because the model Claude Code would have picked is not recorded. Without `--baseline` the report shows those decisions' counts and observed costs, and says plainly that no saving can be stated for them. With `--baseline <tier>` it prices them on that tier, and every such figure is labelled `assumed baseline: <tier> (not observed)`. There is no default baseline: which tier Claude Code would have used is your assumption, not a measurement. Calls the hook did not route are counted in rows marked `not routed`, with no price.
 - notostack's own ledger, per tier.
 
 Costs use `data/prices.json` (Anthropic's list prices, with the date they were copied). They are estimates, not your bill; subscription use is not billed per token. A model missing from the price list shows its tokens with the cost `unknown`.
@@ -302,7 +352,8 @@ The gateway is LiteLLM 1.110.1 in its own venv at `<home>/gateway/venv`. The lib
 ]
 ```
 
-- Local models go to Ollama at `127.0.0.1:11434` (`laptop`) or to llama-swap at `127.0.0.1:8080` (`pc`). `upstream` is the model name there; it defaults to `id`.
+- Local models go to Ollama at `127.0.0.1:11434` (`laptop`) or to llama-swap at `127.0.0.1:8080` (`pc`). If yours listens elsewhere on this machine, pass its port at each start: `notostack gateway start --profile pc --local-port 9292`. `upstream` is the model name there; it defaults to `id`.
+- Free models are used only in projects you name (see Free models and your code).
 - Free-API models use `upstream` as LiteLLM's model name. Their key is the secret named in `secret` (`notostack secret set groq`). A model whose secret is not stored is skipped with a warning. The config holds only an environment-variable reference, never the key.
 - Claude tiers are refused: subscription OAuth never goes through the gateway.
 
@@ -335,8 +386,8 @@ uv run python -m unittest discover -s tests
 
 - JSON files (for example `settings.json`) get one notostack-owned top-level key, `_notostack`. Key order and values of other keys are kept. The file is re-serialized with `json.dumps` using the detected indent (spaces or tabs) and the trailing-newline state of the original. Non-canonical formatting (inline arrays, custom spacing, extra blank lines) is normalized on first write. Files already in canonical `json.dumps` form round-trip byte-identically.
 - Upgrading from 0.9.0: run `notostack gateway stop` before installing the new version. A gateway left running by 0.9.0 is not sent the key; stop it and start again.
-- The gateway's port protections have been run on Linux; on macOS they run only in CI, with a stand-in proxy.
-- What has not been verified (Phase 1 close, 2026-12-07): native keychains other than Linux Secret Service (a fake backend only; Secret Service and the encrypted file were run on Linux on 2026-12-09); the gateway on macOS (stub proxy only) and with the `pc` profile (llama-swap; never run); Claude Code on Windows and macOS (the Claude adapter, the hook and `install` ran against a stub `claude` there); a model mismatch and a real `is_error` result (stubs only). `install` and `uninstall` were run against a real `~/.claude` on one Linux machine only; start with `notostack install --dry-run`.
+- The gateway's port protections have been run on Linux; on macOS they run in CI with a stand-in proxy, and ran once on a GitHub runner with real LiteLLM (2026-12-18).
+- What has not been verified (Phase 1 close, 2026-12-07): native keychains other than Linux Secret Service (a fake backend only; Secret Service and the encrypted file were run on Linux on 2026-12-09); a real model behind the gateway on macOS (LiteLLM ran there once, on 2026-12-18, with a stub model server); Claude Code on Windows and macOS (the Claude adapter, the hook and `install` ran against a stub `claude` there); a model mismatch and a real `is_error` result (stubs only). `install` and `uninstall` were run against a real `~/.claude` on one Linux machine only; start with `notostack install --dry-run`.
 - Python 3.10 is the declared floor. The test suite passes on Linux, Windows and macOS CI with Python 3.10, 3.12 and 3.14.
 - Installs are not offline. With uv 0.11.23, the version the install scripts install, uv builds notostack with its own built-in copy of the build backend and downloads none (checked 2026-12-18). With another uv version, `uv tool install` fetches the build backend `uv_build==0.11.23` from PyPI, pinned by version, not by hash. The `secrets` extra is pinned by exact version, not by hash.
 - Python for notostack is not pinned by the installer. If no Python 3.10 or newer is found, uv may download a managed one.
@@ -344,10 +395,11 @@ uv run python -m unittest discover -s tests
 - CI runs a real install, reinstall and uninstall round trip with `install.sh` on Linux and macOS and with `install.ps1` on Windows PowerShell 5.1 and pwsh. Other shells and OS versions are not tested.
 - The routing hook lives inside Claude Code's own `hooks` key, which the owned `_notostack` key cannot cover. The manifest records the exact group added. Install then uninstall is byte-identical for a file laid out the way a JSON writer lays it out (indent, key order, non-ASCII and final newline are kept) that nothing else rewrote in between. A file with hand-compacted parts is re-laid-out on install (the dry run prints a note and the diff) and uninstall cannot restore that layout. Observed on Claude Code 2.1.337 in a throwaway home: when Claude Code rewrites `settings.json` it uses a 2-space indent, keeps non-ASCII, adds a final newline and reorders keys, and a hook group comes back value-identical. After such a rewrite, uninstall removes exactly notostack's group and leaves the file as Claude Code wrote it, so the bytes differ from the original. This was observed on Linux with one Claude Code version only.
 - The hook is turned off by `disableAllHooks`, `--bare` and the managed `allowManagedHooksOnly`. The CLAUDE.md advice still applies then.
-- The hook sets a model on subagent calls that name none. That model can be higher than the session's own model, which the subagent would otherwise inherit.
+- The hook sets a model on calls to the subagent types it routes when they name none. That model can be higher than the session's own model, which the subagent would otherwise inherit.
 - The hook returns `updatedInput` without a permission decision. In auto mode (seen on Claude Code 2.1.352, 2026-12-18), a subagent call the hook changed is not run at first: Claude Code reports that a hook changed the input after the auto-mode review and asks for the call to be sent again with the changed input, which then runs. One extra round trip per changed call; nothing is blocked. The hook sees both calls, so the decision log has two records for such a call: one changed, then one unchanged.
 - The no-model rule and auto mode are to be revisited when the ledger has real data.
-- The `subagents` table and the 4-characters-per-token size estimate are untuned defaults.
+- The `subagents` table is an untuned default. `general-purpose` subagents are not routed, so they run on your session's model unless the call names one.
+- The hook sees the subagent's type, not its definition. If you define your own agent under a name the table lists (for example your own `Explore` with a `model`), the hook routes it like the built-in one. Remove the name from the table in your `<home>/rules.json` to stop that.
 - The hook command records the absolute path of the Python that ran the install. If notostack moves, install again. A hook that fails to launch never exits 2 (Claude Code's block code): a missing module exits 1, and a missing Python has no exit status at all (tested). Claude Code's docs say such failures do not block unless the hook sets `onFailure: "block"`, which notostack never does. A launch failure inside a live Claude Code session was not tested.
 - `uninstall` never deletes the ledger, a catalog override or the `claude/` working directory in `<home>`, so `<home>` stays when they exist. An older notostack than the one that wrote a manifest is not supported. If the manifest is lost, `install` finds notostack's group and block already in the files, adds nothing and adopts them into a new manifest; a later `uninstall` then removes them but cannot know whether it created the `hooks` containers or `CLAUDE.md`, so it leaves an empty `"PreToolUse": []` and an empty `CLAUDE.md` behind.
 - Only `~/.claude` is used. A Claude Code config directory set elsewhere is not detected.
@@ -357,7 +409,7 @@ uv run python -m unittest discover -s tests
 - Consent accepted by `notostack consent` alone is not persisted. The gateway install, through `notostack install`, records consent in its manifest entry.
 - `notostack install --accept-license TOOL` is repeatable; today the only tool is `litellm`. `notostack consent` still does not persist anything on its own.
 - The tool registry lists one tool, `litellm` 1.110.1. The CI wheel job checks that `tools.json`, `models.json`, `rules.json` and `providers.json` are in the installed wheel. It also checks `shared_rules.md` and both gateway lock files.
-- `notostack doctor` reads the environment only, with no network. Its probes are `uv --version`, `claude --version`, `claude --help`, and `node --version` only when a registered tool needs Node. It also checks that the recorded hook is still in `settings.json` and that its Python exists, and, when the gateway is installed, whether it runs. The only write: like `gateway status`, it removes the leftover key and state files of a gateway that has died. A missing `claude` is a warning, never a failure.
+- `notostack doctor` reads the environment only. Its one kind of request goes to Ollama on localhost, and only when `models.json` has a local model of the provider `ollama` (see Local models). Its probes are `uv --version`, `claude --version`, `claude --help`, and `node --version` only when a registered tool needs Node. It also checks that the recorded hook is still in `settings.json` and that its Python exists, and, when the gateway is installed, whether it runs. The only write: like `gateway status`, it removes the leftover key and state files of a gateway that has died. A missing `claude` is a warning, never a failure.
 - The manifest path is `$NOTOSTACK_HOME/manifest.json`, or `~/.notostack/manifest.json` when `NOTOSTACK_HOME` is unset. `secret set` and `secret delete` write the `secrets` list. The gateway install and uninstall functions write the `litellm` tool entry.
 - `install.sh` and `install.ps1` install notostack without the `secrets` extra unless you pass `--secrets` (`-Secrets`). With it, a source path containing `%`, `#` or `?` is refused. `install.ps1 -Secrets` and the PowerShell plan were not run on Linux; CI runs them.
 - `keyrings.cryptfile` 1.3.9 is the latest release (2022-11-20). It works on Python 3.10 to 3.14 in our tests, but upstream releases are rare.
@@ -365,8 +417,8 @@ uv run python -m unittest discover -s tests
 - Secrets in a native keychain are tested automatically with a fake backend only (Linux Secret Service was checked by hand). The real encrypted-file backend has an optional test that runs when the extra is installed.
 
 - The gateway runs on Linux x86_64 and macOS arm64 only. It is not supported on Windows, a deliberate exception to "works on Windows, macOS and Linux": LiteLLM needs `pywin32` there, which installs a `.pth` file, and the install refuses `.pth` files. This will be revisited only if a Windows lock can be built and tested in CI, and then only `pywin32.pth` would be allowed, matched by its exact hash. Linux arm64 and Intel macOS have no lock. `gateway start`, `stop` and `status` are POSIX-only.
-- The gateway was run against a real Ollama on Linux only. macOS and the `pc` profile (llama-swap) are tested with a stub proxy only. CI runs the full suite on Ubuntu, macOS and Windows, and the install round trip on all three.
-- The gateway port is fixed at 4000 and the llama-swap address at `127.0.0.1:8080`.
+- The gateway was run against real local models on Linux only: Ollama (`laptop` profile) and llama-swap (`pc` profile, one run). On macOS, real LiteLLM ran once, with a stub model server. The automatic tests use a stand-in proxy. CI runs the full suite on Ubuntu, macOS and Windows, and the install round trip on all three.
+- The gateway port is fixed at 4000. `--local-port` is not remembered: without it, `start` uses the profile's default. It is not checked that the program on that port is Ollama or llama-swap.
 - The gateway venv uses Python 3.12, which uv downloads if it is missing. The install needs network access to PyPI. Every wheel is checked against its pinned hash.
 - `config.yaml` is JSON, which YAML readers accept. It is regenerated on every start, so edits to it are lost.
 - LiteLLM loads a `.env` file from its working directory, `<home>/gateway`. notostack never writes one there.
@@ -376,10 +428,12 @@ uv run python -m unittest discover -s tests
 - The ledger is local to one machine and one `<home>`. `notostack run` records each call automatically. Usage made outside `notostack run` is not seen unless passed to `ledger record`. A provider that omits `usage.total_tokens` is recorded with 0 tokens.
 - The chat pack is text only. Its model-choice table uses rough sizes (2,000 and 100,000 tokens) and the untuned thresholds of `rules.json`, and a test keeps it equal to the router's answer. It says nothing about plan limits, caching or how Projects store files, because those were not verified.
 - Claude tier calls: `cost_usd` is a list-price estimate, not billing. A failed Claude attempt is counted only when its output carried usage data (see Claude tiers); a call that returned nothing usable is not counted, even if tokens were spent. A model mismatch and a real `is_error` result were tested with a stub only. The adapter sends one message with no tools and waits up to 300 seconds. Login through `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` in the environment does not work, because the child environment is scrubbed (use `claude auth login`). On Windows the adapter also passes `SYSTEMROOT`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP`; whether that is enough for `claude` there is unverified, as is macOS Keychain access.
-- `run` sends one user message and waits up to 300 seconds. There is no streaming and no conversation history.
+- `run` sends one user message and waits up to 120 seconds for a local model and 300 for the others (`timeout_seconds` changes it). There is no streaming and no conversation history.
 - Header-reported remaining values are used until their reset time. Without a reset time they expire 60 seconds after they were recorded. `retry-after` blocks the model until it passes.
 - Windows are fixed, not sliding. A per-window request or token limit without `window_seconds` is rejected. A model with no limits and no header data is treated as unlimited.
 - If the clock goes backwards, the window resets instead of using a negative elapsed time.
+- A budget is checked before a call and counted after it. Calls that run at the same time can all pass the check and go over the budget, by up to the number of calls in flight (measured: 20 calls started together on a budget of 5 all ran).
+- If the ledger cannot be written after a call, `run` still prints the answer and warns that the usage was not recorded. The ledger then shows less than was used.
 - A corrupt ledger makes `route` and `ledger show` warn and use an empty ledger without touching the file. `ledger record` copies it to `ledger.json.bad-<timestamp>`, warns, and starts a fresh ledger.
 - Writes are atomic (temp file plus `os.replace`, retried up to 5 times on `PermissionError`, which Windows raises when another process has the file open). Concurrent `ledger record` calls are serialized by an OS lock on `ledger.json.lock` (`flock` on Unix, `msvcrt.locking` on Windows) with a 10 second timeout. Readers take no lock. The lock file is left in place. The lock and concurrency tests pass on Windows, macOS and Linux CI. Deleting a held lock file on Windows is not tested.
 - `ledger record` rejects a model id that is not in the catalog (exit 2) and writes nothing.

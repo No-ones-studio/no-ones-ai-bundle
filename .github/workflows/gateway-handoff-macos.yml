@@ -1,0 +1,139 @@
+# Manual only: never a required check. Run it before a LiteLLM upgrade is released (DECISIONS ek).
+# Runs the DECISIONS ek live handoff check on a real LiteLLM 1.110.1 install (macOS arm64).
+# No model, no provider key: a stub Ollama-style server on 127.0.0.1:11434 answers the request.
+name: Gateway live handoff (macOS)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  handoff:
+    name: live handoff (macos-latest, arm64, python 3.12)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install uv
+        run: pipx install uv==0.11.23
+      - name: Assert arm64 and a throwaway home
+        run: |
+          set -euo pipefail
+          [ "$(uname -m)" = "arm64" ] || { echo "expected arm64, got $(uname -m)" >&2; exit 1; }
+          home="$RUNNER_TEMP/notostack-home"
+          mkdir -p "$home"
+          # Catalog override read by catalog.read_data: one local model served through LiteLLM.
+          printf '%s\n' '[{"id": "stub-local", "tier": "local", "provider": "litellm"}]' > "$home/models.json"
+          echo "NOTOSTACK_HOME=$home" >> "$GITHUB_ENV"
+      - name: Install the pinned gateway (uv python 3.12, hash lock, no deps resolution)
+        run: |
+          set -euo pipefail
+          uv run --python 3.12 python -c "
+          from pathlib import Path
+          import os
+          from notostack import gateway
+          gateway.install_gateway(Path(os.environ['NOTOSTACK_HOME']))
+          "
+      - name: Start a stub upstream on 127.0.0.1:11434 (no model, no key)
+        run: |
+          cat > "$RUNNER_TEMP/stub_ollama.py" <<'PY'
+          import json
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          class H(BaseHTTPRequestHandler):
+              def do_POST(self):
+                  self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                  body = json.dumps({"model": "stub", "message": {"role": "assistant", "content": "stub-ok"},
+                                     "done": True, "prompt_eval_count": 1, "eval_count": 1}).encode()
+                  self.send_response(200)
+                  self.send_header("Content-Type", "application/json")
+                  self.send_header("Content-Length", str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+              def log_message(self, *args):
+                  pass
+          ThreadingHTTPServer(("127.0.0.1", 11434), H).serve_forever()
+          PY
+          nohup python3 "$RUNNER_TEMP/stub_ollama.py" > "$RUNNER_TEMP/stub.log" 2>&1 &
+          sleep 1
+      - name: Port holder is refused, and no key is left behind
+        run: |
+          set -euo pipefail
+          python3 -m http.server 4000 --bind 127.0.0.1 >/dev/null 2>&1 &
+          holder=$!
+          sleep 1
+          if uv run --python 3.12 notostack gateway start --profile laptop; then
+            echo "started although port 4000 was taken" >&2; exit 1; fi
+          [ ! -e "$NOTOSTACK_HOME/gateway/master.key" ] || { echo "a key exists after a refused start" >&2; exit 1; }
+          kill "$holder"; wait "$holder" 2>/dev/null || true
+      - name: Live run through the real proxy
+        run: |
+          set -euo pipefail
+          uv run --python 3.12 notostack gateway start --profile laptop
+          uv run --python 3.12 notostack gateway status
+          # notostack itself reads the key and sends it, so this covers the handover that users get
+          uv run --python 3.12 notostack run --task-type trivial --json "ping" | tee "$RUNNER_TEMP/reply.json"
+          grep -q "stub-ok" "$RUNNER_TEMP/reply.json"
+          if python3 -c "import socket; s=socket.socket(); s.bind(('127.0.0.1', 4000))" 2>/dev/null; then
+            echo "a second bind on port 4000 succeeded" >&2; exit 1; fi
+          if grep -qFf "$NOTOSTACK_HOME/gateway/master.key" "$NOTOSTACK_HOME/gateway/proxy.log"; then
+            echo "the key is in the proxy log" >&2; exit 1; fi
+          pid=$(python3 -c "import json,os; print(json.load(open(os.environ['NOTOSTACK_HOME']+'/gateway/proxy.pid'))['pid'])")
+          echo "PROXY_PID=$pid" >> "$GITHUB_ENV"
+          # one snapshot, not a trace
+          if lsof -nP -a -g "$pid" -iTCP -sTCP:ESTABLISHED | tail -n +2 | grep -v '127.0.0.1:.*->127.0.0.1:'; then
+            echo "non-loopback connection" >&2; exit 1; fi
+      - name: Killed proxy, then a fake server on its port gets zero bytes
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/fake_proxy.py" <<'PY'
+          # Takes port 4000 after the proxy dies and writes every byte it is sent to a file.
+          import socket, sys
+          server = socket.socket()
+          server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+          server.bind(("127.0.0.1", 4000))
+          server.listen()
+          print("listening", flush=True)
+          while True:
+              connection, _ = server.accept()
+              connection.settimeout(5)
+              with connection, open(sys.argv[1], "ab", buffering=0) as log:
+                  try:
+                      while data := connection.recv(65536):
+                          log.write(data)
+                  except OSError:
+                      pass
+          PY
+          # SIGKILL the whole group: notostack gets no chance to clean up, so its key file is still there
+          kill -9 -- "-$PROXY_PID"
+          for _ in $(seq 50); do lsof -nP -iTCP:4000 -sTCP:LISTEN >/dev/null || break; sleep 0.1; done
+          [ -e "$NOTOSTACK_HOME/gateway/master.key" ] || { echo "no stale key: this would test nothing" >&2; exit 1; }
+          : > "$RUNNER_TEMP/received.bin"
+          python3 "$RUNNER_TEMP/fake_proxy.py" "$RUNNER_TEMP/received.bin" > "$RUNNER_TEMP/fake.log" 2>&1 &
+          fake=$!
+          for _ in $(seq 50); do grep -q listening "$RUNNER_TEMP/fake.log" && break; sleep 0.1; done
+          grep -q listening "$RUNNER_TEMP/fake.log" || { cat "$RUNNER_TEMP/fake.log" >&2; exit 1; }
+          # prove that the recorder records, so that zero bytes means something
+          printf 'probe' | nc -w 2 127.0.0.1 4000 || true
+          [ "$(wc -c < "$RUNNER_TEMP/received.bin")" -eq 5 ] || { echo "the recorder does not record" >&2; exit 1; }
+          : > "$RUNNER_TEMP/received.bin"
+          if uv run --python 3.12 notostack run --task-type trivial "ping"; then
+            echo "run succeeded against a dead proxy" >&2; exit 1; fi
+          sleep 1
+          [ ! -s "$RUNNER_TEMP/received.bin" ] || { echo "the fake server was sent bytes" >&2; exit 1; }
+          [ ! -e "$NOTOSTACK_HOME/gateway/master.key" ] || { echo "the dead proxy's key was kept" >&2; exit 1; }
+          kill "$fake"; wait "$fake" 2>/dev/null || true
+      - name: Start again after the kill, then stop
+        run: |
+          set -euo pipefail
+          uv run --python 3.12 notostack gateway start --profile laptop
+          uv run --python 3.12 notostack gateway stop
+          if lsof -nP -iTCP:4000 -sTCP:LISTEN; then echo "port 4000 is still held" >&2; exit 1; fi
+      - name: Stop stub and show the logs on failure
+        if: always()
+        run: |
+          pkill -f stub_ollama.py || true
+          tail -n 50 "$NOTOSTACK_HOME/gateway/proxy.log" || true

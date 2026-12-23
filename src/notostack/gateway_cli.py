@@ -20,6 +20,10 @@ def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser
     starter.add_argument(
         "--profile", choices=PROFILES, default=PROFILES[0], help="local models: laptop (Ollama) or pc (llama-swap)"
     )
+    starter.add_argument(
+        "--local-port", type=int, metavar="PORT",
+        help="where Ollama or llama-swap listens on 127.0.0.1 (default: 11434 for laptop, 8080 for pc)",
+    )
     actions.add_parser("stop", help="stop the gateway and its whole process group")
     checker = actions.add_parser("status", help="exit 0 when running and healthy, 1 otherwise")
     checker.add_argument("--json", action="store_true", help="print machine-readable output")
@@ -42,7 +46,9 @@ def run(args: argparse.Namespace, home: Path, open_store: Callable[[Path], Secre
             print("stopped" if stop(home) else "not running")
             return 0
         store = cache(lambda: open_store(home))  # opened only when a model needs an API key
-        state, rendered = start(home, load_models(home), args.profile, lambda name: get_secret(store(), name))
+        state, rendered = start(
+            home, load_models(home), args.profile, lambda name: get_secret(store(), name), local_port=args.local_port
+        )
         for reason in rendered.skipped:
             print(f"warning: skipped {reason}", file=sys.stderr)
         print(f"gateway running on 127.0.0.1:{state.port} (pid {state.pid}), profile {args.profile}, "

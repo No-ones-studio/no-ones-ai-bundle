@@ -2,8 +2,10 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from notostack.adapters import AdapterError, Completion
+from notostack.fileio import LockTimeout
 from notostack.ledger import LEDGER_FILENAME, load_ledger
 from notostack.router import NoRoute
 from notostack.runner import TaskFailed, estimate_tokens, run_task
@@ -35,6 +37,8 @@ class RunTaskTests(unittest.TestCase):
         self._dir = tempfile.TemporaryDirectory()
         self.home = Path(self._dir.name)
         (self.home / "models.json").write_text(json.dumps(MODELS), encoding="utf-8")
+        allowed = {"allowed_projects": [str(Path.cwd())]}  # these tests are about routing, not about the list
+        (self.home / "free_tier.json").write_text(json.dumps(allowed), encoding="utf-8")
 
     def tearDown(self):
         self._dir.cleanup()
@@ -64,6 +68,21 @@ class RunTaskTests(unittest.TestCase):
         self.assertEqual(result.model_id, "fre")
         usage = self.ledger()["loc"]
         self.assertEqual((usage.requests, usage.tokens, usage.blocked_until), (1, 0, NOW + 60))
+
+    def test_answer_survives_a_ledger_that_cannot_be_written(self):
+        warnings = []
+        with mock.patch("notostack.ledger.file_lock", side_effect=LockTimeout("timed out waiting for lock")):
+            result = run_task("say hi", "trivial", home=self.home, adapters={"ollama": ok()}, clock=lambda: NOW,
+                              warn=warnings.append)
+        self.assertEqual((result.text, result.model_id, len(result.attempts)), ("done", "loc", 1))
+        self.assertEqual(self.ledger(), {})
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("usage was not recorded: 1 request, 7 tokens", warnings[0])
+
+    def test_answered_failure_still_escalates_when_the_ledger_cannot_be_written(self):
+        with mock.patch("notostack.ledger.file_lock", side_effect=LockTimeout("timed out")):
+            result = self.run_task({"ollama": failing({"retry-after": "60"}), "gateway": ok()})
+        self.assertEqual(result.model_id, "fre")
 
     def test_missing_adapter_escalates(self):
         result = self.run_task({"gateway": ok()})

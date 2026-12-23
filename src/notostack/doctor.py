@@ -1,5 +1,6 @@
 """Environment checks for `notostack doctor`. They change nothing, except that the gateway check, like
-`notostack gateway status`, removes the leftover key and state files of a gateway that has died."""
+`notostack gateway status`, removes the leftover key and state files of a gateway that has died.
+The local model check asks Ollama on localhost about the catalog's models. It never loads one."""
 
 import json
 import platform
@@ -12,10 +13,21 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from notostack import gateway
+from notostack.adapters import OLLAMA_PROVIDER, ProviderConfigError, load_providers
+from notostack.catalog import LOCAL_TIER, CatalogError, Model, load_models
 from notostack.claude_adapter import CLAUDE_COMMAND, REQUIRED_FLAGS
 from notostack.claude_hooks import HooksError, remove_group
 from notostack.jsonkey import JsonKeyError, parse_object
 from notostack.manifest import HookEntry, ManifestError, read_manifest
+from notostack.ollama import (
+    Fetch,
+    OllamaError,
+    api_base,
+    configured_window,
+    fetch_json,
+    full_name,
+    loaded_models,
+)
 from notostack.registry import ToolSpec
 
 MIN_PYTHON = (3, 10)
@@ -59,6 +71,7 @@ class DoctorInputs:
     tools: tuple[ToolSpec, ...]
     home: Path | None = None  # notostack's home; None skips the hook and gateway checks
     gateway_status: GatewayStatus = gateway.status
+    fetch: Fetch = fetch_json
 
 
 def _min_python_text() -> str:
@@ -190,12 +203,79 @@ def check_gateway(home: Path, status: GatewayStatus) -> Check | None:
     return Check(GATEWAY_NAME, OK, f"running on port {state.port}")
 
 
+def _window_problem(model: Model, actual: int | None) -> str | None:
+    if model.context_tokens is None:
+        return "models.json declares no context_tokens for it, so run cannot tell when a prompt is too long"
+    if actual is None:
+        return (
+            "it sets no num_ctx, so Ollama picks the context window when it loads it (4096 on a GPU with less than "
+            f"24 GB) and models.json declares {model.context_tokens}; make a variant with num_ctx (README, Local models)"
+        )
+    if actual != model.context_tokens:
+        return f"its context window is {actual}, but models.json declares {model.context_tokens}"
+    return None
+
+
+def _check_loaded(model: Model, state: dict) -> Check:
+    name = f"local model {model.id}"
+    size, vram, context = (state.get(key) for key in ("size", "size_vram", "context_length"))
+    if not all(isinstance(value, int) for value in (size, vram, context)) or size <= 0:
+        return Check(name, WARN, "loaded, but Ollama's reply does not say where or with what context window")
+    problems = []
+    if vram < size:
+        problems.append(
+            f"only {100 * vram // size}% of it is on the GPU, so it is slow; restart Ollama if it did not find "
+            "the GPU, or use a smaller model or context window"
+        )
+    window = _window_problem(model, context)
+    if window:
+        problems.append(window)
+    return Check(name, WARN if problems else OK, "; ".join(problems) or f"on the GPU, context window {context}")
+
+
+def _check_unloaded(model: Model, base: str, fetch: Fetch) -> Check:
+    name = f"local model {model.id}"
+    try:
+        window = configured_window(base, model.id, fetch)
+    except OllamaError as exc:
+        return Check(name, WARN, f"Ollama does not offer it ({exc}); ollama pull {model.id}")
+    problem = _window_problem(model, window)
+    if problem:
+        return Check(name, WARN, problem)
+    return Check(name, OK, f"context window {model.context_tokens}; not loaded, so GPU use is unknown")
+
+
+def check_local_models(home: Path, fetch: Fetch) -> list[Check]:
+    """One check per local model of the provider ``ollama``: on the GPU, and with the window models.json declares.
+
+    ponytail: other local servers (llama-swap, or Ollama behind the gateway) are not asked."""
+    try:
+        models = [m for m in load_models(home) if m.tier == LOCAL_TIER and m.provider == OLLAMA_PROVIDER]
+        provider = load_providers(home).get(OLLAMA_PROVIDER) if models else None
+    except (CatalogError, ProviderConfigError, OSError) as exc:
+        return [Check("local models", WARN, str(exc))]
+    if provider is None:
+        return []
+    base = api_base(provider.base_url)
+    try:
+        loaded = loaded_models(base, fetch)
+    except OllamaError as exc:
+        return [Check(f"local model {m.id}", WARN, f"cannot ask Ollama at {base} ({exc})") for m in models]
+
+    def check(model: Model) -> Check:
+        state = loaded.get(full_name(model.id))
+        return _check_loaded(model, state) if state else _check_unloaded(model, base, fetch)
+
+    return [check(model) for model in models]
+
+
 def _home_checks(inputs: DoctorInputs) -> list[Check]:
     if inputs.home is None:
         return []
     checks = [check_hook(inputs.home)]
     gateway_check = check_gateway(inputs.home, inputs.gateway_status) if gateway.is_supported() else None
-    return checks + ([gateway_check] if gateway_check is not None else [])
+    checks += [gateway_check] if gateway_check is not None else []
+    return checks + check_local_models(inputs.home, inputs.fetch)
 
 
 def run_checks(inputs: DoctorInputs) -> tuple[Check, ...]:

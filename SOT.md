@@ -61,10 +61,10 @@ Proven today: a deterministic model router with a local quota ledger, a hook tha
 | Release v0.9.3 (patch) | 2026-12-16. Fix commit d0ca22b on `phase1` (CI green 14 of 14: https://github.com/Amir0234-afk/no-ones-ai-bundle/actions/runs/49625759354), merged to `main` with `--no-ff` as 0fc927f6366cfccd4dcb22b86d0ae4585759c648 (CI green 14 of 14: https://github.com/Amir0234-afk/no-ones-ai-bundle/actions/runs/49634688217); annotated tag `v0.9.3`; no GitHub Release. macOS jobs that never got a runner were rerun. |
 | Release v0.9.2 (public beta) | 2026-12-15. `phase1` merged to `main` with `--no-ff` merge commit bf4c53298fda7a80882ec90862c9aaf2aede1e09; annotated tag `v0.9.2` on it; no GitHub Release. **CI on `main` green, 14 of 14 jobs:** https://github.com/Amir0234-afk/no-ones-ai-bundle/actions/runs/49611047933 (three macOS jobs never got a runner and were rerun). Earlier versions (0.2.0 to 0.9.1) stay untagged internal milestones. No v1.0.0. |
 | Phase 1 remaining | Nothing on the roadmap. The owner decides the v1.0.0 tag. RTK (DECISIONS bw) and code-review-graph (DECISIONS cb, confirmed by the owner 2026-12-06) were evaluated and rejected for V1. Neither produced a version. |
-| Phase 1 "Done when" | **Repeated on the final tree (4ed77f3), Linux, 2026-12-07 (DECISIONS dy):** `notostack install --yes --accept-license litellm` into a throwaway home, `gateway start`, `run --task-type trivial` answered by `qwen-gw` (`ollama_chat/qwen2.5:0.5b`, 38 tokens), `run --task-type edit --size 40000` ran as `claude-haiku-5-5` (6 tokens, 0.00049 USD list-price estimate), both in the ledger, `gateway stop` left nothing running, `uninstall --yes` left the throwaway `.claude` byte-identical. First proven earlier (DECISIONS cy): a task routed to the local model returned a result and the ledger recorded it, and a Claude tier call logged the model that actually ran. Not yet proven on macOS or Windows (the gateway is unsupported on Windows). v1.0.0 and tags wait for the owner, for item 10, and for this run to be repeated on the final tree. |
+| Phase 1 "Done when" | **Repeated on the final tree (4ed77f3), Linux, 2026-12-07 (DECISIONS dy):** `notostack install --yes --accept-license litellm` into a throwaway home, `gateway start`, `run --task-type trivial` answered by `qwen-gw` (`ollama_chat/qwen2.5:0.5b`, 38 tokens), `run --task-type edit --size 40000` ran as `claude-haiku-5-5` (6 tokens, 0.00049 USD list-price estimate), both in the ledger, `gateway stop` left nothing running, `uninstall --yes` left the throwaway `.claude` byte-identical. First proven earlier (DECISIONS cy): a task routed to the local model returned a result and the ledger recorded it, and a Claude tier call logged the model that actually ran. Not yet proven on macOS or Windows (the gateway is unsupported on Windows). v1.0.0 waits for the owner (criteria in section 13.5). |
 | Phase 2 | Does not exist. "Phase 1.x: Expansion" is post-V1. |
 
-Test count: 459 locally on Linux (2026-12-07, v0.9.0, `OK (skipped=6)`). CI at 4ed77f3 (run 47797960778): 459 tests on every job. Skips from the CI logs, identical across Python 3.10, 3.12 and 3.14: Ubuntu 5, macOS 6, Windows 30. A local Linux run without shellcheck skips 5, because the real `keyrings.cryptfile` test needs the `secrets` extra (it ran and passed in CI on Ubuntu, Python 3.12). The composition of each CI skip count was not itemised. The lock and concurrency tests run on all three OSes.
+The current test count is in the snapshot line at the top. At v0.9.0: 459 locally on Linux (2026-12-07, `OK (skipped=6)`). CI at 4ed77f3 (run 47797960778): 459 tests on every job. Skips from the CI logs, identical across Python 3.10, 3.12 and 3.14: Ubuntu 5, macOS 6, Windows 30. A local Linux run without shellcheck skips 5, because the real `keyrings.cryptfile` test needs the `secrets` extra (it ran and passed in CI on Ubuntu, Python 3.12). The composition of each CI skip count was not itemised. The lock and concurrency tests run on all three OSes.
 
 ## 4. Stack and pins
 
@@ -81,7 +81,7 @@ Test count: 459 locally on Linux (2026-12-07, v0.9.0, `OK (skipped=6)`). CI at 4
 | Claude tier routing | `claude -p --model <tier> --output-format json` with `--restricted --tools ""`, prompt on stdin, a scrubbed environment; behaviour checked, no version pin (DECISIONS ck, cq to da, en, ev). It was sequenced after the graph layer; the graph was rejected for V1 and item 8 goes ahead without it (O13 closed, DECISIONS cm). | Per-call subagent model selection is unreliable. Log actual model and `total_cost_usd`, warn on a model mismatch; name a flag an update removed. |
 | Enforcement | One `PreToolUse` hook group in user-scope `~/.claude/settings.json`, managed by exact match (manifest `hooks`), plus a CLAUDE.md marked block generated from `rules.json` (DECISIONS au to bf). | Hooks are stronger. CLAUDE.md covers sessions where hooks are off. The plugin route was rejected (leftovers, no byte-identical round trip). |
 | Shared rules | One template `data/shared_rules.md` filled from `rules.json` by `shared_rules.render`, copied as a marked block into each target. One target in V1: the Claude Code `CLAUDE.md` block. Symlinks after V1. DECISIONS bg to bk. | Simpler first. One generator, so the advice cannot drift. |
-| Delegation | CLI first. Sub-agents with own context before V1.x. | Simplest working path first. |
+| Delegation | CLI first. Sub-agents with own context after V1 (Phase 1.x). | Simplest working path first. |
 
 ## 5. Behavior spec: routing, ledger, CLI
 
@@ -96,8 +96,9 @@ Test count: 459 locally on Linux (2026-12-07, v0.9.0, `OK (skipped=6)`). CI at 4
 | `notostack gateway start [--profile laptop\|pc]`, `gateway stop`, `gateway status [--json]` | LiteLLM proxy on `127.0.0.1:4000`. `start` refuses a port in use, binds it itself, writes a new master key and waits for health. The key is sent only after connecting and checking the proxy's pid and start time. `stop` ends the whole process group. `status` exits 0 only when running and healthy. Errors exit 1. POSIX only. |
 | `notostack run --task-type T [--size N] [--json] PROMPT` | Routes, calls the model through its provider adapter, records the call in the ledger (through `ledger.record`, the only write path), escalates one tier on failure, at most 3 attempts. `-` reads the prompt from stdin. Prints the model that actually ran and, for a Claude tier, `total_cost_usd` as a list-price estimate. |
 | `doctor`, `consent`, `version` | Phase 0. |
-| `notostack install [--dry-run] [--yes] [--accept-license TOOL]...` | Diff per item, one question each. Hook group in `settings.json`, `routing` block in `CLAUDE.md`, gateway only with `--accept-license litellm` (not on Windows). Exit 0 done, up to date or dry run; 1 refused, failed or all declined; 2 unknown tool. |
-| `notostack uninstall [--dry-run] [--yes] [--purge-secrets]` | Reverse of the manifest: gateway, block, hook, then secrets only with `--purge-secrets`; deletes an empty manifest and `<home>`; asks once. A recorded item that is gone is a warning. |
+| `notostack install [--dry-run] [--yes] [--only ITEM]... [--accept-license TOOL]...` | Diff per item, one question each; `--only` limits it to `hook`, `rules` or `gateway`. Hook group in `settings.json`, `routing` block in `CLAUDE.md`, gateway only with `--accept-license litellm` (not on Windows). Exit 0 done, up to date or dry run; 1 refused, failed or all declined; 2 unknown tool. |
+| `notostack uninstall [--dry-run] [--yes] [--purge-secrets]` | Reverse of the manifest: gateway, block, hook, then secrets only with `--purge-secrets`; deletes an empty manifest and `<home>`; asks once. `--dry-run` shows the diffs. A recorded item that is gone is a warning. |
+| `notostack report [--days N] [--baseline TIER] [--json]` | Read-only. Claude Code usage from its transcripts, hook decisions matched to their subagents, and the ledger, at list price. Exit 0; 1 on a broken catalog or a newer ledger. |
 
 ### 5.2 Tier ladder
 
@@ -115,11 +116,11 @@ Ties follow catalog order. Same input always gives the same output. Reason for f
 
 ### 5.4 Ledger
 
-- File: `<home>/ledger.json`, `schema_version: 1`. Per model: `requests`, `tokens`, `window_start`, `remaining_requests`, `remaining_tokens`, `reset_requests_at`, `reset_tokens_at`, `observed_at`, `blocked_until`, `updated_at`, `cost_usd` (list-price estimate, summed in the same window as requests) and `last_model` (the model that actually ran on the latest call). `schema_version` is 2. Version 1 is read and migrated in memory and saved as 2 on the next write. A newer version raises `LedgerTooNew`: exit 1, "upgrade notostack", never quarantined, never written (DECISIONS db).
+- File: `<home>/ledger.json`, `schema_version: 2`. Per model: `requests`, `tokens`, `window_start`, `remaining_requests`, `remaining_tokens`, `reset_requests_at`, `reset_tokens_at`, `observed_at`, `blocked_until`, `updated_at`, `cost_usd` (list-price estimate, summed in the same window as requests) and `last_model` (the model that actually ran on the latest call). Version 1 is read and migrated in memory and saved as 2 on the next write. A newer version raises `LedgerTooNew`: exit 1, "upgrade notostack", never quarantined, never written (DECISIONS db).
 - Windowed counters. The window length comes from the catalog.
 - Headers parsed: `x-ratelimit-*` and `retry-after`. Header-reported remaining and reset values replace all earlier header-reported values for that model, with one `observed_at`. `retry-after` only sets `blocked_until`. `retry_after_at` is absolute only when `retry-after` is an HTTP date.
 - `record` rejects an unknown model id (`UnknownModel`, exit 2) before touching disk. No ledger write and no lock file.
-- Writes: `atomic_write_text` under a cross-process lock on `ledger.json.lock`. The lock file stays after use. Do not delete it while a record is running: on POSIX that breaks mutual exclusion.
+- Writes: `atomic_write_text` under a cross-process lock on `ledger.json.lock`. The clock is read under that lock. `run` never drops an answer because of the ledger: if recording fails it warns. Budgets are checked before a call and counted after it, so parallel calls can overshoot (known limit, DECISIONS fe). The lock file stays after use. Do not delete it while a record is running: on POSIX that breaks mutual exclusion.
 - `os.replace` retry: `PermissionError` only, 1 attempt plus 5 retries, 20 ms sleep. Lock poll 20 ms, timeout 10 s, then `LockTimeout`.
 - Corrupt ledger: `ledger record` copies it to `ledger.json.bad-<timestamp>` (with `-N` suffix on collision) and starts fresh. `route` and `ledger show` warn, use an empty in-memory ledger and never modify disk.
 
@@ -130,6 +131,8 @@ Ties follow catalog order. Same input always gives the same output. Reason for f
 - The model's `provider` picks the adapter. A provider without an adapter is a failed attempt. The provider `anthropic` is the Claude tier adapter (`claude_adapter.claude_cli`, registered by `build_adapters`, not in `providers.json`). It runs `claude -p --model <id> --output-format json --no-session-persistence --restricted --tools "" --strict-mcp-config --disable-slash-commands` with the prompt on stdin, in `<home>/claude`, with only `PATH`, `HOME`, `TMPDIR` and `LANG=C.UTF-8` (plus a few names on Windows). notostack makes no network call there; `claude` uses the user's own login. No Claude Code version is pinned (DECISIONS ev): when claude rejects one of the flags (`unknown option`), the attempt fails with a message naming the flag, and `doctor` checks `claude --help` for all of them (`REQUIRED_FLAGS`). It warns when a model other than the requested one ran. A failed attempt (non-zero exit, timeout, non-JSON or non-object output, `is_error` true, a missing `result`, or a missing or empty `modelUsage`) escalates. If it still carried usage data (a non-empty `modelUsage`), it is counted like any answered call: `AdapterError.completion` holds the tokens, cost and model and the runner records them (DECISIONS dc). With no usable usage, nothing is recorded. `Completion.model` is the `modelUsage` keys, `tokens` is their input plus output tokens (not cache), and `cost_usd` is `total_cost_usd`, a list-price estimate and not billing.
 - A successful call records 1 request, the reported `usage.total_tokens` (0 if missing) and the response headers. A failed call that got a response records 1 request, 0 tokens and its headers, so `retry-after` blocks the model. A failed call without a response records nothing.
 - Without `--size`, size is estimated at 4 characters per token.
+- Timeout per model: `timeout_seconds`, default 120 for tier `local`, 300 for the others. A timeout is a failed attempt without a response, so it is not recorded.
+- Context guard, tier `local` with `context_tokens` only. Before the call: `route(prompt_tokens=...)` skips a model whose window is smaller than `estimate_prompt_tokens(prompt)` or the size. After the call: reported tokens over the window, or `finish_reason` `length` (any tier behind an OpenAI-compatible endpoint), is a failed attempt whose usage is recorded. Provider `ollama` (by name, `ollama.checked`): the real window comes from `/api/show` (`num_ctx`, at most the trained length), or after the call from `/api/ps` when the model sets none; cached per process. A `context_tokens` above it, or a window that cannot be confirmed, is a failed attempt. Behind the gateway and for other local servers `context_tokens` is trusted. The `route` command has no prompt, so it can name a local model that `run` then skips.
 - `Completion.model` is the `x-litellm-model-name` response header when present, else the body's `model`, else the requested id.
 
 ### 5.4b Subagent hook and the shared rules block
@@ -138,17 +141,19 @@ Ties follow catalog order. Same input always gives the same output. Reason for f
 
 - Installed by `claude_hooks.install(home)`: one group `{"matcher": "Agent|Task", "hooks": [{"type": "command", "command": <python>, "args": ["-m", "notostack.hook_handler", "--home", <home>], "timeout": 10}]}` in `~/.claude/settings.json` under `hooks.PreToolUse`, and a block `routing` (HTML comment markers) in `~/.claude/CLAUDE.md`.
 - The manifest records each group exactly, with `created` (`file`, `hooks_key`, `event` or `none`). Uninstall removes equal groups and deletes the array, key or file only if notostack created it and it is empty. Reinstall replaces the recorded group.
-- Rewrite rule (owner): the routed tier is `route(task type, size, Claude models, rules, ledger, min_tier=haiku)`. With no model, it is set. Above the routed tier, it is lowered. Lower, equal or outside the ladder, it is left alone. The output is `updatedInput` plus `additionalContext`, with no `permissionDecision`.
-- Task type: `subagents[subagent_type]`, else `subagents["*"]`. A missing `subagent_type` means `general-purpose`. Size: characters / 4.
+- Rewrite rule (owner): the routed tier is `route(task type, 0, Claude models, rules, ledger, min_tier=haiku)`, so the smallest size band applies and prompt length is not a signal (DECISIONS fb). With no model, it is set. Above the routed tier, it is lowered. Lower, equal or outside the ladder, it is left alone. The output is `updatedInput` plus `additionalContext`, with no `permissionDecision`.
+- Only types named in the `subagents` table are routed (shipped: `Explore`, `Plan`, `claude-code-guide`, `statusline-setup`). `general-purpose`, custom agents and any other type keep their model, so an agent definition's `model` is never overridden. `fork` is never routed, even when named. A missing `subagent_type` means `general-purpose`. A `"*"` entry is accepted and ignored. An unrouted call is logged with a null `task_type` and `routed_tier`. The size (characters / 4) is logged only. DECISIONS fb.
 - Fails open: exit 0 with no output on any error of its own. No deny or warn mode, no switches.
 
 ### 5.5 Catalog and rules
 
-- Shipped `models.json` and `rules.json` in `src/notostack/data/`. A file of the same name in `<home>` replaces the shipped one whole.
+- Shipped in `src/notostack/data/`: `models.json`, `rules.json`, `providers.json` and `shared_rules.md`, which a file of the same name in `<home>` replaces whole, and `tools.json`, `prices.json` and the gateway locks, which cannot be replaced.
 - Missing override: shipped defaults. A path that exists but is not a readable file (such as a directory) is an error, exit 1.
 - User files are read as `utf-8-sig`.
 - A per-window request or token limit without `window_seconds` is a catalog error.
-- `rules.json` is `{"rules": [...], "subagents": {...}}`. A bare list is still accepted, and then the shipped `subagents` table applies.
+- `rules.json` is `{"rules": [...], "subagents": {...}}`. `subagents` may be left out, and a bare list is still accepted; then the shipped `subagents` table applies.
+- `<home>/free_tier.json`, `{"allowed_projects": [...]}`: the only projects in which `run` and `route` may pick the `free` tier (DECISIONS fj). The working directory must be a listed directory or below one, symlinks followed. No file, a broken file or an unlisted project: the tier is skipped with the reason "not allowed for this project" and routing goes on upward. Never read from a repository.
+- Optional model field `timeout_seconds` (integer, at least 1): see 5.4a.
 - Optional model fields `upstream` (the gateway's upstream model name, default `id`) and `secret` (the secret holding a free API's key). Only the gateway reads them.
 
 ### 5.6 Exit codes
@@ -172,6 +177,8 @@ The CLI rejects unknown task type and negative size at argument parsing (exit 2)
 | `router.py` | `route`, `next_tier`, `Decision`, `NoRoute`, `RouteError`. Pure, no I/O. |
 | `adapters.py` | `Completion`, `AdapterError`, `openai_compatible`, `load_providers`, `build_adapters`, `is_loopback_url`. |
 | `claude_adapter.py` | `claude_cli`, `parse_result`, `child_environment`, `REQUIRED_FLAGS`. The Claude tier adapter. |
+| `free_tier.py` | The allow list for free models: `is_allowed`, `current_project`. |
+| `ollama.py` | `checked`, `configured_window`, `loaded_models`, `fetch_json`, `OllamaError`. |
 | `runner.py` | `run_task`, `RunResult`, `Attempt`, `TaskFailed`, `estimate_tokens`. |
 | `secretstore.py` | `open_store`, `select_backend`, `open_file_backend`, `set_secret`, `get_secret`, `delete_secret`, `list_secrets`, `default_passphrase`, `SecretsError`. |
 | `secrets_cli.py` | `secret` commands. |
@@ -183,12 +190,15 @@ The CLI rejects unknown task type and negative size at argument parsing (exit 2)
 | `shared_rules.py` | `render`, `TARGETS`, `Target`, `install`, `uninstall`, `SharedRulesError`. |
 | `routing_cli.py` | `route`, `ledger` and `run` commands and their exit handling. |
 | `setup_cli.py` | `add_parsers`, `run_install`, `run_uninstall`, `GATEWAY_SUPPORTED`. |
-| `cli.py` | Entry point. `Context` carries home, clock, the adapter factory, the secret-store factory and the secret reader so tests can inject them. |
+| `cli.py` | Entry point. `Context` carries everything that touches the machine, so tests can replace it: terminal check and prompt, tool registry, environment check, clocks, `<home>` and `~/.claude`, the adapter and secret-store factories, the secret reader and the gateway installer's command runner. |
+| `hook_log.py` | The hook's decision log: append, rotate under a lock, read. |
+| `transcripts.py`, `prices.py` | Claude Code transcripts as token counts; list prices. |
+| `report.py`, `report_render.py`, `report_cli.py` | `notostack report`: data, text and JSON output, command. |
 | Phase 0 | `doctor`, `consent`, `manifest`, `markers`, `jsonkey`, `registry`, `paths`, `textfile`. |
 
 ### 5.8 Files under `$NOTOSTACK_HOME`
 
-`models.json` (optional), `rules.json` (optional), `providers.json` (optional), `ledger.json`, `ledger.json.lock`, `ledger.json.bad-<timestamp>`, `manifest.json`, `manifest.json.lock`, `secrets.cfg` (only without a native keychain), `gateway/` (`venv/`, `lock.txt`, `config.yaml`, `proxy.log`; `proxy.pid` and `master.key` while running), `claude/` (the empty working directory of the Claude adapter).
+`models.json` (optional), `rules.json` (optional), `providers.json` (optional), `free_tier.json` (optional), `ledger.json`, `ledger.json.lock`, `ledger.json.bad-<timestamp>`, `manifest.json`, `manifest.json.lock`, `hook_log.jsonl` and `hook_log.jsonl.1` (the hook's decisions), `hook_log.jsonl.lock`, `secrets.cfg` (only without a native keychain), `gateway/` (`venv/`, `lock.txt`, `config.yaml`, `proxy.log`; `proxy.pid` and `master.key` while running), `claude/` (the empty working directory of the Claude adapter).
 
 ## 6. Phase 0 machinery (locked)
 
@@ -208,10 +218,9 @@ The CLI rejects unknown task type and negative size at argument parsing (exit 2)
 
 ### Phase 1: Core token stack (v1.0)
 
-Done: `notostack route`, the escalation ladder, the quota ledger, automatic ledger recording (`notostack run`, v0.2.0), keyring secrets (v0.3.0), LiteLLM gateway (v0.4.0, Linux x86_64 and macOS arm64), subagent hook and CLAUDE.md advice (v0.5.0), shared rules file (v0.6.0), the v0.6.1 CI fix release, Claude tier routing (v0.7.0), chat pack (v0.8.0, built, not committed).
+Done: `notostack route`, the escalation ladder, the quota ledger, automatic ledger recording (`notostack run`, v0.2.0), keyring secrets (v0.3.0), LiteLLM gateway (v0.4.0, Linux x86_64 and macOS arm64), subagent hook and CLAUDE.md advice (v0.5.0), shared rules file (v0.6.0), the v0.6.1 CI fix release, Claude tier routing (v0.7.0), chat pack (v0.8.0), `install` and `uninstall` (v0.9.0).
 
-Not done, in order (item numbers kept; items 6, RTK, and 7, code-review-graph, were evaluated and rejected for V1 on 2026-12-03, DECISIONS bw and cb, and produced no version; items 8, 9 and 10 are built as v0.7.0, v0.8.0 and v0.9.0):
-10. Wire `install` and `uninstall` (added by the owner 2026-12-03). Built as v0.9.0.
+Nothing is left of this phase except the criteria for v1.0.0 (section 13.5). Item numbers are kept; items 6, RTK, and 7, code-review-graph, were evaluated and rejected for V1 on 2026-12-03, DECISIONS bw and cb, and produced no version; items 8, 9 and 10 (`install` and `uninstall`, added by the owner 2026-12-03) are built as v0.7.0, v0.8.0 and v0.9.0.
 
 Done when: a task routed to a local model returns a result, the ledger records it, and a Claude tier call logs the model that actually ran.
 
@@ -234,7 +243,7 @@ Closed items (O1 to O4, O6, O7, O10, O11, O13) are recorded in DECISIONS.md and 
 
 ## 9. Known conflicts in the source docs
 
-None known. Rechecked 2026-12-07 against README, ROADMAP, DECISIONS, ARCHITECTURE, CHANGELOG and CONTRIBUTING after the stale-status fixes (the v0.3.0 status lines, the "not pushed" notes, the open O13 and "pending owner confirmation" for code-review-graph). Decision (p) said the gateway would need no code change. That was wrong (it needs a key header). Decision an records the correction. The stale "not yet tagged" note in the CHANGELOG v0.1.0 entry was replaced earlier.
+None known. Rechecked 2026-12-18 against the code at v0.9.6, and the drift found was corrected in v0.9.7. Earlier check, 2026-12-07, against README, ROADMAP, DECISIONS, ARCHITECTURE, CHANGELOG and CONTRIBUTING after the stale-status fixes (the v0.3.0 status lines, the "not pushed" notes, the open O13 and "pending owner confirmation" for code-review-graph). Decision (p) said the gateway would need no code change. That was wrong (it needs a key header). Decision an records the correction. The stale "not yet tagged" note in the CHANGELOG v0.1.0 entry was replaced earlier.
 
 ## 10. Audit status (2026-12-03)
 
@@ -267,7 +276,7 @@ Scope: 80 tracked files; no runtime dependencies (`dependencies = []`); the `sec
 
 Scan of all tracked files and of every commit message: no local paths, usernames, hostnames, emails other than the GitHub noreply address, secrets or confidential names.
 
-Unverified (stated, not guessed): native keychains (macOS Keychain, Windows Credential Locker, Secret Service) are tested with a fake backend only; the real encrypted-file backend ran in CI on Ubuntu; the gateway ran against a real Ollama on Linux only, on macOS with a stub proxy, never on the `pc` profile (llama-swap), and is unsupported on Windows; Claude Code 2.1.337 was used on Linux only, so the Claude adapter, the hook and `install` against a real Claude Code on Windows and macOS are untested (CI uses a stub `claude` and throwaway directories); a model mismatch and a real `is_error` result were proven with stubs only; how Claude Code rewrites `settings.json` was observed on Linux and one version; `install.ps1 -Secrets` and the PowerShell plan ran on CI only; the real `~/.claude` of the owner has never been touched by `install` (a first real run is the owner's).
+Unverified (stated, not guessed): native keychains (macOS Keychain, Windows Credential Locker, Secret Service) are tested with a fake backend only; the real encrypted-file backend ran in CI on Ubuntu; the gateway ran against a real Ollama on Linux only, on macOS with a stub proxy, never on the `pc` profile (llama-swap) (both ran for real once on 2026-12-18, see 13.2), and is unsupported on Windows; Claude Code 2.1.337 was used on Linux only, so the Claude adapter, the hook and `install` against a real Claude Code on Windows and macOS are untested (CI uses a stub `claude` and throwaway directories); a model mismatch and a real `is_error` result were proven with stubs only; how Claude Code rewrites `settings.json` was observed on Linux and one version; `install.ps1 -Secrets` and the PowerShell plan ran on CI only; the real `~/.claude` of the owner has never been touched by `install` (a first real run is the owner's).
 
 ## 11. Rules for agents
 
@@ -278,7 +287,7 @@ Unverified (stated, not guessed): native keychains (macOS Keychain, Windows Cred
 - Phase 1 sequencing (owner, 2026-12-03): work on local branch `phase1`. Finish one item (tests, docs, version bump), report, and wait for the owner's "commit" before starting the next.
 - Do not touch `.github/`, ROADMAP.md or DECISIONS.md unless asked.
 - Pushes (owner, 2026-12-06): push only the branch `phase1`, after scanning the new commits for local paths, usernames, hostnames, emails, secrets and confidential names. Never push `main` or tags, never merge, never force-push, never re-run or trigger workflows. Reading CI with `gh run list` and `gh run view` is allowed. At most 3 fix-and-push cycles per item, then stop and report.
-- Claude Code is pinned at 2.1.337 (DECISIONS ck). The adapter warns on any other version and never blocks.
+- No Claude Code version is pinned (DECISIONS ev). Do not add a version check: `doctor` checks that every flag notostack uses exists.
 - Never put local paths, secrets or confidential project names in committed files.
 - Do not invent roadmap items. A new phase needs the owner's decision recorded in DECISIONS.md.
 
@@ -299,8 +308,8 @@ Phase 1 is complete on the roadmap and released as the public beta v0.9.2, with 
 
 ### 13.1 Released and installed
 
-- Released: tag `v0.9.2` (public beta, merge commit bf4c532) and `v0.9.3` (patch, merge commit 0fc927f). Versions 0.2.0 to 0.9.1 are internal milestones and have no tag. No GitHub Release. Not on PyPI.
-- Installed on the owner's machine (updated 2026-12-18): notostack 0.9.5 from tag `v0.9.5`, one `PreToolUse` hook group in `~/.claude/settings.json`, recorded in `~/.notostack/manifest.json`; the hook decision log is live (`hook_log.jsonl`, mode 0600) and `~/.notostack` is 0700. No CLAUDE.md block, no gateway, no stored secrets. Releases v0.9.4 and v0.9.5 followed this handover (section 3).
+- Released: tag `v0.9.2` (public beta, merge commit bf4c532) and `v0.9.3` (patch, merge commit 0fc927f). Versions 0.2.0 to 0.9.1 are internal milestones and have no tag. No GitHub Release. Not on PyPI. Later releases (section 3): `v0.9.4` (826e90c), `v0.9.5` (1e4ea0c) and `v0.9.6` (54db3c2), all 2026-12-18.
+- Installed on the owner's machine (updated 2026-12-18): notostack 0.9.7 (unreleased, commit 9db2b85) from the local clone, with the `secrets` extra, one `PreToolUse` hook group in `~/.claude/settings.json`, recorded in `~/.notostack/manifest.json`; the hook decision log is live (`hook_log.jsonl`, mode 0600) and `~/.notostack` is 0700. No CLAUDE.md block, no gateway, no stored secrets. Releases v0.9.4 and v0.9.5 followed this handover (section 3).
 - Undo: `notostack uninstall --yes && uv tool uninstall notostack && rm -rf ~/.notostack`. From a clone: `sh install.sh --uninstall`.
 
 ### 13.2 What is proven
@@ -310,7 +319,8 @@ Phase 1 is complete on the roadmap and released as the public beta v0.9.2, with 
 | Proven by hand (one Linux x86_64 machine, Claude Code 2.1.339, 2026-12-09 and 2026-12-15) | install script and tool install; `install` and `uninstall` against a real `~/.claude` (byte-identical round trip); `route` and ledger; the subagent hook in a live call (lowers `sonnet` to `haiku`); one Claude tier call through `run`; the gateway with LiteLLM 1.110.1 and a local Ollama model (`laptop`); refusal of another program on port 4000 (three attack replays, zero bytes received); secrets in Linux Secret Service and in the encrypted file; escalation from a failed local model to a free-tier slot; failure paths (corrupt and newer ledger, missing key file, busy port, bad hook home); README install and undo commands from a fresh clone in a throwaway home |
 | CI only | test suite on Linux, Windows and macOS (Python 3.10, 3.12, 3.14); install scripts on Linux, macOS, Windows PowerShell 5.1 and pwsh; gateway lifecycle and port checks on macOS with a stand-in proxy |
 | Stub only | escalation into the Claude tiers; a model mismatch and a real `is_error` result; cloud free-tier providers (no real key ever used); native keychain backends other than Linux Secret Service |
-| Unverified | Claude Code on Windows and macOS; real LiteLLM on macOS; the `pc` profile (llama-swap); macOS Keychain and Windows Credential Manager; the chat pack inside claude.ai; no token saving has been measured |
+| Run once for real, 2026-12-18 (0.9.7 before its release) | the gateway with LiteLLM 1.110.1 on macOS arm64 with a stub model server (commit 3e87d3f, DECISIONS fy); the `pc` profile with llama-swap and a local model on Linux x86_64 (DECISIONS gb) |
+| Unverified | Claude Code on Windows and macOS; a real model behind the gateway on macOS; macOS Keychain and Windows Credential Manager; the chat pack inside claude.ai; no token saving has been measured |
 | Seen live, 2026-12-18 (Claude Code 2.1.352, v0.9.5) | the hook lowers a `sonnet` subagent to `haiku` and logs each decision; in auto mode a changed call is refused once ("a hook changed this call's input") and runs when sent again with the changed input |
 
 ### 13.3 Known limits
@@ -330,14 +340,16 @@ Owner decisions of 2026-12-18 (DECISIONS ev): v1.0.0 only after real tests with 
 
 1. Done on `phase1` for v0.9.5 (DECISIONS eo, eu, ev): `install --only`; the CLAUDE.md block lists only tiers with a model; README notes on a hook with a missing `--home`, the `*.lock` files and uv's installer messages; `doctor` checks for Claude Code, the hook and the gateway; no Claude Code version pin; measurement tooling (`hook_log.jsonl`, `notostack report`). Deferred with a reason: hash-pinning `uv_build` for a uv other than 0.11.23 (see 13.3).
 2. Value measurement: decide how to measure a saving on real work (see 13.5, condition 2). This is the largest open question.
-3. Real macOS and `pc` runs (13.5, conditions 3 to 5).
+3. Claude Code on macOS or Windows (13.5, condition 5). The real macOS gateway run and the `pc` run (conditions 3 and 4) were done on 2026-12-18.
 4. O7: the npm `notistack` name risk, to settle before any announcement or PyPI upload.
 5. O12: the Windows gateway, only if a Windows lock can be built and tested on `windows-latest`.
 6. O9: context-mode ELv2 licence review, before context-mode joins any phase.
 7. PyPI publication (check that https://pypi.org/pypi/notostack/json returns 404 first).
-8. A GitHub Release (none exists; tags only).
+8. GitHub Releases: v0.9.7 gets the first one (decided on 2026-12-23). Earlier versions have tags only.
 9. Phase 1.x: Codex CLI integration, CLI-Anything skill, output-prose layer, sub-agents with own context, symlinked shared rules, more gateways and local servers, ccusage integration.
-10. Done on `phase1` for v0.9.6: `install.sh` and `install.ps1` printed that uv fetches `uv_build` from PyPI during the install. With the pinned uv 0.11.23 that is not true (its built-in backend is used, nothing is fetched); with another uv, `uv_build==0.11.23` is fetched from PyPI, pinned by version, not hash. Fix the message in the next patch that has other changes; not worth a release alone.
+10. Done on `phase1` for v0.9.6: `install.sh` and `install.ps1` printed that uv fetches `uv_build` from PyPI during the install. With the pinned uv 0.11.23 that is not true (its built-in backend is used, nothing is fetched); with another uv, `uv_build==0.11.23` is fetched from PyPI, pinned by version, not hash. Both messages now say so.
+11. Before v1.0.0: evaluate a hash-locked requirements file for the `secrets` extra, like the gateway's lock. Today its packages are pinned by version only (DECISIONS fv). Evaluate only; building it needs the owner's decision.
+12. Known limit: local models behind the gateway and llama-swap still trust the declared `context_tokens`, so a silently cut prompt is possible there. The check for the provider `ollama` needs Ollama 0.10.0 or newer; on an older one a model without its own `num_ctx` fails every call and `run` takes the next tier (DECISIONS gh; README, Local models).
 
 ### 13.5 Criteria for v1.0.0
 
@@ -345,12 +357,16 @@ All of these, each checkable:
 
 1. Real use: installed on the owner's real Claude Code setup for at least 4 weeks, with no open data-loss or security bug.
 2. Value: either (a) one measured saving, a before and after comparison on the same set of tasks with token and cost numbers recorded in DECISIONS, or (b) an explicit owner decision in DECISIONS that stable plumbing is the product, with the README headline saying so.
-3. macOS gateway run for real: LiteLLM 1.110.1 on macOS arm64 passes the live handoff check of DECISIONS ek.
-4. The `pc` profile (llama-swap) run once for real, with one `run` answered through it.
+3. macOS gateway run for real: LiteLLM 1.110.1 on macOS arm64 passes the live handoff check of DECISIONS ek. Met on 2026-12-18 for commit 3e87d3f, with a stub model server (DECISIONS fy).
+4. The `pc` profile (llama-swap) run once for real, with one `run` answered through it. Met on 2026-12-18, Linux x86_64 (DECISIONS gb).
 5. Claude Code on macOS or Windows run once with the hook, or the README says plainly that the hook is verified on Linux only.
 6. `notostack doctor` passes its `claude` check with the Claude Code in use at the time of the tag, and the hook and adapter were rechecked on it (there is no version constant to match: DECISIONS ev).
 7. CI is green on every job on the tag commit, and the fresh-visitor check (clone, README commands, undo) is repeated on it.
 8. O7 is settled (keep or rename) and the backlog items in 13.4 numbered 1 are closed or consciously deferred.
+
+**Before any merge to `main` (every release, not only v1.0.0):** `.github/workflows/gateway-handoff-macos.yml` must have no `push` trigger (the temporary one was removed on 2026-12-22). Check: `grep -nE '^  (push|pull_request)' .github/workflows/gateway-handoff-macos.yml` prints nothing (DECISIONS fo).
+
+**macOS, run for real on 2026-12-18 (commit 3e87d3f):** the macOS gateway workflow passed on a GitHub `macos-latest` arm64 runner with LiteLLM 1.110.1 and a stub model server, which meets criterion 3 for that commit. It took several re-runs to get a runner. All 14 CI jobs passed, macOS on Python 3.10, 3.12 and 3.14 included. Not covered: a real model or provider behind the gateway on macOS, and Claude Code on macOS.
 
 ### 13.6 Health checks
 
@@ -358,6 +374,33 @@ All of these, each checkable:
 - `notostack ledger show`: what the ledger recorded
 - `notostack gateway status`: `not running` (exit 1) is the normal state when no gateway is installed or started
 - `notostack uninstall --dry-run`: what notostack currently owns in `~/.claude`
+
+### 13.7 Checkpoint (2026-12-18, second): continue from here
+
+For an agent that starts with no conversation history. In the owner's working copy, start with `HANDOFF.md` (not in git), which is newer and more detailed. Read this section, then section 11, then DECISIONS rows fb to gl. `DECISIONS.md`, `ROADMAP.md` and `local/` exist only in the owner's working copy (not in git). Before acting, check `git log`, `git status` and CI, because this section ages.
+
+**Where it stands.** Phases: A audit, B fixes, C real install, D platforms, E measurement, F other agents. A and B are done. C is done except Groq and the gateway. E has its kit built and waits for the pilot. v0.9.7 is unreleased and pushed to `origin/phase1` (2026-12-22). The local-model guard's tests pass in CI on Linux, Windows and macOS (macOS on Python 3.10 and 3.12).
+
+**Done in C:** 0.9.7 from 9db2b85 installed with the `secrets` extra, `doctor` all OK; hook live and checked (fl); `pc` profile run for real (gb); macOS gateway workflow passed (fy); guard against prompts that do not fit a local model (ge, gg). Local-tier work is stopped. Its known limits are in 13.4 item 12.
+
+**Now: Phase E.** The design (`local/phase-e/DESIGN.md`, draft 3) and the kit of tasks, checks, runner and proxy are approved, with their hashes (gk, gl). Billing is the subscription. The owner starts the pilot of 3 sessions; its results are reported and do not count in the main results. The main run needs its own yes. No model call has been made yet.
+
+**Decided:** hook routes only named subagent types (fb); overshoot documented only (fe); gateway unsupported on Windows for v1.0.0 (ff); no `run` adapter for Hermes, and Codex and Hermes findings unverified until a live test (fg); free-tier allow list (fj, fn); no CLAUDE.md block on the real machine until it is measured, now in round 2 of Phase E (fp, gi).
+
+**Needs the owner's yes, each separately:**
+
+- Any push, merge or tag, and any commit to `phase1` that the owner has not asked for.
+- The gateway on the real machine, every entry in `free_tier.json`, and any other change to `~/.claude` or `~/.notostack` (backup and diff first).
+- Any paid or quota call. **Phase E: no call, not even the pilot, before draft 3 and its hash are approved, and the pilot needs its own yes after that.**
+- Any change under `.github/`.
+- Any new dependency; building the two-secrets field for Cloudflare (fr) or the hash lock (fv).
+- Deleting anything of the owner's: branches, worktrees, backups.
+
+**Rules from the owner's brief:** tests run in throwaway homes only. Never ask for, print or log a key. Standard library only in the core, exact pins. Every decision gets a dated DECISIONS row. Scan commits for private details before a push. At most 3 CI fix-and-push cycles per item. Say what is verified, what ran only in CI, what is stub-only and what is unverified. Sub-sessions only for tasks large enough to justify their fixed overhead (fq), with `haiku` or `sonnet` requested explicitly; review their diffs and rerun their tests.
+
+**After E.** D: a Windows checklist and PowerShell check script for the owner to run; the README says plainly what ran for real. F: design an agent integration interface as a DECISIONS row and stop for the owner; Codex first.
+
+**Review files** (in `local/review-2026-12-18/`): `plan-for-review.md` (Phase A report and plan), `doc-drift.md`, `B1.diff` to `B3.diff`, the seven patches `0001` to `0007`, `local-guard/`, `research/` (Codex, Hermes, free providers, Windows and macOS) and `repros/` (concurrency repros and findings).
 
 ## 14. Measurement phase (from 2026-12-18)
 

@@ -4,7 +4,7 @@ import json
 from dataclasses import asdict
 from typing import Any
 
-from notostack.report import DecisionRow, Report
+from notostack.report import NOT_ROUTED, DecisionRow, Report
 
 JSON_INDENT = 2
 JSON_COST_DECIMALS = 6
@@ -78,6 +78,8 @@ def _decision_section(report: Report) -> list[str]:
 
 
 def _counterfactual_cells(row: DecisionRow) -> list[str]:
+    if row.counterfactual_basis == NOT_ROUTED:
+        return [NOT_STATED_TEXT, NOT_STATED_TEXT, NOT_ROUTED]
     if row.counterfactual_basis is None:
         return [NOT_STATED_TEXT, NOT_STATED_TEXT, "no requested model, no baseline"]
     return [_money(row.counterfactual_cost_usd), _money(row.difference_usd), row.counterfactual_basis]

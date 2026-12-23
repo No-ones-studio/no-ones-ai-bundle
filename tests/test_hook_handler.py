@@ -26,15 +26,45 @@ class RespondTests(unittest.TestCase):
     def tearDown(self):
         self._dir.cleanup()
 
+    def write_table(self, subagents):
+        rules = json.loads((Path(hook_handler.__file__).parent / "data" / "rules.json").read_text())
+        (self.home / "rules.json").write_text(json.dumps({**rules, "subagents": subagents}))
+
     def model_after(self, **tool_input):
         output = respond(event({"prompt": "find the config loader", "description": "d", **tool_input}), self.home, NOW)
         return None if output is None else output["hookSpecificOutput"]["updatedInput"]["model"]
 
     def test_missing_model_is_set_to_the_routed_tier(self):
         self.assertEqual(self.model_after(subagent_type="Explore"), "haiku")
-        self.assertEqual(self.model_after(), "haiku")  # general-purpose
-        self.assertEqual(self.model_after(subagent_type="Plan"), "sonnet")  # design-small
-        self.assertEqual(self.model_after(subagent_type="Plan", prompt="x" * 4 * 64_001), "opus")  # design-large
+        self.assertEqual(self.model_after(subagent_type="Plan"), "sonnet")
+
+    def test_prompt_length_does_not_change_the_route(self):
+        for subagent in ("Explore", "Plan"):
+            with self.subTest(subagent=subagent):
+                self.assertEqual(self.model_after(subagent_type=subagent, prompt="x" * 4 * 64_001),
+                                 self.model_after(subagent_type=subagent, prompt="x"))
+
+    def test_types_the_table_does_not_name_keep_their_model(self):
+        # A custom agent's own model is in its definition, which the call does not show, so nothing is set.
+        for asked in ({}, {"model": "opus"}, {"model": "haiku"}):
+            for kind in ({"subagent_type": "security-reviewer"}, {"subagent_type": "general-purpose"}, {}):
+                with self.subTest(asked=asked, kind=kind):
+                    self.assertIsNone(self.model_after(**kind, **asked))
+
+    def test_a_fork_is_never_changed_even_when_the_table_names_it(self):
+        self.write_table({"fork": "explain"})
+        self.assertIsNone(self.model_after(subagent_type="fork"))
+        self.assertIsNone(self.model_after(subagent_type="fork", model="opus"))
+
+    def test_naming_a_type_in_rules_json_opts_it_in(self):
+        self.write_table({"general-purpose": "edit", "my-reviewer": "design"})
+        self.assertEqual(self.model_after(), "haiku")  # a missing type is general-purpose
+        self.assertEqual(self.model_after(subagent_type="my-reviewer", model="opus"), "sonnet")
+
+    def test_the_old_catch_all_entry_no_longer_routes(self):
+        self.write_table({"Explore": "explain", "*": "edit"})
+        self.assertIsNone(self.model_after(subagent_type="security-reviewer"))
+        self.assertEqual(self.model_after(subagent_type="Explore"), "haiku")
 
     def test_never_raises_only_lowers(self):
         self.assertEqual(self.model_after(subagent_type="Explore", model="opus"), "haiku")
@@ -44,13 +74,14 @@ class RespondTests(unittest.TestCase):
         self.assertIsNone(self.model_after(subagent_type="Explore", model="fable"))  # outside the ladder
 
     def test_output_keeps_other_fields_and_explains_the_change(self):
-        tool_input = {"prompt": "p", "description": "d", "subagent_type": "my-reviewer", "model": "opus"}
+        tool_input = {"prompt": "p", "description": "d", "subagent_type": "Explore", "model": "opus"}
         output = respond(event(tool_input, tool_name="Task"), self.home, NOW)["hookSpecificOutput"]
         self.assertEqual(output["hookEventName"], "PreToolUse")
         self.assertEqual(output["updatedInput"], {**tool_input, "model": "haiku"})
         self.assertNotIn("permissionDecision", output)
         self.assertIn("model to haiku (requested: opus)", output["additionalContext"])
-        self.assertIn("Task type edit from subagent type my-reviewer", output["additionalContext"])
+        self.assertIn("Task type explain from subagent type Explore", output["additionalContext"])
+        self.assertNotIn("tokens", output["additionalContext"])
 
     def test_other_tools_and_events_are_untouched(self):
         for payload in (event({"command": "ls"}, tool_name="Bash"), event({}, hook_event_name="PostToolUse"),
@@ -59,9 +90,7 @@ class RespondTests(unittest.TestCase):
                 self.assertIsNone(respond(payload, self.home, NOW))
 
     def test_subagent_table_comes_from_rules_json(self):
-        rules = json.loads((Path(hook_handler.__file__).parent / "data" / "rules.json").read_text())
-        rules["subagents"]["Explore"] = "design"
-        (self.home / "rules.json").write_text(json.dumps(rules))
+        self.write_table({"Explore": "design"})
         self.assertEqual(self.model_after(subagent_type="Explore"), "sonnet")
 
 
@@ -74,7 +103,7 @@ class RunHookTests(unittest.TestCase):
     def test_fails_open_with_no_output(self):
         with tempfile.TemporaryDirectory() as home:
             Path(home, "models.json").write_text(json.dumps([{"id": "q", "tier": "local", "provider": "ollama"}]))
-            no_claude_models = json.dumps(event({"prompt": "p"}))
+            no_claude_models = json.dumps(event({"prompt": "p", "subagent_type": "Explore"}))
             for text in ("not json", no_claude_models, json.dumps(event({"prompt": 5}))):
                 with self.subTest(text=text):
                     self.assertEqual(self.run_hook(text, Path(home)), (0, ""))
@@ -86,12 +115,12 @@ class RunHookTests(unittest.TestCase):
             ledger = Path(home, "ledger.json")
             ledger.write_text(json.dumps({"schema_version": 3, "models": {}}), encoding="utf-8")
             before = ledger.read_bytes()
-            self.assertEqual(self.run_hook(json.dumps(event({"prompt": "p"})), Path(home)), (0, ""))
+            self.assertEqual(self.run_hook(json.dumps(event({"prompt": "p", "subagent_type": "Explore"})), Path(home)), (0, ""))
             self.assertEqual((ledger.read_bytes(), sorted(p.name for p in Path(home).iterdir())), (before, ["ledger.json"]))
 
     def test_writes_one_json_object(self):
         with tempfile.TemporaryDirectory() as home:
-            code, out = self.run_hook(json.dumps(event({"prompt": "p"})), Path(home))
+            code, out = self.run_hook(json.dumps(event({"prompt": "p", "subagent_type": "Explore"})), Path(home))
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out)["hookSpecificOutput"]["updatedInput"]["model"], "haiku")
 
@@ -105,7 +134,7 @@ class EntryPointTests(unittest.TestCase):
     def test_module_entry_point(self):
         with tempfile.TemporaryDirectory() as home:
             args = [sys.executable, "-m", "notostack.hook_handler", "--home", home]
-            done = subprocess.run(args, input=json.dumps(event({"prompt": "p"})).encode(), capture_output=True)
+            done = subprocess.run(args, input=json.dumps(event({"prompt": "p", "subagent_type": "Explore"})).encode(), capture_output=True)
             self.assertEqual((done.returncode, done.stderr), (0, b""))
             self.assertEqual(json.loads(done.stdout)["hookSpecificOutput"]["updatedInput"]["model"], "haiku")
             broken = subprocess.run(args, input=b"\xff\xfe garbage", capture_output=True)

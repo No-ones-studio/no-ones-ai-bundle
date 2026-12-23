@@ -20,7 +20,7 @@ class RenderTests(unittest.TestCase):
             self.assertIn("- debug: up to 64000 tokens haiku, larger sonnet", text)
             self.assertIn("- design: up to 64000 tokens sonnet, larger opus", text)
             self.assertIn("Explore: explain; Plan: design;", text)
-            self.assertIn("any other: edit.", text)
+            self.assertIn("any other: keeps the model it has.", text)
             self.assertFalse(text.endswith("\n"))
             Path(home, "rules.json").write_text(json.dumps({
                 "rules": [{"id": "t", "task_type": "trivial", "min_tier": "haiku"}], "subagents": {"*": "trivial"}

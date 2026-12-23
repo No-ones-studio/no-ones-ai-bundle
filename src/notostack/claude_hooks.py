@@ -15,6 +15,7 @@ from typing import Any
 from notostack.hook_handler import EVENT, HOME_FLAG, MODULE, matcher
 from notostack.jsonkey import JsonKeyError, parse_object, serialize_like
 from notostack.manifest import HOOK_CREATED, HookEntry, Manifest, update_manifest
+from notostack.textfile import write_user_file
 
 CLAUDE_DIRNAME = ".claude"
 SETTINGS_FILENAME = "settings.json"
@@ -30,6 +31,11 @@ class HooksError(Exception):
 
 def claude_dir() -> Path:
     return Path.home() / CLAUDE_DIRNAME
+
+
+def missing_claude_message(claude: Path) -> str:
+    return (f"{claude} not found: is Claude Code installed? If it is, start `claude` once to create the directory, "
+            "then run `notostack install` again")
 
 
 def hook_group(home: Path, python: str = sys.executable) -> dict[str, Any]:
@@ -91,7 +97,7 @@ def _read_settings(path: Path) -> tuple[str, dict[str, Any]]:
 
 def _write_if_changed(path: Path, original: str, updated: str, existed: bool) -> None:
     if updated != original or not existed:
-        path.write_bytes(updated.encode("utf-8"))  # in place, like the other writers: mode is kept
+        write_user_file(path, updated)
 
 
 def plan_hook(path: Path, group: dict[str, Any], previous: HookEntry | None) -> tuple[str, str, str]:
@@ -114,16 +120,22 @@ def _install_hook(path: Path, group: dict[str, Any], previous: HookEntry | None)
     return HookEntry(path=str(path), event=EVENT, group=group, created=created)
 
 
+def plan_removal(entry: HookEntry) -> tuple[str, str | None, bool]:
+    """The settings text before and after uninstall (None: the file goes), and whether the group was found."""
+    original, data = _read_settings(Path(entry.path))
+    data, found = remove_group(data, entry)
+    return original, None if entry.created == "file" and not data else serialize_like(data, original), found
+
+
 def _uninstall_hook(entry: HookEntry) -> bool:
     path = Path(entry.path)
     if not path.exists():
         return False
-    original, data = _read_settings(path)
-    data, found = remove_group(data, entry)
-    if entry.created == "file" and not data:
+    original, updated, found = plan_removal(entry)
+    if updated is None:
         path.unlink()
     else:
-        _write_if_changed(path, original, serialize_like(data, original), existed=True)
+        _write_if_changed(path, original, updated, existed=True)
     return found
 
 
@@ -131,7 +143,7 @@ def install(home: Path, claude: Path | None = None, python: str = sys.executable
     """Add (or refresh) the hook group in <claude>/settings.json. The CLAUDE.md block is shared_rules'."""
     claude = claude_dir() if claude is None else claude
     if not claude.is_dir():
-        raise HooksError(f"{claude} not found: is Claude Code installed?")
+        raise HooksError(missing_claude_message(claude))
     settings = claude / SETTINGS_FILENAME
     group = hook_group(home, python)
 

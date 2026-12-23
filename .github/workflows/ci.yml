@@ -49,7 +49,7 @@ jobs:
         run: |
           "$RUNNER_TEMP/wheel-venv/bin/notostack" version
           "$RUNNER_TEMP/wheel-venv/bin/notostack" doctor
-          "$RUNNER_TEMP/wheel-venv/bin/python" -c "from importlib.resources import files; d = files('notostack').joinpath('data'); missing = [n for n in ('tools.json', 'models.json', 'rules.json', 'providers.json', 'shared_rules.md', 'gateway/lock-linux-x86_64.txt', 'gateway/lock-macos-arm64.txt') if not d.joinpath(n).is_file()]; assert not missing, f'missing from installed wheel: {missing}'"
+          "$RUNNER_TEMP/wheel-venv/bin/python" -c "from importlib.resources import files; d = files('notostack').joinpath('data'); missing = [n for n in ('tools.json', 'models.json', 'rules.json', 'providers.json', 'prices.json', 'shared_rules.md', 'gateway/lock-linux-x86_64.txt', 'gateway/lock-macos-arm64.txt') if not d.joinpath(n).is_file()]; assert not missing, f'missing from installed wheel: {missing}'"
 
   install:
     name: install (${{ matrix.os }}, ${{ matrix.shell }})

@@ -116,7 +116,7 @@ def main(argv: list[str] | None = None, context: Context | None = None) -> int:
     if args.command == "consent":
         return _run_consent(args, active)
     if args.command in ("route", "ledger"):
-        return run_routing(args, active.home(), active.epoch())
+        return run_routing(args, active.home(), active.epoch)
     if args.command == "gateway":
         return run_gateway(args, active.home(), active.secret_store)
     if args.command == "secret":

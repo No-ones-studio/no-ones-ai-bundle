@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "notostack"
-version = "0.9.6"
+version = "0.9.7"
 description = "No One's AI bundle: deterministic model router, quota ledger and Claude Code subagent hook"
 readme = "README.md"
 license = "MIT"

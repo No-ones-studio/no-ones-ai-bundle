@@ -5,32 +5,34 @@
 | Module | Role |
 |---|---|
 | `catalog.py` | Loads and validates `models.json` and `rules.json` (shipped or override), including the `subagents` table (`load_subagents`). Defines tiers, `CLAUDE_TIERS`, task types, `Model`, `Rule`, `CatalogError`. |
-| `fileio.py` | `file_lock` (OS lock on a sidecar file), `atomic_write_text`, `replace_with_retry`, `LockTimeout`. |
+| `fileio.py` | `file_lock` (OS lock on a sidecar file), `atomic_write_text`, `replace_with_retry`, `LockTimeout`. `textfile.write_user_file` uses it for the user's `settings.json` and `CLAUDE.md`, keeping mode, owner, group and symlink. |
 | `ledger.py` | Ledger types (schema 2: `cost_usd`, `last_model`; `LedgerTooNew` for a newer file), `parse_headers`, `apply_record` (pure), `remaining`, `load_ledger` (read-only), `record` (lock, read, update, write), `UnknownModel`. |
 | `router.py` | `route`, `next_tier`, `Decision`, `NoRoute`, `RouteError`. Pure: no I/O. |
 | `adapters.py` | Provider adapters. An adapter is a callable `(model_id, prompt) -> Completion`. It raises `AdapterError`, which carries the response headers when the provider answered and `None` when nothing answered. `openai_compatible(base_url, api_key_file=None)` serves Ollama and the LiteLLM gateway. It sends a Bearer key read from the file on each call. For `gateway/master.key` the key comes from `gateway.key_for` and the connection is checked after `connect()` and before the first byte (`_CheckedConnection`). It reports the actual model from `x-litellm-model-name`. `load_providers` reads `providers.json` and accepts localhost URLs only, and a key file only as a plain relative path inside the home (no root, drive or `..`, in POSIX or Windows spelling, on every OS). `local_opener` ignores environment proxies and redirects. |
 | `claude_adapter.py` | The Claude tier adapter, `claude_cli(home)`, registered by `build_adapters` for the provider `anthropic`. Runs `claude -p` with the prompt on stdin, no tools and a scrubbed environment in `<home>/claude`. `parse_result` turns the JSON into a `Completion` (models from `modelUsage`, cost from `total_cost_usd`) or raises `AdapterError`. Warns on a model mismatch. No version pin: `REQUIRED_FLAGS` lists the flags the call uses (checked by `doctor`), and a Claude Code that rejects one fails the attempt with a message naming it. A failure that still carried usage is raised with `AdapterError.completion`, so the runner counts it. |
-| `runner.py` | `run_task`: route, call the adapter, record in the ledger (requests, tokens, cost and the model that ran), escalate with `next_tier` on failure, at most `DEFAULT_MAX_ATTEMPTS` (3) calls. `TaskFailed`, `RunResult`, `Attempt`. |
+| `free_tier.py` | The allow list `<home>/free_tier.json`: whether a directory is in a project that may use free models. Anything unclear means no. |
+| `runner.py` | `run_task`: route, call the adapter, record in the ledger (requests, tokens, cost and the model that ran), escalate with `next_tier` on failure, at most `DEFAULT_MAX_ATTEMPTS` (3) calls. Keeps a prompt from a local model whose window it does not fit (`estimate_prompt_tokens`) and refuses an answer that used more than the window (`adapters.check_window`). `TaskFailed`, `RunResult`, `Attempt`. |
+| `ollama.py` | What Ollama says about a model (`/api/show`, `/api/ps`; loads nothing) and `checked`, the wrapper that fails an attempt when `context_tokens` is more than the real window or the prompt was cut. Used by `build_adapters` and `doctor`. |
 | `routing_cli.py` | The `route`, `ledger` and `run` argparse commands and their exit-code handling. |
 | `secretstore.py` | Secrets. `select_backend` picks the highest-priority native `keyring.backends.*` backend (never fail, null, chainer or plaintext), else `open_file_backend` (`keyrings.cryptfile` at `<home>/secrets.cfg`). `set_secret`, `get_secret`, `delete_secret`, `list_secrets`. Imports `keyring` only inside functions. |
 | `secrets_cli.py` | The `secret set`, `secret delete` and `secret list` commands. |
 | `gateway.py` | LiteLLM gateway. `install`/`uninstall` (consent, `<home>/gateway/venv` from a shipped hash lock, `.pth` refusal, binary removal, manifest entry), `render_config` (catalog plus manifest secrets, per profile), `start`/`stop`/`status` (binds 127.0.0.1 itself, scrubbed env, fresh master key, own process group), `key_for` (the key plus the check that the recorded process is still alive). |
 | `gateway_launcher.py` | Run by the gateway venv's python: serves LiteLLM's app with uvicorn on the inherited socket and keeps a duplicate so the port stays taken until the process ends. Pins `LITELLM_VERSION` and the app it imports. |
 | `gateway_cli.py` | The `gateway start`, `gateway stop` and `gateway status` commands. |
-| `hook_handler.py` | Claude Code `PreToolUse` hook, run as `python -m notostack.hook_handler --home <home>`. `HANDLERS` maps tool name to handler, and the installed matcher is built from its keys. `route_subagent` sets or lowers an `Agent` call's model to the routed Claude tier. Fails open. |
+| `hook_handler.py` | Claude Code `PreToolUse` hook, run as `python -m notostack.hook_handler --home <home>`. `HANDLERS` maps tool name to handler, and the installed matcher is built from its keys. `route_subagent` sets or lowers an `Agent` call's model to the routed Claude tier, only for the subagent types the `subagents` table names, never for a fork. Fails open. |
 | `claude_hooks.py` | `install`/`uninstall` of the hook group in `~/.claude/settings.json` (exact-match removal, containers removed only if created). |
 | `shared_rules.py` | The shared rules file. `render` fills the template `data/shared_rules.md` (or `<home>/shared_rules.md`) from `rules.json`. `TARGETS` lists where copies go (the Claude Code `CLAUDE.md` block `routing`). `install`/`uninstall` write and remove the copies as marked blocks, tracked in the manifest `blocks`. |
 | `hook_log.py` | The hook's decision log `<home>/hook_log.jsonl`: `append_record` (one JSON line, created 0600 and tightened if broader, never creates `<home>`, rotates to `.1` past 5 MB) and `read_records`. |
-| `doctor.py` | `notostack doctor`: environment checks (platform, Python, uv, PATH, Claude Code version and flags from `claude --help`, the recorded hook, the gateway when installed). No network. |
+| `doctor.py` | `notostack doctor`: environment checks (platform, Python, uv, PATH, Claude Code version and flags from `claude --help`, the recorded hook, the gateway when installed, local Ollama models: GPU use and context window). Asks only Ollama, on localhost, and loads no model. |
 | `transcripts.py` | Reads Claude Code transcripts under `~/.claude/projects` (main sessions and subagents with their meta files); counts each response once by message and request id. Read-only. |
 | `prices.py` | Loads `data/prices.json` (list prices, USD per million tokens) and prices one response's token counts; unknown models have no price. |
 | `report.py`, `report_render.py`, `report_cli.py` | `notostack report`: usage per model, hook decisions joined to their subagents with a counterfactual on the requested model (or an explicit `--baseline`, labelled as assumed), and the ledger; text and JSON output. Read-only. |
 | `setup_cli.py` | `install` and `uninstall`. Plans each change as a diff (`claude_hooks.plan_hook`, the rendered CLAUDE.md block), asks per item or applies with `--yes`, calls the pieces' own `install`, and on uninstall calls them in reverse order (`gateway`, `shared_rules`, `claude_hooks`), then deletes an empty manifest and `<home>`. `GATEWAY_SUPPORTED` is false on Windows. |
-| `cli.py` | Entry point. Builds the parser, dispatches. `Context` carries the home directory and clock so tests can inject them. |
+| `cli.py` | Entry point. Builds the parser, dispatches. `Context` carries everything that touches the machine (terminal, clocks, directories, adapters, secrets, gateway commands) so tests can replace it. |
 
 `chat/` at the repository root is text only (README and Project instructions for claude.ai). It is not part of the package, and `tests/test_chat_pack.py` checks its model table against the router.
 
-Other modules (`doctor`, `consent`, `manifest`, `markers`, `jsonkey`, `registry`, `paths`, `textfile`) belong to Phase 0. `manifest` also has `read_manifest` and `update_manifest` (lock on `manifest.json.lock`, atomic write) and the optional `secrets` list.
+Other modules (`consent`, `manifest`, `markers`, `jsonkey`, `registry`, `paths`, `textfile`) belong to Phase 0. `manifest` also has `read_manifest` and `update_manifest` (lock on `manifest.json.lock`, atomic write) and the optional `secrets` list.
 
 ## Data flow
 
@@ -68,8 +70,8 @@ A request through the gateway: `key_for` reads `proxy.pid`, checks the process a
 Subagent hook (`PreToolUse` on `Agent`):
 
 1. Claude Code runs the hook with the event JSON on stdin. `respond` picks the handler for `tool_name`.
-2. `route_subagent` maps `subagent_type` (default `general-purpose`) to a task type, estimates the size from `prompt`, and calls `router.route` on the Claude models with floor `haiku`. The ledger is read, never written.
-3. If the call has no model, or one above the routed tier, the hook prints `updatedInput` (the whole input with the new `model`) and `additionalContext`. Otherwise it prints nothing. Any exception prints nothing and exits 0.
+2. `route_subagent` maps `subagent_type` (default `general-purpose`) to a task type. A type the table does not name, or a fork, stops here: logged, not changed. Otherwise it calls `router.route` on the Claude models with floor `haiku` and size 0 (the prompt's length is logged, not used). The ledger is read, never written.
+3. If the routed call has no model, or one above the routed tier, the hook prints `updatedInput` (the whole input with the new `model`) and `additionalContext`. Otherwise it prints nothing. Any exception prints nothing and exits 0.
 
 `ledger record`:
 
@@ -88,6 +90,7 @@ Subagent hook (`PreToolUse` on `Agent`):
 | `ledger.json.lock` | Lock file, left in place after use. |
 | `ledger.json.bad-<timestamp>` | Copy of a corrupt ledger. |
 | `hook_log.jsonl`, `hook_log.jsonl.1` | The hook's decision log and its one rotated copy. Mode 0600. Kept by `uninstall`. |
+| `hook_log.jsonl.lock` | Lock file, made when the log is first rotated. Left in place. |
 | `providers.json` | Optional. Replaces the shipped provider list whole. Localhost URLs only. |
 | `manifest.json` | Manifest. Written by `secret set`, `secret delete`, `install` and `uninstall` (hook, block and gateway entries). Deleted by `uninstall` when it records nothing. |
 | `manifest.json.lock` | Manifest lock file, left in place. |

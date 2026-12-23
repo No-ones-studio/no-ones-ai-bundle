@@ -1,8 +1,10 @@
 """Claude Code PreToolUse hook: deterministic routing for subagent (Agent) calls.
 
 Claude Code runs ``python -m notostack.hook_handler --home <home>`` with the event JSON on stdin.
-The hook may lower a subagent's model to the tier the router picks, never raise it, and says so
-through ``additionalContext``. It fails open: any error of its own exits 0 with no output, so a
+The hook routes only the subagent types that the ``subagents`` table in rules.json names. For those it may
+lower the model to the tier the router picks, never raise it, and says so through ``additionalContext``.
+Every other type keeps its model: a custom agent's own model is in its definition, which the event does not
+show, and a model set here would override it. It fails open: any error of its own exits 0 with no output, so a
 notostack bug never blocks Claude Code. It never exits 2 (Claude Code's "block" code) and never
 returns a permission decision, so permission prompts are unchanged.
 """
@@ -17,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from notostack import __version__
-from notostack.catalog import CLAUDE_TIERS, OTHER_SUBAGENTS, TIERS, load_models, load_rules, load_subagents
+from notostack.catalog import CLAUDE_TIERS, TIERS, load_models, load_rules, load_subagents
 from notostack.hook_log import append_record
 from notostack.ledger import LEDGER_FILENAME, load_ledger
 from notostack.paths import notostack_home
@@ -28,19 +30,23 @@ EVENT = "PreToolUse"
 MODULE = "notostack.hook_handler"
 HOME_FLAG = "--home"
 DEFAULT_SUBAGENT = "general-purpose"  # what Claude Code runs when subagent_type is missing
+FORK_SUBAGENT = "fork"  # always runs on its parent's model; Claude Code ignores a model set on the call
+# Subagents are routed by type alone. The prompt's length says little about the work, so it is logged, not used.
+ROUTE_SIZE_TOKENS = 0
 
 Output = dict[str, Any]
 
 
 @dataclass(frozen=True)
 class SubagentDecision:
-    """What the routing decided, plus the fields the decision log needs. ``output`` is None when unchanged."""
+    """What the routing decided, plus the fields the decision log needs. ``output`` is None when unchanged.
+    ``routed`` and ``task_type`` are None for a subagent type the hook does not route."""
 
     output: Output | None
     requested: str | None
-    routed: str
+    routed: str | None
     subagent: str
-    task_type: str
+    task_type: str | None
     size_tokens: int
 
 
@@ -59,20 +65,21 @@ def route_subagent(tool_input: dict[str, Any], home: Path, now: float) -> Subage
     """Set a missing model, or lower one above the routed Claude tier. Otherwise no change."""
     asked = tool_input.get("model") or None
     subagent = tool_input.get("subagent_type") or DEFAULT_SUBAGENT
-    table = load_subagents(home)
-    task_type = table.get(subagent, table[OTHER_SUBAGENTS])
     prompt = tool_input.get("prompt")
     size = estimate_tokens(prompt if isinstance(prompt, str) else "")
+    task_type = None if subagent == FORK_SUBAGENT else load_subagents(home).get(subagent)
+    if task_type is None:
+        return SubagentDecision(None, asked, None, subagent, None, size)
     claude_models = [model for model in load_models(home) if model.tier in CLAUDE_TIERS]
     ledger = load_ledger(home / LEDGER_FILENAME, _quiet)
     decision = route(
-        task_type, size, claude_models, load_rules(home, _quiet), ledger, now, min_tier=CLAUDE_TIERS[0]
+        task_type, ROUTE_SIZE_TOKENS, claude_models, load_rules(home, _quiet), ledger, now, min_tier=CLAUDE_TIERS[0]
     )
     output = None  # an alias outside the ladder, or already at or below the routed tier: no change
     if _lowers(asked, decision.tier):
         context = (
             f"notostack routing set this subagent's model to {decision.tier} (requested: {asked or 'none'}). "
-            f"Task type {task_type} from subagent type {subagent}, about {size} tokens, {decision.reason}."
+            f"Task type {task_type} from subagent type {subagent}, {decision.reason}."
         )
         output = _routed_output(tool_input, decision.tier, context)
     return SubagentDecision(output, asked, decision.tier, subagent, task_type, size)

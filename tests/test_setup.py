@@ -434,6 +434,30 @@ class DryRunTests(Sandbox):
         self.assertEqual((code, self.snapshot()), (0, before))
         self.assertIn("settings.json", out)
 
+    def test_uninstall_dry_run_shows_what_goes_as_a_diff(self):
+        self.settings.write_bytes(REAL_SHAPE.encode("utf-8"))
+        self.rules.write_text("my own line\n", encoding="utf-8")
+        self.install()
+        _, out, _ = self.run_cli("uninstall", "--dry-run")
+        self.assertIn(f"--- {self.settings}", out)
+        self.assertIn('-            "command": ', out.replace("\t", "    "))
+        self.assertIn("-<!-- notostack:begin routing -->", out)
+        self.assertNotIn("-my own line", out)
+        self.assertNotIn("delete ", out)
+
+    def test_uninstall_dry_run_names_files_it_would_delete(self):
+        self.install()  # both files are new, so notostack created them
+        _, out, _ = self.run_cli("uninstall", "--dry-run")
+        self.assertIn(f"delete {self.settings} (notostack created it", out)
+        self.assertIn(f"delete {self.rules} (notostack created it", out)
+
+    def test_missing_claude_directory_says_what_to_do_next(self):
+        self.claude.rmdir()
+        code, _, err = self.run_cli("install", "--yes")
+        self.assertEqual(code, 1)
+        self.assertIn("start `claude` once", err)
+        self.assertIn("notostack install", err)
+
 
 class InteractiveTests(Sandbox):
     @OFFERS_GATEWAY

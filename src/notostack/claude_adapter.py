@@ -123,6 +123,7 @@ def claude_cli(
     warn: Warn = warn_stderr,
     environ: Mapping[str, str] | None = None,
     timeout: float = REQUEST_TIMEOUT_SECONDS,
+    timeouts: Mapping[str, float] | None = None,
 ) -> Adapter:
     """Adapter for the Claude tiers. `command` is the claude launcher (a stub in tests)."""
 
@@ -133,15 +134,16 @@ def claude_cli(
         argv = [executable, *command[1:]]
         env = child_environment(os.environ if environ is None else environ)
         cwd = _workdir(home)
+        wait = (timeouts or {}).get(model_id, timeout)
         call = [*argv, "-p", "--model", model_id, "--output-format", "json", *CLAUDE_FLAGS]
         try:
             # The prompt goes on stdin, so claude never waits on an inherited stdin (DECISIONS cu).
             done = subprocess.run(
                 call, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                env=env, cwd=cwd, timeout=timeout,
+                env=env, cwd=cwd, timeout=wait,
             )
         except subprocess.TimeoutExpired:
-            raise AdapterError(f"claude timed out after {timeout:g} s") from None
+            raise AdapterError(f"claude timed out after {wait:g} s") from None
         except OSError as exc:
             raise AdapterError(f"cannot run claude: {type(exc).__name__}") from None
         failure = _exit_failure(done.returncode, done.stderr)

@@ -141,6 +141,18 @@ class DecisionTests(ReportFixture):
         self.assertIsNone(row.counterfactual_basis)
         self.assertTrue(any("no saving can be stated" in note for note in report.notes))
 
+    def test_a_call_the_hook_did_not_route_gets_its_own_row_and_no_price(self):
+        self.decision(requested_model=None, task_type=None, routed_tier=None, changed=False, tool_use_id="toolu_A")
+        for baseline in (None, "sonnet"):
+            with self.subTest(baseline=baseline):
+                report = build_report(self.home, self.claude, NOW, 7, baseline=baseline)
+                (row,) = report.decisions
+                self.assertEqual((row.pair, row.changed, row.unchanged), ("none -> not routed", 0, 1))
+                self.assertEqual(row.counterfactual_basis, "not routed")
+                self.assertIsNone(row.counterfactual_cost_usd)
+                self.assertFalse(any("no saving can be stated" in note for note in report.notes))
+                self.assertIn("none -> not routed", render_text(report))
+
     def test_a_baseline_prices_unrequested_decisions_and_labels_them_as_assumed(self):
         self.subagent("agent-a", "toolu_A", [assistant("claude-haiku-5-5", USAGE_HAIKU, "h1")])
         self.decision(requested_model=None, routed_tier="haiku", changed=True, tool_use_id="toolu_A")

@@ -64,8 +64,15 @@ class DecisionLogTests(unittest.TestCase):
         (record,) = self.logged()
         self.assertIsNone(record["requested_model"])
         self.assertEqual(record["subagent_type"], "general-purpose")
-        self.assertIs(record["changed"], True)
+        self.assertIs(record["changed"], False)
         self.assertEqual(record["tool_name"], "Task")
+
+    def test_a_call_that_is_not_routed_is_logged_without_a_task_or_tier(self):
+        for subagent in ("security-reviewer", "fork"):
+            respond(event({"prompt": "p", "subagent_type": subagent}), self.home, NOW)
+        for record in self.logged():
+            with self.subTest(subagent=record["subagent_type"]):
+                self.assertEqual((record["task_type"], record["routed_tier"], record["changed"]), (None, None, False))
 
     def test_missing_session_and_tool_ids_are_null(self):
         bare = {"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {"prompt": "p"}}
@@ -79,13 +86,13 @@ class DecisionLogTests(unittest.TestCase):
         self.assertEqual(self.logged(), [])
 
     def test_alias_outside_the_ladder_is_logged_unchanged(self):
-        self.assertIsNone(respond(event({"prompt": "p", "model": "fable"}), self.home, NOW))
+        self.assertIsNone(respond(event({"prompt": "p", "subagent_type": "Plan", "model": "fable"}), self.home, NOW))
         (record,) = self.logged()
         self.assertEqual(record["requested_model"], "fable")
         self.assertIs(record["changed"], False)
 
     def test_non_string_model_is_logged_as_null(self):
-        respond(event({"prompt": "p", "model": ["opus"]}), self.home, NOW)
+        respond(event({"prompt": "p", "subagent_type": "Plan", "model": ["opus"]}), self.home, NOW)
         (record,) = self.logged()
         self.assertIsNone(record["requested_model"])
 

@@ -60,9 +60,9 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 
 18. **Enforcement has two parts: a `PreToolUse` hook on subagent calls, and a `routing` block in `CLAUDE.md`.** The block covers sessions where hooks are off. Both are generated from `rules.json` by one function, so the advice cannot drift from the rules. The block is the only shared-rules target, and it is a copy, not a symlink. (2026-12-02, locked "Enforcement"; 2026-12-03, bd, bg, bh, bi)
 19. **The hook runs as an exec-form Python module and fails open. Any error exits 0 with no output.** It is not a CLI subcommand, because a usage error there would exit 2 and block the tool call. (2026-12-03, ax, ba)
-20. **The hook routes only among the Claude tiers, with `haiku` as the floor, because a subagent cannot run a local or free model. A call that names no model gets the routed tier; a call that asks for a higher tier is lowered; a lower or equal tier is left alone. It never sets a permission decision.** Permission prompts stay as they were. A side effect, documented in the README: the routed tier can be higher than the session's own model, which a subagent with no model would otherwise inherit. (2026-12-03, ay)
+20. **The hook routes only among the Claude tiers, with `haiku` as the floor, because a subagent cannot run a local or free model. A call that names no model gets the routed tier; a call that asks for a higher tier is lowered; a lower or equal tier is left alone. It never sets a permission decision.** Permission prompts stay as they were. A side effect, documented in the README: the routed tier can be higher than the session's own model, which a subagent with no model would otherwise inherit. Since v0.9.7 this applies only to the subagent types the table names; general-purpose, custom agents and forks keep their model, and prompt length is not used. (2026-12-03, ay; amended 2026-12-18, fb)
 21. **Turning enforcement off means uninstalling. There are no switches.** (2026-12-03, bb)
-22. **The task type of a subagent comes from a table in `rules.json`. A missing `subagent_type` means `general-purpose`.** The defaults are untuned. (2026-12-03, az)
+22. **The task type of a subagent comes from a table in `rules.json`. A missing `subagent_type` means `general-purpose`.** The defaults are untuned. A type the table does not name is not routed. (2026-12-03, az; amended 2026-12-18, fb)
 23. **The hook logs each decision to `hook_log.jsonl`, never the prompt text, and the file is owner-only.** The log exists for measurement. (2026-12-18, ew, ez)
 
 ### Claude tiers (`claude -p`)
@@ -96,7 +96,7 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 ### Release and publishing
 
 40. **v0.9.2 is a public beta. Not v1.0.0.** (2026-12-09, ep; 2026-12-15, es)
-41. **Releases are annotated tags with no GitHub Release. There is no PyPI upload for now. The GitHub repository is the distribution.** (2026-12-15, es; 2026-12-18, ev)
+41. **Releases are annotated tags. v0.9.7 is the first that also gets a GitHub Release. There is no PyPI upload for now. The GitHub repository is the distribution.** (2026-12-15, es; 2026-12-18, ev; GitHub Release: 2026-12-23)
 42. **v1.0.0 waits for real tests with recorded results and measured value. The criteria are in SOT section 13.5.** (2026-12-18, ev)
 43. **A release follows a fixed path: a secret, identity and path scan before merge, a `--no-ff` merge to `main`, and a tag only after CI is green on `main`.** (2026-12-07, eb; used 2026-12-15, er)
 44. **Fixes to a released version bump the patch. Roadmap items bump the minor.** (2026-12-06, cd)
@@ -162,7 +162,7 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 | Hash-pinning the secrets extra beyond exact version | Only if uv allows it. | Deferred. | 2026-12-16, eu |
 | Routing rule tuning | Thresholds are untuned defaults until measured. | Deferred. | 2026-12-03, az; SOT 13.3 |
 | PyPI publication | GitHub is the distribution for now. Check the name first. | Deferred. | 2026-12-18, ev |
-| GitHub Release for each tag | Tags only so far. Owner to decide. | Open for the owner. | 2026-12-07, eb |
+| GitHub Release for versions before v0.9.7 | They have tags only. | v0.9.7 gets the first one. Later ones: open for the owner. | 2026-12-07, eb; 2026-12-23 |
 
 ### Open
 
@@ -170,8 +170,7 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 |---|---|---|---|
 | Value measurement | No saving is measured. This is the largest open question. | Owner, before v1.0.0 | SOT 13.4 item 2, 13.5 |
 | v1.0.0 tag | Waits for the criteria in SOT 13.5. | Owner | 2026-12-18, ev |
-| Real macOS gateway run | LiteLLM 1.110.1 on macOS arm64 has not run for real. Only a stand-in proxy ran in CI. | Before v1.0.0 | SOT 13.5 item 3 |
-| `pc` profile (llama-swap) | Not run for real. | Before v1.0.0 | SOT 13.5 item 4 |
+| A real model behind the gateway on macOS | LiteLLM 1.110.1 ran for real on macOS arm64 on 2026-12-18, with a stub model server only. | None set | SOT 13.5 |
 | Claude Code on macOS or Windows | The hook and adapter were proven on Linux only. | Before v1.0.0, or state it in README | SOT 13.5 item 5 |
 | Native keychains on macOS and Windows | Tested with a fake backend only. | Before v1.0.0 | SOT 13.2 |
 | O7: name risk | The npm package `notistack` is one letter away. Settle keep or rename before any announcement or PyPI upload. | Owner | 2026-12-03, locked |

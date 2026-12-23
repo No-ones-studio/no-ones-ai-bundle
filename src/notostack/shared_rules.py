@@ -11,13 +11,13 @@ from pathlib import Path
 from string import Template
 
 from notostack.catalog import (
-    OTHER_SUBAGENTS, TASK_TYPES, TIERS, Model, Rule, load_models, load_rules, load_subagents, read_data,
+    TASK_TYPES, TIERS, Model, Rule, load_models, load_rules, load_subagents, read_data,
 )
 from notostack.claude_hooks import claude_dir
 from notostack.manifest import Manifest, OwnedBlock, update_manifest
 from notostack.markers import HTML_STYLE, remove_block, upsert_block
 from notostack.router import served_tier
-from notostack.textfile import apply_to_file
+from notostack.textfile import apply_to_file, write_user_file
 
 TEMPLATE_FILENAME = "shared_rules.md"
 NO_MODEL = "no model"  # shown for a rule no tier at or above its minimum can serve; names no tier
@@ -65,8 +65,9 @@ def _run_advice(models: Sequence[Model]) -> str:
         return ""
     # Only the cheap tiers the catalog has are named. The top one covers the lower ones, since a task whose
     # minimum is local can climb to a free model.
+    limit = " Free models are used only in projects the user has listed." if "free" in cheap else ""
     return (f"For a task whose minimum tier is {cheap[-1]} or lower, `notostack run --task-type TYPE PROMPT`\n"
-            f"sends it to a {' or '.join(cheap)} model instead of Claude.")
+            f"sends it to a {' or '.join(cheap)} model instead of Claude.{limit}")
 
 
 def render(home: Path) -> str:
@@ -76,7 +77,7 @@ def render(home: Path) -> str:
     """
     models = load_models(home)
     rules, subagents = load_rules(home, lambda _: None), load_subagents(home)
-    named = [f"{name}: {task}" for name, task in subagents.items() if name != OTHER_SUBAGENTS]
+    named = [f"{name}: {task}" for name, task in subagents.items()]
     served = {model.tier for model in models}
     text, source = read_data(home, TEMPLATE_FILENAME)
     try:
@@ -85,7 +86,7 @@ def render(home: Path) -> str:
             task_rules="\n".join(
                 f"- {t}: {_sizes([r for r in rules if r.task_type == t], models)}" for t in TASK_TYPES
             ),
-            subagents=f"{'; '.join(named)}; any other: {subagents[OTHER_SUBAGENTS]}",
+            subagents="; ".join([*named, "any other: keeps the model it has"]),
             run_advice=_run_advice(models),
         ).rstrip("\n")
     except (KeyError, ValueError) as exc:
@@ -98,13 +99,22 @@ def _install_block(path: Path, block_id: str, body: str, previous: OwnedBlock | 
     return OwnedBlock(path=str(path), block_id=block_id, created_file=created)
 
 
+def plan_removal(block: OwnedBlock) -> tuple[str, str | None]:
+    """The file's text before and after uninstall (None: the file goes)."""
+    original = Path(block.path).read_bytes().decode("utf-8")
+    updated = remove_block(original, block.block_id, HTML_STYLE)
+    return original, None if block.created_file and not updated else updated
+
+
 def _uninstall_block(block: OwnedBlock) -> None:
     path = Path(block.path)
     if not path.exists():
         return
-    apply_to_file(path, lambda text: remove_block(text, block.block_id, HTML_STYLE))
-    if block.created_file and not path.read_bytes():
+    original, updated = plan_removal(block)
+    if updated is None:
         path.unlink()
+    elif updated != original:
+        write_user_file(path, updated)
 
 
 def install(home: Path, roots: Mapping[str, Path] | None = None) -> None:

@@ -51,6 +51,10 @@ class CostTests(unittest.TestCase):
         tokens = counts(input=2_000, output=500)
         self.assertEqual(response_cost(TABLE, "opus", tokens), response_cost(TABLE, OPUS_5_5, tokens))
 
+    def test_a_response_without_tokens_costs_nothing_whatever_its_model(self):
+        """Claude Code writes a "<synthetic>" message for its own errors; it must not make a total unknown."""
+        self.assertEqual(response_cost(TABLE, "<synthetic>", TokenCounts()), 0.0)
+
     def test_unknown_model_has_no_cost(self):
         self.assertIsNone(response_cost(TABLE, "mystery-model", counts(input=10)))
 

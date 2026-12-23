@@ -20,8 +20,6 @@
     "Explore": "explain",
     "Plan": "design",
     "claude-code-guide": "explain",
-    "statusline-setup": "trivial",
-    "general-purpose": "edit",
-    "*": "edit"
+    "statusline-setup": "trivial"
   }
 }

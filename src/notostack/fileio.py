@@ -1,4 +1,5 @@
 import os
+import stat
 import sys
 import tempfile
 import time
@@ -98,7 +99,10 @@ def atomic_write_text(
     text: str,
     replace: Callable[[str, Path], None] = os.replace,
     sleep: Callable[[float], None] = time.sleep,
+    like: os.stat_result | None = None,
 ) -> None:
+    """Write through a temp file in the same directory. The result is owner-only (0600), or has the mode, owner
+    and group of ``like``; when the system refuses those, nothing is replaced."""
     make_private_dir(path.parent)
     fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
     try:
@@ -106,6 +110,10 @@ def atomic_write_text(
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
+        if like is not None:
+            if not IS_WINDOWS:
+                os.chown(temp_name, like.st_uid, like.st_gid)
+            os.chmod(temp_name, stat.S_IMODE(like.st_mode))
         replace_with_retry(temp_name, path, replace, sleep)
     except BaseException:
         try:

@@ -157,7 +157,11 @@ def resolve_model(table: PriceTable, model_id: str) -> Price | None:
 
 
 def response_cost(table: PriceTable, model_id: str, counts: TokenCounts) -> float | None:
-    """List-price cost in USD of one response, or None when the model has no price."""
+    """List-price cost in USD of one response, or None when the model has no price.
+
+    No tokens cost nothing, whatever the model: Claude Code writes its own error messages as "<synthetic>"."""
+    if counts == TokenCounts():
+        return 0.0
     price = resolve_model(table, model_id)
     if price is None:
         return None

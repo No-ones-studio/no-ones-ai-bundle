@@ -22,6 +22,7 @@ DEFAULT_DAYS = 7
 DAY_SECONDS = 86_400
 UNKNOWN_TIER = "unknown"
 NO_REQUEST = "none"
+NOT_ROUTED = "not routed"  # a subagent type the hook leaves alone; its record has a null routed_tier
 REQUESTED_BASIS = "requested"
 NO_SAVING_NOTE = (
     "Decisions with no requested model: no saving can be stated, because the model Claude Code would have used "
@@ -78,7 +79,7 @@ class DecisionRow:
     actual_cost_usd: float | None
     counterfactual_cost_usd: float | None
     difference_usd: float | None
-    counterfactual_basis: str | None  # "requested", "assumed baseline: <tier> (not observed)", or None
+    counterfactual_basis: str | None  # "requested", "assumed baseline: <tier> (not observed)", "not routed", or None
 
 
 @dataclass(frozen=True)
@@ -152,6 +153,12 @@ def assumed_label(baseline: str) -> str:
     return f"assumed baseline: {baseline} (not observed)"
 
 
+def _routed(item: Mapping[str, Any]) -> str:
+    """The routed tier of a log record; a null one means the hook did not route the call."""
+    value = item.get("routed_tier", UNKNOWN_TIER)
+    return NOT_ROUTED if value is None else value
+
+
 def _pair_label(requested: str | None, routed: str) -> str:
     return f"{requested or NO_REQUEST} -> {routed}"
 
@@ -164,12 +171,15 @@ def _decision_row(
     baseline: str | None,
 ) -> DecisionRow:
     first = decisions[0]
-    requested, routed = first.get("requested_model"), first.get("routed_tier", UNKNOWN_TIER)
+    requested, routed = first.get("requested_model"), _routed(first)
     changed = [item for item in decisions if item.get("changed") is True]
     matched = [response for item in changed for response in by_tool.get(item.get("tool_use_id"), ())]
     matched_items = sum(1 for item in changed if by_tool.get(item.get("tool_use_id")))
     actual = _cost(table, ((response.model, response.counts) for response in matched)) if matched else None
-    basis = REQUESTED_BASIS if requested is not None else (assumed_label(baseline) if baseline else None)
+    if routed == NOT_ROUTED:
+        basis = NOT_ROUTED
+    else:
+        basis = REQUESTED_BASIS if requested is not None else (assumed_label(baseline) if baseline else None)
     priced_as = requested if requested is not None else baseline
     counterfactual = None
     if matched and priced_as is not None:
@@ -190,7 +200,7 @@ def _decision_rows(
     by_tool = _responses_by_tool(responses)
     groups: dict[str, list[dict[str, Any]]] = {}
     for item in decisions:
-        pair = _pair_label(item.get("requested_model"), item.get("routed_tier", UNKNOWN_TIER))
+        pair = _pair_label(item.get("requested_model"), _routed(item))
         groups.setdefault(pair, []).append(item)
     return tuple(_decision_row(table, pair, groups[pair], by_tool, baseline) for pair in sorted(groups))
 
@@ -234,7 +244,7 @@ def build_report(home: Path, claude_dir: Path, now: float, days: int, baseline: 
     decisions, hook_stats = _hook_decisions(home, since, until)
     ledger_rows, ledger_warnings = _ledger_rows(home, since)
     decision_rows = _decision_rows(table, decisions, responses, baseline)
-    unpriced = any(row.requested is None for row in decision_rows) and baseline is None
+    unpriced = any(row.requested is None and row.routed != NOT_ROUTED for row in decision_rows) and baseline is None
     return Report(
         days=days,
         since=iso_utc(since),
