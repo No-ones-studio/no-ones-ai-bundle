@@ -363,6 +363,14 @@ In Claude Code's main session the prompt cache lasts one hour. Coming back later
 - [auto-handoff](https://github.com/obie/auto-handoff) (MIT, third party, pinned to one commit) writes a note to `docs/handoffs/` after 50 idle minutes.
 - `handoff-move` (part of notostack) then runs `/clear`, so you come back to a new session. Your first message there tells Claude to read the note first. It does not clear while you have a half-typed message or a background agent is running, and never after a handoff you started yourself. The old session stays in `/resume`.
 
+**On context size too (off by default).** `handoff-move` can also hand off while you work: when a turn ends with at least as many tokens of context as you set, it runs the same handoff and then clears. Set it with `/plugin configure handoff-move` in Claude Code, or from a shell (100000 is only an example):
+
+```
+echo '{"context_tokens": "100000"}' | claude plugin configure handoff-move@notostack --values-stdin
+```
+
+Think before you turn it on: it clears a session you are using. It starts only when a turn has finished and at most once per session, waits for a later turn while you have a half-typed message or a background agent is running, and stays in the session if you send a message while the note is being written. `claude -p` runs are left alone. Values under 50,000 are refused, and Claude Code compacts at about 270,000 with the window below, so a higher value never triggers. We suggest no value, because our cost data does not support one.
+
 It also sets `autoCompactWindow` to 300000 in `~/.claude/settings.json`, unless you already have a value. A plugin you already have from another source is not installed a second time. Restart open Claude Code sessions afterwards.
 
 Claude Code has to stay open for the note to be written, and the notes appear as untracked files in your repository. To turn off only the automatic move: `claude plugin disable handoff-move@notostack`. `notostack uninstall` removes both plugins, and the setting if it still has the value notostack set. No saving has been measured; the findings, estimates and limits are in [docs/CONTEXT_COST.md](docs/CONTEXT_COST.md).

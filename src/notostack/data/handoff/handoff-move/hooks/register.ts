@@ -5,32 +5,78 @@ import type { EngineInterface, PromptOrigin, Register } from 'claude-code'
 // session, and attaches the note's path to their first prompt there. No turn
 // runs until then: a resume at idle time would pay for a cache that expires
 // before anyone returns. The old session stays available in /resume.
+//
+// With the context_tokens option set (it is not by default) it also starts that
+// handoff itself, once per session, when a turn ends with that much context.
 
+const HANDOFF = 'auto-handoff:handoff'
 const HANDOFF_FILE = /(^|[\\/])docs[\\/]handoffs[\\/][^\\/]+\.md$/
 const PERSON: ReadonlySet<PromptOrigin['kind']> = new Set(['composer', 'bridge', 'sdk'])
 
 // ponytail: module variables outlive /clear but not a plugin reload or quitting
 // Claude Code; use $.store if a handoff must follow the person across restarts.
-let isIdleHandoff = false
+let isAutoHandoff = false
+let isStarting = false
 let isMoving = false
 let written: string | null = null
 let pending: string | null = null
 
 function reset() {
-  isIdleHandoff = false
+  isAutoHandoff = false
+  isStarting = false
   isMoving = false
   written = null
   pending = null
 }
 
+async function isInUse($: EngineInterface) {
+  const { text } = await $.prompt.read()
+  const { state } = await $.session.info()
+
+  return text.trim() !== '' || state?.status !== 'idle'
+}
+
+async function start($: EngineInterface, threshold: number) {
+  try {
+    const { context } = await $.session.usage()
+    const tokens = context.tokens ?? 0
+
+    if (tokens < threshold) return
+    // `claude -p` draws nowhere: its one answer is all its caller wants.
+    if ((await $.session.surfaces()).length === 0) return
+
+    // Kept across restarts: a person who resumes the old session wants it back.
+    const key = `context:${await $.session.id()}`
+
+    if ((await $.store.get(key)) !== undefined) return
+    if (await isInUse($)) return // the next turn's end tries again
+    if (!isStarting) return
+
+    await $.store.set(key, true)
+
+    if (!isStarting) return
+
+    // A plugin's own hooks do not hear the commands it runs.
+    isAutoHandoff = true
+    written = null
+    $.ui.toast(`context at ${Math.round(tokens / 1000)}k tokens: writing a handoff, then a new session`)
+    await $.command.run({ command: HANDOFF })
+  } catch (error) {
+    isAutoHandoff = false
+    const reason = error instanceof Error ? error.message : String(error)
+    $.ui.toast(`could not hand off on context size: ${reason}`)
+  } finally {
+    isStarting = false
+  }
+}
+
 async function move($: EngineInterface, path: string) {
   try {
-    const { text } = await $.prompt.read()
-    const { state } = await $.session.info()
+    const isBusy = await isInUse($)
 
     if (!isMoving) return
 
-    if (text.trim() !== '' || state?.status !== 'idle') {
+    if (isBusy) {
       $.ui.toast(`handoff saved to ${path}; staying here, the session is in use`)
       return
     }
@@ -47,10 +93,12 @@ async function move($: EngineInterface, path: string) {
   }
 }
 
-export const register: Register = on => {
-  on('command.run', { command: 'auto-handoff:handoff' }, ($, e, next) => {
+export const register: Register = (on, options) => {
+  const threshold = Number(options.context_tokens)
+
+  on('command.run', { command: HANDOFF }, ($, e, next) => {
     // Only the idle timer's run moves; a handoff typed by the person does not.
-    isIdleHandoff = e.origin.kind === 'plugin' && e.origin.name === 'auto-handoff'
+    isAutoHandoff = e.origin.kind === 'plugin' && e.origin.name === 'auto-handoff'
     written = null
 
     return next(e)
@@ -60,7 +108,7 @@ export const register: Register = on => {
     const result = await next(e)
     const isWritten = result.deny === undefined && result.isError !== true
 
-    if (isIdleHandoff && isWritten && HANDOFF_FILE.test(e.file_path)) {
+    if (isAutoHandoff && isWritten && HANDOFF_FILE.test(e.file_path)) {
       written = e.file_path
     }
 
@@ -68,8 +116,10 @@ export const register: Register = on => {
   })
 
   on('turn.complete', ($, e, next) => {
-    if (e.agentId === undefined && isIdleHandoff) {
-      isIdleHandoff = false
+    if (e.agentId !== undefined) return next(e)
+
+    if (isAutoHandoff) {
+      isAutoHandoff = false
 
       if (e.reason === 'answer' && written !== null) {
         const path = written
@@ -77,6 +127,9 @@ export const register: Register = on => {
         // The engine refuses a command run from inside a hook it waits on.
         $.clock.after(0, () => void move($, path))
       }
+    } else if (threshold > 0 && e.reason === 'answer') {
+      isStarting = true
+      $.clock.after(0, () => void start($, threshold))
     }
 
     return next(e)
@@ -86,12 +139,13 @@ export const register: Register = on => {
     if (!PERSON.has(e.origin.kind)) return next(e)
 
     // The person is back: whatever was under way, do not clear under them.
-    isIdleHandoff = false
+    isAutoHandoff = false
+    isStarting = false
     isMoving = false
 
     if (pending === null || e.command !== undefined) return next(e)
 
-    const note = `This session continues earlier work that was cleared after an idle break. Before answering, read the handoff at ${pending}, then handle the message with that context. If the message is clearly unrelated, ignore the handoff.`
+    const note = `This session continues earlier work that was cleared. Before answering, read the handoff at ${pending}, then handle the message with that context. If the message is clearly unrelated, ignore the handoff.`
     pending = null
 
     return next({ ...e, context: [...(e.context ?? []), note] })

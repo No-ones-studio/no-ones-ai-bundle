@@ -39,6 +39,10 @@ Findings of 2026-12-23 behind `notostack install --only handoff`. They come from
 
 `handoff-move` stays in the old session when there is a half-typed message, when a prompt arrives while the note is being written, when a background agent is running, or when no note was written. A handoff started by hand never clears. The old session stays in `/resume`.
 
+### On context size (option, off)
+
+`handoff-move` can also hand off at the end of a turn that reaches a set context size (`context_tokens`; README, "Idle handoff"). It is off and has no suggested value. The logs say long contexts are the cost, but not at which size a handoff pays for itself: a handoff was only replayed after long breaks, and the nearest estimate, compacting near 167,000 tokens, ran from 14% cheaper to 20% dearer. The note itself is one more turn over the full context, and the new session reads files again.
+
 ### Limits
 
 - Claude Code must stay open. Quitting it, or a computer asleep through the 50 minutes, means no note.
@@ -46,7 +50,7 @@ Findings of 2026-12-23 behind `notostack install --only handoff`. They come from
 - A background shell command on its own does not count as a running agent, so it does not stop the move.
 - The notes are not committed. They show up as untracked files in the repository.
 - Both plugins use Claude Code's early-access function hooks. An update to Claude Code can break them.
-- Proven on Linux with Claude Code 2.1.357 in the terminal: the whole sequence with a shortened timer against a fake local API, and a real install and uninstall in a throwaway home. Not tested in the desktop app, on macOS or on Windows.
+- Proven on Linux with Claude Code 2.1.357 in the terminal: the whole sequence with a shortened timer against a fake local API, and a real install and uninstall in a throwaway home. The context-size option was run the same way on 2026-12-24 (on, off, with a draft open, and with `claude -p`). Not tested in the desktop app, on macOS or on Windows.
 
 ## The code graph is an option per repository
 

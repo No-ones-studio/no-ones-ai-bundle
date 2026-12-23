@@ -149,7 +149,7 @@ Ties follow catalog order. Same input always gives the same output. Reason for f
 
 ### 5.4c Idle handoff (owner, 2026-12-23; not released)
 
-- `handoff.install` copies `data/handoff/` to `<home>/handoff` and installs `auto-handoff@notostack` and `handoff-move@notostack` with `claude plugin`. auto-handoff is third party, pinned to commit b69214c in the catalog, never vendored. `handoff-move` is ours: after the idle note is written it runs `/clear` and attaches the note's path to the next prompt.
+- `handoff.install` copies `data/handoff/` to `<home>/handoff` and installs `auto-handoff@notostack` and `handoff-move@notostack` with `claude plugin`. auto-handoff is third party, pinned to commit b69214c in the catalog, never vendored. `handoff-move` is ours: after the idle note is written it runs `/clear` and attaches the note's path to the next prompt. Its option `context_tokens` (unset by default, minimum 50,000) starts the same handoff when an answered main turn ends with that much context: once per session id (kept in the plugin's store), never with a draft, a running agent or no surface (`claude -p`) (DECISIONS hm).
 - `autoCompactWindow` is set to 300000 only when absent, and removed only while it still has that value.
 - A plugin the user already runs from another source is not installed again: two copies would run two timers.
 - The manifest entry is the tool `auto-handoff`, with the setting in `json_keys`. Uninstall is `claude plugin marketplace remove notostack`, which also removes the plugins; if that fails, a warning gives the command.

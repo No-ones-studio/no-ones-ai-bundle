@@ -8,6 +8,7 @@
 - `notostack install` in a terminal has a menu of parts, shows one plan and asks one question instead of one per item. Licenses are still asked one by one. `--only` skips the menu. It ends with the `doctor` checks. Declining a license when nothing else was chosen now exits 1, like any other install where nothing was applied.
 - `install.sh` and `install.ps1` offer to go on into `notostack install` after installing the tool. With `--yes` or without a terminal they do not. Fetched on their own instead of run from a clone, they install the release they were published with, from its tag.
 - New optional part `ccusage` (`notostack install --only ccusage`): `notostack report` then also shows Codex CLI and Hermes usage. The third-party binary (MIT, 20.1.3) is pinned by SHA-512 and runs offline with its telemetry off. Without it the report does not change. Reading Hermes is experimental in ccusage.
+- `handoff-move` 0.2.0 has an option, off by default: with `context_tokens` set, it also runs the handoff and clears when a turn ends with that much context, at most once per session.
 - `notostack doctor` checks that each recorded rules block is still in its file.
 - New document: `docs/CONTEXT_COST.md`, where Claude Code's cost went in one person's logs, and what was chosen and left out.
 
