@@ -4,6 +4,8 @@
 
 - New install item `handoff` (`notostack install --only handoff`, or `--accept-license auto-handoff`): installs the third-party plugin auto-handoff, pinned to one commit, and notostack's own `handoff-move`, and sets `autoCompactWindow` to 300000 when it is not set. An idle session writes a note before its prompt cache expires and moves to a new session. Undone by `uninstall`. `install` now asks one more question.
 - The CLAUDE.md block tells Claude to offer the code graph, once per session and never without a yes, in repositories with about 300 or more code files, when `code-review-graph` is installed.
+- `notostack install` no longer needs Claude Code. It finds Claude Code, Codex CLI and Hermes by their directories, asks which to set up, and takes a repeatable `--agent`. With `--yes` it still sets up Claude Code alone when it is there, plus agents set up before. Codex gets a marked block in its global `AGENTS.md` and Hermes one in `SOUL.md`; both are removed byte for byte by `uninstall`. The text has no Claude model tiers. New template `agent_rules.md`.
+- `notostack doctor` checks that each recorded rules block is still in its file.
 - New document: `docs/CONTEXT_COST.md`, where Claude Code's cost went in one person's logs, and what was chosen and left out.
 
 Upgrade notes: run `notostack install` once to refresh the CLAUDE.md block.

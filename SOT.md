@@ -81,7 +81,7 @@ The current test count is in the snapshot line at the top. At v0.9.0: 459 locall
 | Secrets | `keyring==25.7.0` (MIT), fallback `keyrings.cryptfile==1.3.9` (MIT) at `<home>/secrets.cfg`. Optional extra `notostack[secrets]`, 19 exact pins. Verified 2026-12-03 (DECISIONS v to x). Extras pins use releases at least 14 days old unless a published security fix requires newer (DECISIONS ae). | Native keychain where it exists. Never a plaintext backend. |
 | Claude tier routing | `claude -p --model <tier> --output-format json` with `--restricted --tools ""`, prompt on stdin, a scrubbed environment; behaviour checked, no version pin (DECISIONS ck, cq to da, en, ev). It was sequenced after the graph layer; the graph was rejected for V1 and item 8 goes ahead without it (O13 closed, DECISIONS cm). | Per-call subagent model selection is unreliable. Log actual model and `total_cost_usd`, warn on a model mismatch; name a flag an update removed. |
 | Enforcement | One `PreToolUse` hook group in user-scope `~/.claude/settings.json`, managed by exact match (manifest `hooks`), plus a CLAUDE.md marked block generated from `rules.json` (DECISIONS au to bf). | Hooks are stronger. CLAUDE.md covers sessions where hooks are off. The plugin route was rejected (leftovers, no byte-identical round trip). |
-| Shared rules | One template `data/shared_rules.md` filled from `rules.json` by `shared_rules.render`, copied as a marked block into each target. One target in V1: the Claude Code `CLAUDE.md` block. Symlinks after V1. DECISIONS bg to bk. | Simpler first. One generator, so the advice cannot drift. |
+| Shared rules | One template `data/shared_rules.md` filled from `rules.json` by `shared_rules.render`, copied as a marked block into each target. One target in V1: the Claude Code `CLAUDE.md` block; since then also Codex `AGENTS.md` and Hermes `SOUL.md`, from their own template `data/agent_rules.md` without tiers (DECISIONS hh). Symlinks after V1. DECISIONS bg to bk. | Simpler first. One generator, so the advice cannot drift. |
 | Delegation | CLI first. Sub-agents with own context after V1 (Phase 1.x). | Simplest working path first. |
 
 ## 5. Behavior spec: routing, ledger, CLI
@@ -97,7 +97,7 @@ The current test count is in the snapshot line at the top. At v0.9.0: 459 locall
 | `notostack gateway start [--profile laptop\|pc]`, `gateway stop`, `gateway status [--json]` | LiteLLM proxy on `127.0.0.1:4000`. `start` refuses a port in use, binds it itself, writes a new master key and waits for health. The key is sent only after connecting and checking the proxy's pid and start time. `stop` ends the whole process group. `status` exits 0 only when running and healthy. Errors exit 1. POSIX only. |
 | `notostack run --task-type T [--size N] [--json] PROMPT` | Routes, calls the model through its provider adapter, records the call in the ledger (through `ledger.record`, the only write path), escalates one tier on failure, at most 3 attempts. `-` reads the prompt from stdin. Prints the model that actually ran and, for a Claude tier, `total_cost_usd` as a list-price estimate. |
 | `doctor`, `consent`, `version` | Phase 0. |
-| `notostack install [--dry-run] [--yes] [--only ITEM]... [--accept-license TOOL]...` | Diff per item, one question each; `--only` limits it to `hook`, `rules`, `gateway` or `handoff`. Hook group in `settings.json`, `routing` block in `CLAUDE.md`, gateway only with `--accept-license litellm` (not on Windows), idle handoff only with `--accept-license auto-handoff` (5.4c). Exit 0 done, up to date or dry run; 1 refused, failed or all declined; 2 unknown tool. |
+| `notostack install [--dry-run] [--yes] [--agent AGENT]... [--only ITEM]... [--accept-license TOOL]...` | Diff per item, one question each; `--agent` limits it to `claude-code`, `codex` or `hermes` (default: ask among those found; with `--yes` Claude Code if found, otherwise all found); `--only` limits it to `hook`, `rules`, `gateway` or `handoff`. Hook group in `settings.json`, `routing` block in each agent's instructions file (hook and handoff are Claude Code only), gateway only with `--accept-license litellm` (not on Windows), idle handoff only with `--accept-license auto-handoff` (5.4c). Exit 0 done, up to date or dry run; 1 refused, failed or all declined; 2 unknown tool. |
 | `notostack uninstall [--dry-run] [--yes] [--purge-secrets]` | Reverse of the manifest: gateway, handoff, block, hook, then secrets only with `--purge-secrets`; deletes an empty manifest and `<home>`; asks once. `--dry-run` shows the diffs. A recorded item that is gone is a warning. |
 | `notostack report [--days N] [--baseline TIER] [--json]` | Read-only. Claude Code usage from its transcripts, hook decisions matched to their subagents, and the ledger, at list price. Exit 0; 1 on a broken catalog or a newer ledger. |
 
@@ -138,6 +138,7 @@ Ties follow catalog order. Same input always gives the same output. Reason for f
 
 ### 5.4b Subagent hook and the shared rules block
 
+- `agents.py` holds the table of agents: directory, instructions file, label. An agent is found when its directory exists; notostack never creates one. Hermes's `SOUL.md` is refused when missing or empty; a file shared by two agents is refused.
 - The CLAUDE.md block `routing` is the shared rules file. `shared_rules.install` writes it, `shared_rules.render` generates it (template `shared_rules.md` plus `rules.json`), and the manifest `blocks` list tracks it. `claude_hooks` handles only `settings.json`.
 
 - Installed by `claude_hooks.install(home)`: one group `{"matcher": "Agent|Task", "hooks": [{"type": "command", "command": <python>, "args": ["-m", "notostack.hook_handler", "--home", <home>], "timeout": 10}]}` in `~/.claude/settings.json` under `hooks.PreToolUse`, and a block `routing` (HTML comment markers) in `~/.claude/CLAUDE.md`.
@@ -237,7 +238,7 @@ Done when: a task routed to a local model returns a result, the ledger records i
 
 ### Phase 1.x: after V1
 
-Codex CLI integration, CLI-Anything skill, output-prose layer (Caveman, Ponytail), sub-agents with own context, symlinked shared rules, more gateways and local servers, more code-navigation and memory tools, ccusage integration.
+Codex CLI integration beyond the rules block, CLI-Anything skill, output-prose layer (Caveman, Ponytail), sub-agents with own context, symlinked shared rules, more gateways and local servers, more code-navigation and memory tools, ccusage integration.
 
 ## 8. Open items
 

@@ -1,6 +1,6 @@
 """`notostack install` and `notostack uninstall`: wire the pieces that edit the user's machine.
 
-Each piece records itself in the manifest (hook group, CLAUDE.md block, gateway), so `uninstall`
+Each piece records itself in the manifest (hook group, rules blocks, gateway), so `uninstall`
 only reads the manifest and calls the same pieces in reverse order. Nothing is written without
 the user's yes: a diff per item and one question each, `--yes`, or nothing (DECISIONS di to dr).
 """
@@ -15,13 +15,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from notostack import claude_hooks, gateway, handoff, shared_rules
+from notostack.agents import AGENTS, CLAUDE_CODE, CODEX, CODEX_OVERRIDE, Agent, agent_root, found_agents, missing_message
 from notostack.consent import has_consent, is_accepted_answer, license_lines
 from notostack.gateway import GatewayError
 from notostack.hook_log import LOCK_FILENAME, LOG_FILENAME, ROTATED_FILENAME
 from notostack.ledger import LEDGER_FILENAME
 from notostack.manifest import LOCK_SUFFIX, Manifest, ManifestError, read_manifest
 from notostack.jsonkey import parse_object, serialize_like
-from notostack.markers import HTML_STYLE, upsert_block
+from notostack.menu import choose
 from notostack.paths import MANIFEST_FILENAME
 from notostack.registry import ToolSpec, find_tool
 from notostack.secretstore import SecretsError, delete_secret
@@ -42,6 +43,7 @@ RULES_ITEM = "rules"
 GATEWAY_ITEM = "gateway"
 HANDOFF_ITEM = "handoff"
 ONLY_CHOICES = (HOOK_ITEM, RULES_ITEM, GATEWAY_ITEM, HANDOFF_ITEM)
+CLAUDE_ONLY_ITEMS = frozenset({HOOK_ITEM, HANDOFF_ITEM})
 HANDLED_ERRORS = (
     claude_hooks.HooksError, shared_rules.SharedRulesError, GatewayError, handoff.HandoffError, SecretsError,
     ValueError, OSError,
@@ -60,7 +62,13 @@ class Item:
 
 def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     install = subcommands.add_parser(
-        "install", help="add the routing hook, the CLAUDE.md block and (optionally) the gateway and the idle handoff",
+        "install", help="set up the agents found here: the routing hook, the rules block and, optionally, the gateway "
+                        "and the idle handoff",
+    )
+    install.add_argument(
+        "--agent", action="append", default=[], choices=tuple(AGENTS), metavar="AGENT",
+        help=f"set up only this agent (repeatable; one of: {', '.join(AGENTS)}; default: ask, or with --yes "
+             "Claude Code if it is found and otherwise every agent found)",
     )
     install.add_argument("--dry-run", action="store_true", help="show each change as a diff and write nothing")
     install.add_argument(
@@ -106,31 +114,64 @@ def _plan_hook(home: Path, claude: Path, manifest: Manifest) -> Item:
                 adopts=previous is None and hook_before == hook_after)
 
 
-def _plan_rules(home: Path, claude: Path, manifest: Manifest) -> Item:
-    target = shared_rules.TARGETS["claude-code"]
-    rules = claude / target.filename
-    has_block = any((b.path, b.block_id) == (str(rules), target.block_id) for b in manifest.blocks)
-    rules_before = rules.read_bytes().decode("utf-8") if rules.exists() else ""
-    rules_after = upsert_block(rules_before, target.block_id, shared_rules.render(home), HTML_STYLE)
+def _plan_rules(home: Path, agent: Agent, root: Path, manifest: Manifest, planned: list[Path]) -> Item:
+    path, before, after = shared_rules.plan(home, agent, root, (*shared_rules.recorded_paths(manifest), *planned))
+    override = root / CODEX_OVERRIDE
+    if agent.name == CODEX and override.is_file() and override.stat().st_size:
+        print(f"note: {override} exists, so Codex reads it instead of {agent.rules_file} and will not see this block")
     return Item(
-        RULES_ITEM, rules, rules_before, rules_after, lambda: shared_rules.install(home, {"claude-code": claude}),
-        adopts=not has_block and rules_before == rules_after,
+        RULES_ITEM if agent.name == CLAUDE_CODE else f"{RULES_ITEM} ({agent.label})", path, before, after,
+        lambda: shared_rules.install(home, {agent.name: root}),
+        adopts=path not in shared_rules.recorded_paths(manifest) and before == after,
     )
 
 
-def _plan_items(home: Path, claude: Path, wanted: frozenset[str]) -> list[Item]:
-    """The wanted Claude Code items, hook first. Claude Code must exist only when one of them is wanted."""
-    if not wanted & {HOOK_ITEM, RULES_ITEM}:
-        return []
-    if not claude.is_dir():
-        raise claude_hooks.HooksError(claude_hooks.missing_claude_message(claude))
+def _plan_items(home: Path, claude: Path, wanted: frozenset[str], agents: tuple[Agent, ...]) -> list[Item]:
+    """The wanted items that edit the agents' files, the hook first."""
     manifest = read_manifest(home)
     planned = []
     if HOOK_ITEM in wanted:
+        if not claude.is_dir():
+            raise claude_hooks.HooksError(claude_hooks.missing_claude_message(claude))
         planned.append(_plan_hook(home, claude, manifest))
     if RULES_ITEM in wanted:
-        planned.append(_plan_rules(home, claude, manifest))
+        rules: list[Item] = []
+        for agent in agents:
+            paths = [item.path for item in rules]
+            rules.append(_plan_rules(home, agent, agent_root(agent, claude), manifest, paths))
+        planned += rules
     return planned
+
+
+def _set_up_before(home: Path, claude: Path, agent: Agent) -> bool:
+    return agent_root(agent, claude) / agent.rules_file in shared_rules.recorded_paths(read_manifest(home))
+
+
+def _choose_agents(ctx: "Context", names: list[str], asks: bool) -> tuple[Agent, ...]:
+    """The agents to set up: the ones named, or chosen from those found. Raises when a named one is missing."""
+    claude = ctx.claude_dir()
+    found = found_agents(claude)
+    if names:
+        chosen = tuple(agent for agent in AGENTS.values() if agent.name in names)
+        for agent in chosen:
+            if agent not in found:
+                raise shared_rules.SharedRulesError(missing_message(agent, agent_root(agent, claude)))
+        return chosen
+    if asks and len(found) > 1:
+        picked = choose(ctx.ask, "Agents found:", [agent.label for agent in found], range(len(found)))
+        return tuple(found[index] for index in picked)
+    if AGENTS[CLAUDE_CODE] not in found:
+        return found
+    chosen = tuple(a for a in found if a.name == CLAUDE_CODE or _set_up_before(ctx.home(), claude, a))
+    for agent in found:
+        if agent not in chosen:
+            print(f"note: {agent.label} was found too; to set it up, run notostack install --agent {agent.name}")
+    return chosen
+
+
+def _none_found_message(claude: Path) -> str:
+    others = " and ".join(f"{a.label} ({agent_root(a, claude)})" for a in AGENTS.values() if a.name != CLAUDE_CODE)
+    return f"{claude_hooks.missing_claude_message(claude)}. Also looked for {others}"
 
 
 def _approved(ctx: "Context", prompt: str) -> bool:
@@ -178,9 +219,15 @@ def _preview_license(ctx: "Context", home: Path, tool: str) -> None:
         print(line)
 
 
-def _selected(args: argparse.Namespace) -> frozenset[str]:
-    """The items to act on: the --only names, or every item when none was named."""
-    return frozenset(args.only) or frozenset(ONLY_CHOICES)
+def _selected(args: argparse.Namespace, has_claude: bool) -> frozenset[str]:
+    """The items to act on: the --only names, or every item the chosen agents can have when none was named."""
+    return frozenset(args.only) or frozenset(ONLY_CHOICES) - (frozenset() if has_claude else CLAUDE_ONLY_ITEMS)
+
+
+def _asks_for_claude_only(args: argparse.Namespace) -> list[str]:
+    """The things named in the flags that only Claude Code can have."""
+    named = [f"--only {item}" for item in args.only if item in CLAUDE_ONLY_ITEMS]
+    return named + [f"--accept-license {tool}" for tool in args.accept_license if tool == handoff.TOOL]
 
 
 def _show_items(planned: list[Item], items: list[Item]) -> None:
@@ -267,9 +314,18 @@ def run_install(args: argparse.Namespace, ctx: "Context") -> int:
         print("error: not a terminal, so nothing was changed; pass --yes to apply, or --dry-run to preview", file=sys.stderr)
         return FAILURE_EXIT_CODE
     home = ctx.home()
-    wanted = _selected(args)
     try:
-        planned = _plan_items(home, ctx.claude_dir(), wanted)
+        agents = _choose_agents(ctx, args.agent, asks=interactive and not args.dry_run)
+        has_claude = AGENTS[CLAUDE_CODE] in agents
+        claude_only = _asks_for_claude_only(args)
+        if agents and claude_only and not has_claude:
+            print(f"{', '.join(claude_only)}: for Claude Code only, which is not among the agents to set up",
+                  file=sys.stderr)
+            return USAGE_EXIT_CODE
+        wanted = _selected(args, has_claude or bool(claude_only))
+        if not agents and wanted & {HOOK_ITEM, RULES_ITEM}:
+            raise claude_hooks.HooksError(_none_found_message(ctx.claude_dir()))
+        planned = _plan_items(home, ctx.claude_dir(), wanted, agents)
         items = [item for item in planned if item.before != item.after or item.adopts]
         _show_items(planned, items)
         requested = _report_gateway(wanted, accepted, home)

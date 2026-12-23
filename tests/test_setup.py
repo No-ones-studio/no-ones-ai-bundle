@@ -70,8 +70,11 @@ class Sandbox(unittest.TestCase):
         self.claude.mkdir()
         patch = mock.patch.dict(os.environ, {
             "HOME": str(self.root), "USERPROFILE": str(self.root), "NOTOSTACK_HOME": str(self.home),
+            "LOCALAPPDATA": str(self.root / "AppData" / "Local"),
         })
         patch.start()
+        for name in ("CODEX_HOME", "HERMES_HOME"):
+            os.environ.pop(name, None)
         self.addCleanup(patch.stop)
         # The guard: a test that could reach the real home fails before it does anything.
         self.assertTrue(Path.home().resolve().is_relative_to(self.root), "Path.home() is outside the sandbox")
