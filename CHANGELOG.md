@@ -2,6 +2,8 @@
 
 ## v0.9.7 - 2026-12-23, patch
 
+Merged to `main` as 4b59f52 and tagged `v0.9.7`. GitHub Release: https://github.com/No-ones-studio/no-ones-ai-bundle/releases/tag/v0.9.7. CI: all 10 Linux and Windows jobs green on `phase1` (https://github.com/No-ones-studio/no-ones-ai-bundle/actions/runs/51316146351) and on `main` (https://github.com/No-ones-studio/no-ones-ai-bundle/actions/runs/51320673003). On `main`, macOS passed for the install script and Python 3.10; its jobs for Python 3.12 and 3.14 got no runner, so GitHub shows both runs as failed.
+
 **Bug in v0.9.6 and earlier (tagged releases v0.9.2 to v0.9.6), fixed here: the hook ran subagents on a weaker model than you chose.** If you installed the hook, update.
 
 - A `general-purpose` subagent ran on `haiku` even when the call asked for `opus` or `sonnet`.
@@ -34,7 +36,7 @@ Changes:
 - SOT and ARCHITECTURE corrected where they had fallen behind the code (ledger schema, test count, Claude Code pin, missing commands, modules and files).
 - README: says that calls running at the same time can go over a budget, and no longer calls the `pc` profile and LiteLLM on macOS unverified: both ran for real once on 2026-12-18.
 
-macOS testing: the last commit that changed code (efb96f6) passed CI on macOS for the install script and the tests on Python 3.10 and 3.12. Python 3.14 on macOS did not run on it: GitHub gave no runner. On the later commit bfb2fef no macOS job got a runner. After efb96f6 only documents and one workflow file changed.
+macOS testing: the last commit that changed code (efb96f6) passed CI on macOS for the install script and the tests on Python 3.10 and 3.12. Python 3.14 on macOS did not run on it: GitHub gave no runner. On the later commits bfb2fef and f246f24 no macOS job got a runner; on the release commit 4b59f52 the install script and Python 3.10 passed. After efb96f6 only documents and one workflow file changed.
 
 Upgrade notes: if you use a local Ollama model, run `notostack doctor`: it tells you when `context_tokens` is not the real window. If your `models.json` has models in the `free` tier, they are no longer used until you list your projects in `<home>/free_tier.json` (README, Free models and your code). The hook changes fewer calls than before, so subagent spend can go up. If you have your own `<home>/rules.json`, its `"*"` entry has no effect now, and a `general-purpose` entry still routes that type: delete the entry to stop it. If you installed the CLAUDE.md block, run `notostack install` once to refresh it. Hook log records from before and after this version are not comparable.
 
