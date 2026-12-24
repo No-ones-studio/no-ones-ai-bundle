@@ -121,6 +121,12 @@ class RotationTests(unittest.TestCase):
             self.assertEqual(self.ask()[0], 400)
         self.assertEqual(self.health(), {})
 
+    def test_an_agent_that_hung_up_rests_nobody_and_no_other_model_is_asked(self):
+        self.replies = {"a": 499}
+        self.assertEqual((self.ask()[0], self.asked, self.health()), (499, ["a"], {}))
+        self.ask("a")
+        self.assertEqual(self.health(), {})
+
     def test_a_named_model_is_not_replaced_but_its_answer_is_remembered(self):
         self.replies = {"b": 404}
         self.assertEqual(self.ask("b"), (404, b"b end"))

@@ -39,6 +39,7 @@ RATE_LIMIT_REST_SECONDS = 60
 RATE_LIMITED = 429
 # The request itself may be at fault (too long, a field this model does not know): try the next model, rest none.
 REQUEST_FAULTS = frozenset({400, 413, 422})
+CLIENT_GONE = 499  # LiteLLM's status when the agent closed the connection: no model is at fault
 ANSWER_SECONDS = 180  # a rotating model that has not begun to answer by then has failed
 
 
@@ -69,7 +70,7 @@ class Rotation:
             entry.update(served=entry["served"] + 1, failures=0, retry_at=0, error=None)
             if model_id in self._ids:
                 self._current = model_id
-        elif status in REQUEST_FAULTS:
+        elif status in REQUEST_FAULTS or status == CLIENT_GONE:
             return
         else:
             rest = REST_SECONDS[min(entry["failures"], len(REST_SECONDS) - 1)]
@@ -148,6 +149,9 @@ class Guard:
             self._rotation.note(model_id, attempt.status, attempt.retry_after())
             if attempt.is_passed:
                 return
+            if attempt.status == CLIENT_GONE:
+                first = attempt
+                break
             print(f"{model_id} failed (HTTP {attempt.status}); trying the next free model", file=sys.stderr)
             first = first or attempt
         for message in first.held if first and first.held else ():

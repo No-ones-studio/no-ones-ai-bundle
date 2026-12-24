@@ -195,6 +195,8 @@ def ask_hermes(
     chosen = ["--provider", PROVIDER, "-m", routed.id] if routed else ["-m", model] if model else []
     # HERMES_WRITE_SAFE_ROOT: Hermes's own switch that keeps its file tools from writing anywhere else.
     env = {**os.environ, RUNNING_ENV: "1", PROJECT_ENV: str(project), "HERMES_WRITE_SAFE_ROOT": str(cwd)}
+    if "terminal" not in tools:  # else Hermes keeps asking for a check script that it cannot run
+        env["HERMES_VERIFY_ON_STOP"] = "0"
     code, out, err = _run(["hermes", *chosen, "-t", tools, "--usage-file", str(usage), "-z", task], cwd, env, timeout)
     if code or not out.strip() or _hermes_usage(usage)[3]:  # Hermes exits 0 even when its model never answered
         raise AdapterError(f"hermes exit {code}: {_snippet(err or out)}")
@@ -297,6 +299,11 @@ def delegate(
             answer = Completion(text, answered or ran, tokens)
         patch, files = _collect(worktree, pointer, snapshot, base / f"{name}.patch") if write else (None, ())
         return Report(answer.text, answer.model, answer.tokens, answer.cost_usd, patch, files)
+    except AdapterError as exc:
+        patch = _collect(worktree, pointer, snapshot, base / f"{name}.patch")[0] if write else None
+        if patch:
+            raise DelegateError(f"{exc}; it may not have finished, but its changes so far are in {patch}") from exc
+        raise
     finally:
         usage.unlink(missing_ok=True)
         remove = ("worktree", "remove", "--force", "--force", str(worktree))

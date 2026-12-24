@@ -108,6 +108,17 @@ class CopyTests(DelegateSandbox):
         self.assertIsNone(json.loads(self.delegate("--json", "x")[1])["warning"])
         self.assertEqual(self.left_over(), [])
 
+    def test_changes_made_before_a_failure_are_kept_but_not_reported_as_done(self):
+        self.failed = True
+        self.act = lambda cwd: (cwd / "a.txt").write_bytes(b"half\n")
+        code, out, err = self.delegate("--write", "x")
+        self.assertEqual((code, out), (1, ""))
+        patches = self.left_over()
+        self.assertEqual(len(patches), 1)
+        self.assertIn(f"may not have finished, but its changes so far are in {self.home / 'delegate' / patches[0]}", err)
+        self.act = lambda cwd: None
+        self.assertNotIn("so far", self.delegate("--write", "x")[2])
+
     def test_a_planted_git_directory_runs_nothing(self):
         proof = self.root / "ran"
 
@@ -182,8 +193,10 @@ class AgentTests(DelegateSandbox):
         self.assertEqual(self.command()[self.command().index("-t") + 1], "file")
         self.assertEqual(self.calls[-1][2]["HERMES_WRITE_SAFE_ROOT"], str(self.calls[-1][1]))
         self.assertIn("You have no shell", self.command()[-1])
+        self.assertEqual(self.calls[-1][2]["HERMES_VERIFY_ON_STOP"], "0")
         self.delegate("--shell", "--model", "theirs", "look")
         self.assertNotIn("You have no shell", self.command()[-1])
+        self.assertNotIn("HERMES_VERIFY_ON_STOP", self.calls[-1][2])
         self.assertEqual(self.command()[self.command().index("-t") + 1], "file,terminal")
         self.assertEqual(self.command()[1:3], ["-m", "theirs"])
 
