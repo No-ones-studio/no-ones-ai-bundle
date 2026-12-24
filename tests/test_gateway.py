@@ -120,7 +120,8 @@ class RenderConfigTests(unittest.TestCase):
         catalog = (self.with_fields(self.CATALOG[0], upstream="qwen2.5:0.5b"), self.CATALOG[3])
         laptop = render_config(catalog, "laptop", set()).config["model_list"]
         self.assertEqual(laptop, [{"model_name": "qwen", "litellm_params": {
-            "model": "ollama_chat/qwen2.5:0.5b", "api_base": "http://127.0.0.1:11434"}}])
+            "model": "ollama_chat/qwen2.5:0.5b", "api_base": "http://127.0.0.1:11434",
+            "use_chat_completions_api": True}}])
         pc = render_config(catalog, "pc", set()).config["model_list"][0]["litellm_params"]
         self.assertEqual((pc["model"], pc["api_base"]), ("openai/qwen2.5:0.5b", "http://127.0.0.1:8080/v1"))
 
@@ -141,8 +142,10 @@ class RenderConfigTests(unittest.TestCase):
         stored = render_config((keyed, keyless), "laptop", {"groq"})
         self.assertEqual(stored.secrets, ("groq",))
         self.assertEqual(stored.config["model_list"][0]["litellm_params"],
-                         {"model": "groq/llama-3.1-8b-instant", "api_key": "os.environ/NOTOSTACK_SECRET_GROQ"})
-        self.assertEqual(stored.config["model_list"][1]["litellm_params"], {"model": "openrouter/free-model"})
+                         {"model": "groq/llama-3.1-8b-instant", "api_key": "os.environ/NOTOSTACK_SECRET_GROQ",
+                          "use_chat_completions_api": True})
+        self.assertEqual(stored.config["model_list"][1]["litellm_params"],
+                         {"model": "openrouter/free-model", "use_chat_completions_api": True})
         missing = render_config((keyed,), "laptop", set())
         self.assertEqual((missing.config["model_list"], missing.secrets), ([], ()))
         self.assertIn("notostack secret set groq", missing.skipped[0])

@@ -13,10 +13,14 @@ from notostack.ccusage import Fetch, RunReport, download
 from notostack.ccusage import run_report as run_ccusage
 from notostack.claude_hooks import claude_dir
 from notostack.consent import Ask, grant_consent
+from notostack.delegate import add_parsers as add_delegate_parsers
+from notostack.delegate import run as run_delegate
 from notostack.doctor import DoctorInputs, exit_code, real_inputs, render_json, render_text, run_checks
 from notostack.gateway import Run, run_command
 from notostack.gateway_cli import add_parsers as add_gateway_parsers
 from notostack.gateway_cli import run as run_gateway
+from notostack.keys_cli import add_parsers as add_keys_parsers
+from notostack.keys_cli import run as run_keys
 from notostack.manifest import empty_manifest
 from notostack.paths import notostack_home
 from notostack.registry import ToolSpec, find_tool, load_bundled_registry
@@ -75,7 +79,9 @@ def build_parser() -> argparse.ArgumentParser:
     add_routing_parsers(subcommands)
     add_report_parsers(subcommands)
     add_secret_parsers(subcommands)
+    add_keys_parsers(subcommands)
     add_gateway_parsers(subcommands)
+    add_delegate_parsers(subcommands)
     add_setup_parsers(subcommands)
     return parser
 
@@ -126,6 +132,10 @@ def main(argv: list[str] | None = None, context: Context | None = None) -> int:
         return run_gateway(args, active.home(), active.secret_store)
     if args.command == "secret":
         return run_secrets(args, active.home(), active.secret_store, active.is_tty, active.read_secret)
+    if args.command == "keys":
+        return run_keys(args, active)
+    if args.command == "delegate":
+        return run_delegate(args, active.home(), active.epoch)
     if args.command == "run":
         return run_task_command(args, active.home(), active.epoch, active.adapters)
     if args.command == "report":

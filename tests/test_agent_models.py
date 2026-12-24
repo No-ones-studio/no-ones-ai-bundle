@@ -1,0 +1,164 @@
+"""The install items that connect Codex CLI and Hermes to the gateway, and Claude Code and Hermes to each other."""
+
+import ast
+import json
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from helpers_routing import model
+from notostack.agent_models import CODEX_PROFILE, HERMES_PLUGIN, codex_profile, gateway_models, hermes_plugin
+from notostack.manifest import read_manifest
+from test_agents import SOUL, AgentSandbox
+from test_setup import OFFERS_GATEWAY
+
+SMALL = {"id": "small", "tier": "local", "provider": "litellm", "upstream": "s", "context_tokens": 16000}
+BIG = {"id": "big", "tier": "local", "provider": "litellm", "upstream": "b", "context_tokens": 131072}
+FREE = {"id": "fre", "tier": "free", "provider": "litellm", "upstream": "zai/x", "secret": "zai"}
+HAIKU = {"id": "haiku", "tier": "haiku", "provider": "anthropic"}
+AWKWARD_HOME = Path('/tmp/a "b" \\ é')
+
+
+class ContentTests(unittest.TestCase):
+    def test_only_gateway_models_with_room_are_offered_local_ones_first(self):
+        catalog = [model("free", "free", provider="litellm"), model("small", "local", 32000, provider="litellm"),
+                   model("big", "local", 64000, provider="litellm"), model("direct", "local", provider="ollama"),
+                   model("haiku", "haiku", provider="anthropic")]
+        self.assertEqual([m.id for m in gateway_models(catalog)], ["big", "free"])
+
+    @unittest.skipIf(sys.version_info < (3, 11), "tomllib came with Python 3.11")
+    def test_the_codex_profile_is_valid_toml_with_no_key_in_it(self):
+        import tomllib
+
+        data = tomllib.loads(codex_profile(AWKWARD_HOME, model("big", "local", 131072), "/py"))
+        self.assertEqual((data["model"], data["model_provider"], data["model_context_window"]),
+                         ("big", "notostack", 131072))
+        provider = data["model_providers"]["notostack"]
+        self.assertEqual(provider["wire_api"], "responses")
+        self.assertEqual(provider["base_url"], "http://127.0.0.1:4000/v1")
+        self.assertEqual([provider["auth"]["command"], *provider["auth"]["args"]],
+                         ["/py", "-I", "-m", "notostack.gateway_key", "--home", str(AWKWARD_HOME)])
+
+    def test_the_hermes_plugin_is_valid_python_that_asks_for_the_key(self):
+        text = hermes_plugin(AWKWARD_HOME, model("big", "local"), "/py")
+        lists = [ast.literal_eval(node) for node in ast.walk(ast.parse(text)) if isinstance(node, ast.List)]
+        self.assertEqual(lists, [["/py", "-I", "-m", "notostack.gateway_key", "--home", str(AWKWARD_HOME)]])
+        self.assertNotIn("sk-", text)
+
+
+class ItemSandbox(AgentSandbox):
+    def setUp(self):
+        super().setUp()
+        OFFERS_GATEWAY.start()
+        self.addCleanup(OFFERS_GATEWAY.stop)
+
+    def catalog(self, *models):
+        self.home.mkdir(exist_ok=True)
+        (self.home / "models.json").write_text(json.dumps(models), encoding="utf-8")
+
+
+class AgentModelsItemTests(ItemSandbox):
+    ONLY = ("--only", "agent-models")
+
+    def setUp(self):
+        super().setUp()
+        self.with_codex()
+        self.with_hermes()
+        (self.codex / "config.toml").write_bytes(b"model = 'mine'  # keep\r\n")
+        self.catalog(SMALL, FREE, BIG, HAIKU)
+
+    def test_the_round_trip_restores_every_file(self):
+        before = self.snapshot()
+        self.install(*self.ONLY)
+        self.assertIn('model = "big"', (self.codex / CODEX_PROFILE).read_text(encoding="utf-8"))
+        self.assertIn('"big"', (self.hermes / HERMES_PLUGIN / "__init__.py").read_text(encoding="utf-8"))
+        cache = self.hermes / HERMES_PLUGIN / "__pycache__"
+        cache.mkdir()
+        (cache / "x.pyc").write_bytes(b"")
+        self.uninstall()
+        self.assertEqual(self.snapshot(), before)
+
+    def test_uninstall_keeps_another_provider_plugin(self):
+        other = self.hermes / HERMES_PLUGIN.parent / "mine" / "plugin.yaml"
+        other.parent.mkdir(parents=True)
+        other.write_text("name: mine\n", encoding="utf-8")
+        before = self.snapshot()
+        self.install(*self.ONLY)
+        self.uninstall()
+        self.assertEqual(self.snapshot(), before)
+
+    def test_a_second_install_does_nothing_and_a_new_model_is_picked_up(self):
+        self.install(*self.ONLY)
+        before = self.snapshot()
+        self.install(*self.ONLY)
+        self.assertEqual(self.snapshot(), before)
+        self.catalog(FREE, HAIKU)
+        self.install()  # chosen once, so a plain --yes keeps it up to date
+        self.assertIn('model = "fre"', (self.codex / CODEX_PROFILE).read_text(encoding="utf-8"))
+
+    def test_a_plain_yes_does_not_add_it(self):
+        self.install()
+        self.assertFalse((self.codex / CODEX_PROFILE).exists())
+
+    def test_a_file_that_is_not_ours_stops_it(self):
+        (self.codex / CODEX_PROFILE).write_text("mine\n", encoding="utf-8")
+        before = self.snapshot()
+        code, _, err = self.run_cli("install", "--yes", *self.ONLY)
+        self.assertEqual((code, self.snapshot()), (1, before))
+        self.assertIn("not notostack's", err)
+
+    def test_a_catalog_without_a_fitting_model_says_what_to_do(self):
+        self.catalog(SMALL, HAIKU)
+        code, _, err = self.run_cli("install", "--yes", *self.ONLY)
+        self.assertEqual(code, 1)
+        self.assertIn("notostack keys", err)
+
+    def test_windows_has_no_gateway_to_connect_to(self):
+        with mock.patch("notostack.setup_cli.GATEWAY_SUPPORTED", False):
+            code, _, err = self.run_cli("install", "--yes", *self.ONLY)
+        self.assertEqual(code, 1)
+        self.assertIn("Windows", err)
+
+
+class CooperationItemTests(ItemSandbox):
+    ONLY = ("--only", "cooperate")
+
+    def test_both_agents_get_a_block_and_uninstall_restores_the_files(self):
+        self.with_hermes()
+        self.rules.write_bytes(b"mine\r\n")
+        before = self.snapshot()
+        self.install(*self.ONLY)
+        self.assertIn("--to hermes", self.rules.read_text(encoding="utf-8"))
+        self.assertIn("--to claude-code", (self.hermes / "SOUL.md").read_text(encoding="utf-8"))
+        self.assertEqual({block.block_id for block in read_manifest(self.home).blocks}, {"cooperation"})
+        self.uninstall()
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual((self.hermes / "SOUL.md").read_bytes(), SOUL.encode("utf-8"))
+
+    def test_it_sits_beside_the_rules_block(self):
+        self.with_hermes()
+        before = self.snapshot()
+        self.install("--agent", "claude-code", "--agent", "hermes")
+        self.install(*self.ONLY)
+        text = (self.hermes / "SOUL.md").read_text(encoding="utf-8")
+        self.assertTrue(":begin routing" in text and ":begin cooperation" in text)
+        installed = self.snapshot()
+        self.install()
+        self.assertEqual(self.snapshot(), installed)
+        self.uninstall()
+        self.assertEqual(self.snapshot(), before)
+
+    def test_a_plain_yes_does_not_add_it(self):
+        self.with_hermes()
+        self.install("--agent", "claude-code", "--agent", "hermes")
+        self.assertNotIn("delegate", self.rules.read_text(encoding="utf-8"))
+
+    def test_it_needs_both_agents(self):
+        before = self.snapshot()
+        self.assertEqual(self.run_cli("install", "--yes", *self.ONLY)[0], 1)
+        self.assertEqual(self.snapshot(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

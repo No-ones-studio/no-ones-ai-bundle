@@ -26,7 +26,7 @@ from importlib.resources import files
 from pathlib import Path
 
 from notostack.adapters import local_opener
-from notostack.catalog import CLAUDE_TIERS, Model
+from notostack.catalog import CLAUDE_TIERS, LOCAL_TIER, Model
 from notostack.consent import Ask, Clock, Write, grant_consent
 from notostack.fileio import atomic_write_text, make_private_dir
 from notostack.manifest import Manifest, read_manifest, update_manifest
@@ -38,6 +38,7 @@ VENV_DIRNAME = "venv"
 LOCK_COPY_FILENAME = "lock.txt"
 CONFIG_FILENAME = "config.yaml"  # JSON text, which YAML readers accept
 KEY_FILENAME = "master.key"
+LOCAL_KEY_FILENAME = "local.key"  # opens the local models only: for an agent in a project not listed for free models
 PID_FILENAME = "proxy.pid"
 LOG_FILENAME = "proxy.log"
 HOST = "127.0.0.1"
@@ -49,6 +50,7 @@ MAX_PORT = 65535
 GATEWAY_BINARY = "litellm-gateway"
 HEALTH_PATH = "/health/liveliness"
 SECRET_ENV_PREFIX = "NOTOSTACK_SECRET_"
+GUARD_ENV = "NOTOSTACK_GUARD"  # read by gateway_launcher.py
 START_TIMEOUT_SECONDS = 120.0
 STOP_TIMEOUT_SECONDS = 10.0
 POLL_SECONDS = 0.2
@@ -260,8 +262,19 @@ def render_config(
         else:
             skipped.append(f"{model.id}: secret {model.secret!r} is not stored (notostack secret set {model.secret})")
             continue
+        # Codex CLI speaks only the Responses API. LiteLLM answers it from Chat Completions, which every upstream has.
+        params["use_chat_completions_api"] = True
         entries.append({"model_name": model.id, "litellm_params": params})
     return GatewayConfig({"model_list": entries}, tuple(dict.fromkeys(needed)), tuple(skipped))
+
+
+def served_models(catalog: Sequence[Model], rendered: GatewayConfig) -> list[dict]:
+    """What the launcher needs to list the models and to keep the local key to the local ones."""
+    names = {entry["model_name"] for entry in rendered.config["model_list"]}
+    return [
+        {"id": model.id, "local": model.tier == LOCAL_TIER, "context_tokens": model.context_tokens}
+        for model in catalog if model.id in names
+    ]
 
 
 def scrubbed_env(home: Path, master_key: str, secret_values: Mapping[str, str]) -> dict[str, str]:
@@ -351,7 +364,7 @@ def _healthy(port: int) -> bool:
 
 
 def _clear_run_files(home: Path) -> None:
-    for name in (KEY_FILENAME, PID_FILENAME):
+    for name in (KEY_FILENAME, LOCAL_KEY_FILENAME, PID_FILENAME):
         (gateway_dir(home) / name).unlink(missing_ok=True)
 
 
@@ -374,8 +387,10 @@ def status(home: Path, healthy: Callable[[int], bool] = _healthy) -> Status:
     return Status(running=True, healthy=ok, pid=record.pid, port=record.port)
 
 
-def key_for(home: Path, host: str, port: int | None) -> tuple[str, Callable[[], bool]]:
-    """The master key for a request to host:port, and the check to run after connecting and before
+def key_for(
+    home: Path, host: str, port: int | None, filename: str = KEY_FILENAME
+) -> tuple[str, Callable[[], bool]]:
+    """The master key (or the other key file named) for a request to host:port, and the check to run after connecting and before
     sending anything. The proxy holds the port for its whole life, so if it is still alive after the
     connect, the connection reached it."""
     _require_posix()
@@ -387,7 +402,7 @@ def key_for(home: Path, host: str, port: int | None) -> tuple[str, Callable[[], 
     if (host, port) != (HOST, record.port):
         raise GatewayError(f"refusing to send the gateway key to {host}:{port}; the gateway is {HOST}:{record.port}")
     try:
-        key = (gateway_dir(home) / KEY_FILENAME).read_text(encoding="utf-8").strip()
+        key = (gateway_dir(home) / filename).read_text(encoding="utf-8").strip()
     except OSError:
         raise GatewayError("no gateway key (is the gateway running?)") from None
     return key, lambda: _read_record(home) == record and _proxy_alive(home, record)
@@ -485,14 +500,17 @@ def start(
             values[secret_env_name(name)] = value
         atomic_write_text(base / CONFIG_FILENAME, json.dumps(rendered.config, indent=2) + "\n")
         key = "sk-" + secrets.token_hex(32)
-        process = _spawn(home, listener, scrubbed_env(home, key, values))
+        local_key = "sk-" + secrets.token_hex(32)
+        guard = {"local_key": local_key, "models": served_models(catalog, rendered)}
+        process = _spawn(home, listener, {**scrubbed_env(home, key, values), GUARD_ENV: json.dumps(guard)})
     # Our copy of the socket is closed now: only the launcher holds the port.
     _CHILDREN[process.pid] = process
     record = _Record(process.pid, port, process_start(process.pid))
     with _open_private(base / PID_FILENAME) as handle:  # state before key: a key never exists without it
         json.dump({"pid": record.pid, "port": record.port, "started": record.started}, handle)
-    with _open_private(base / KEY_FILENAME) as handle:
-        handle.write(key)
+    for name, value in ((LOCAL_KEY_FILENAME, local_key), (KEY_FILENAME, key)):
+        with _open_private(base / name) as handle:
+            handle.write(value)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         # Health first, then liveness: an answer counts only if our process is still there after it.
@@ -515,7 +533,8 @@ def stop(home: Path, timeout: float = STOP_TIMEOUT_SECONDS) -> bool:
     if record is None or not _same_process(home, record):
         _clear_run_files(home)
         return False
-    (gateway_dir(home) / KEY_FILENAME).unlink(missing_ok=True)  # before signalling: no new requests
+    for name in (KEY_FILENAME, LOCAL_KEY_FILENAME):  # before signalling: no new requests
+        (gateway_dir(home) / name).unlink(missing_ok=True)
     pid = record.pid
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:

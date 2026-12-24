@@ -14,9 +14,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from notostack import ccusage, claude_hooks, gateway, handoff, shared_rules
-from notostack.agents import AGENTS, CLAUDE_CODE, CODEX, CODEX_OVERRIDE, Agent, agent_root, found_agents, missing_message
+from notostack import agent_models, ccusage, claude_hooks, gateway, handoff, shared_rules
+from notostack.agents import AGENTS, CLAUDE_CODE, CODEX, CODEX_OVERRIDE, HERMES, Agent, agent_root, found_agents, missing_message
+from notostack.catalog import load_models
 from notostack.consent import has_consent, is_accepted_answer, license_lines
+from notostack.delegate import DIRNAME as DELEGATE_DIRNAME
 from notostack.doctor import render_text, run_checks
 from notostack.gateway import GatewayError
 from notostack.hook_log import LOCK_FILENAME, LOG_FILENAME, ROTATED_FILENAME
@@ -42,20 +44,27 @@ RULES_ITEM = "rules"
 GATEWAY_ITEM = "gateway"
 HANDOFF_ITEM = "handoff"
 CCUSAGE_ITEM = "ccusage"
+MODELS_ITEM = "agent-models"
+COOPERATE_ITEM = "cooperate"
 COMPONENTS = {  # every item, in the order of the menu, with what the menu says about it
     HOOK_ITEM: "routing hook: sets the model of some Claude Code subagents",
     RULES_ITEM: "rules block: advice in each agent's own instructions file",
     GATEWAY_ITEM: "gateway to local and free models (third party: LiteLLM; about 700 MB)",
     HANDOFF_ITEM: "idle handoff: two Claude Code plugins (one is third party)",
     CCUSAGE_ITEM: "ccusage: Codex CLI and Hermes usage in `notostack report` (third party)",
+    MODELS_ITEM: "gateway models for Codex CLI and Hermes, as an extra choice (`--profile` or `--provider notostack`)",
+    COOPERATE_ITEM: "cooperation: Claude Code and Hermes may hand tasks to each other (`notostack delegate`)",
 }
 ONLY_CHOICES = tuple(COMPONENTS)
 DEFAULT_ITEMS = (HOOK_ITEM, RULES_ITEM, HANDOFF_ITEM)  # Enter at the menu; a license is still asked
 LICENSED_ITEMS = {GATEWAY_ITEM: GATEWAY_TOOL, HANDOFF_ITEM: handoff.TOOL, CCUSAGE_ITEM: ccusage.TOOL}
+OPT_IN_BLOCKS = {  # never part of a plain --yes; once chosen, later installs keep it up to date
+    MODELS_ITEM: agent_models.BLOCK_ID, COOPERATE_ITEM: shared_rules.COOPERATION_BLOCK_ID,
+}
 CLAUDE_ONLY_ITEMS = frozenset({HOOK_ITEM, HANDOFF_ITEM})
 HANDLED_ERRORS = (
     claude_hooks.HooksError, shared_rules.SharedRulesError, GatewayError, handoff.HandoffError,
-    ccusage.CcusageError, SecretsError, ValueError, OSError,
+    ccusage.CcusageError, agent_models.AgentModelsError, SecretsError, ValueError, OSError,
 )
 
 
@@ -135,6 +144,42 @@ def _plan_rules(home: Path, agent: Agent, root: Path, manifest: Manifest, planne
     )
 
 
+def _plan_cooperation(home: Path, claude: Path, manifest: Manifest) -> list[Item]:
+    planned: list[Item] = []
+    recorded = shared_rules.recorded_paths(manifest, shared_rules.COOPERATION_BLOCK_ID)
+    for name in shared_rules.COOPERATION_TEMPLATES:
+        agent, root = AGENTS[name], agent_root(AGENTS[name], claude)
+        path, before, after = shared_rules.plan(
+            home, agent, root, (*recorded, *(item.path for item in planned)), shared_rules.COOPERATION_BLOCK_ID)
+        planned.append(Item(
+            f"{COOPERATE_ITEM} ({agent.label})", path, before, after,
+            lambda name=name, root=root: shared_rules.install(home, {name: root}, shared_rules.COOPERATION_BLOCK_ID),
+            adopts=path not in recorded and before == after,
+        ))
+    return planned
+
+
+def _plan_agent_models(home: Path, claude: Path, agents: tuple[Agent, ...], manifest: Manifest) -> list[Item]:
+    if not GATEWAY_SUPPORTED:
+        raise agent_models.AgentModelsError("the gateway does not run on Windows, so there are no models to connect")
+    found = [agent for agent in found_agents(claude) if agent.name in agent_models.SUPPORTED]
+    recorded = shared_rules.recorded_paths(manifest, agent_models.BLOCK_ID)
+    able = [agent for agent in found if agent in agents
+            or any(path.is_relative_to(agent_root(agent, claude)) for path in recorded)] or found
+    if not able:
+        raise agent_models.AgentModelsError("neither Codex CLI nor Hermes was found")
+    catalog, planned = load_models(home), []
+    for agent in able:
+        root = agent_root(agent, claude)
+        planned += [
+            Item(f"{MODELS_ITEM} ({agent.label})", path, before, after,
+                 lambda agent=agent, root=root: agent_models.install(home, agent.name, root, catalog),
+                 adopts=path not in recorded and before == after)
+            for path, before, after in agent_models.plan(home, agent.name, root, catalog, manifest)
+        ]
+    return planned
+
+
 def _plan_items(home: Path, claude: Path, wanted: frozenset[str], agents: tuple[Agent, ...]) -> list[Item]:
     """The wanted items that edit the agents' files, the hook first."""
     manifest = read_manifest(home)
@@ -149,6 +194,10 @@ def _plan_items(home: Path, claude: Path, wanted: frozenset[str], agents: tuple[
             paths = [item.path for item in rules]
             rules.append(_plan_rules(home, agent, agent_root(agent, claude), manifest, paths))
         planned += rules
+    if COOPERATE_ITEM in wanted:
+        planned += _plan_cooperation(home, claude, manifest)
+    if MODELS_ITEM in wanted:
+        planned += _plan_agent_models(home, claude, agents, manifest)
     return planned
 
 
@@ -242,13 +291,23 @@ def _choose_items(ctx: "Context", args: argparse.Namespace, agents: tuple[Agent,
     left_out = frozenset() if has_claude else CLAUDE_ONLY_ITEMS
     if agents == (AGENTS[CLAUDE_CODE],) and ccusage.TOOL not in args.accept_license:
         left_out |= {CCUSAGE_ITEM}  # the report reads Claude Code itself
+    blocks = {block.block_id for block in read_manifest(ctx.home()).blocks}
+    chosen_before = {item for item, block_id in OPT_IN_BLOCKS.items() if block_id in blocks}
+    names = {agent.name for agent in agents}
+    found = {agent.name for agent in found_agents(ctx.claude_dir())}
+    if not {CLAUDE_CODE, HERMES} <= (found if COOPERATE_ITEM in chosen_before else names):
+        left_out |= {COOPERATE_ITEM}
+    connectable = (found if MODELS_ITEM in chosen_before else names) & set(agent_models.SUPPORTED)
+    if not GATEWAY_SUPPORTED or not connectable or not (
+            agent_models.gateway_models(load_models(ctx.home()))):
+        left_out |= {MODELS_ITEM}
     offered = [item for item in ONLY_CHOICES if item not in left_out]
     if not asks:
-        return frozenset(offered)
+        return frozenset(item for item in offered if item not in OPT_IN_BLOCKS or item in chosen_before)
     offered = [item for item in offered if item != GATEWAY_ITEM or GATEWAY_SUPPORTED]
     usual = [item for item in DEFAULT_ITEMS if item != HANDOFF_ITEM or handoff.has_claude_command()]
     default = [index for index, item in enumerate(offered)
-               if item in usual or LICENSED_ITEMS.get(item) in args.accept_license]
+               if item in usual or item in chosen_before or LICENSED_ITEMS.get(item) in args.accept_license]
     picked = choose(ctx.ask, "What to set up:", [COMPONENTS[item] for item in offered], default)
     return frozenset(offered[index] for index in picked)
 
@@ -421,6 +480,10 @@ def _removal_diffs(manifest: Manifest) -> list[str]:
 
 
 def _remove_empty_manifest(home: Path) -> None:
+    try:
+        (home / DELEGATE_DIRNAME).rmdir()  # only when empty: a patch in it may not have been applied
+    except OSError:
+        pass
     manifest = read_manifest(home)
     if manifest.tools or manifest.hooks or manifest.blocks or manifest.secrets:
         return
@@ -436,10 +499,11 @@ def _kept_lines(home: Path) -> list[str]:
     """Usage data that uninstall leaves in place: the hook decision log and the ledger."""
     names = (LOG_FILENAME, ROTATED_FILENAME, LOCK_FILENAME, LEDGER_FILENAME, LEDGER_FILENAME + LOCK_SUFFIX)
     kept = [home / name for name in names if (home / name).exists()]
+    kept += sorted((home / DELEGATE_DIRNAME).glob("*.patch"))
     if not kept:
         return []
     return [f"kept {path}" for path in kept] + [
-        f"these hold your usage data; to remove them, delete them yourself (and then {home} if it is empty)"
+        f"these hold your usage data or unapplied patches; to remove them, delete them yourself (and then {home} if it is empty)"
     ]
 
 
@@ -451,6 +515,7 @@ def _uninstall_all(ctx: "Context", manifest: Manifest, purge: bool) -> None:
         for warning in handoff.uninstall(home, ctx.claude_run):
             print(f"warning: {warning}", file=sys.stderr)
     shared_rules.uninstall(home)
+    agent_models.remove_leftovers(manifest)
     for warning in claude_hooks.uninstall(home):
         print(f"warning: {warning}", file=sys.stderr)
     if purge and manifest.secrets:

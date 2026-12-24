@@ -1,0 +1,42 @@
+[
+  {
+    "secret": "zai",
+    "label": "Z.ai",
+    "key_url": "https://z.ai/manage-apikey/apikey-list",
+    "limits_note": "GLM-4.7-Flash is free on its price list; how many calls run at once is limited",
+    "data_note": "terms on using your prompts not checked: read them before sending code",
+    "model": {"id": "zai-glm-4.7-flash", "tier": "free", "provider": "litellm", "upstream": "zai/glm-4.7-flash", "secret": "zai", "context_tokens": 200000}
+  },
+  {
+    "secret": "nvidia",
+    "label": "NVIDIA API Catalog",
+    "key_url": "https://build.nvidia.com/settings/api-keys",
+    "limits_note": "a rate limit per model; for trying things out, not for production",
+    "data_note": "terms on using your prompts not checked: read them before sending code",
+    "model": {"id": "nvidia-nemotron-3-ultra", "tier": "free", "provider": "litellm", "upstream": "nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b", "secret": "nvidia"}
+  },
+  {
+    "secret": "openrouter",
+    "label": "OpenRouter",
+    "key_url": "https://openrouter.ai/settings/keys",
+    "limits_note": "50 free requests a day, 1000 once you have bought 10 credits; an agent uses many per task",
+    "data_note": "the company behind a free model may keep and train on your prompts",
+    "model": {"id": "openrouter-nemotron-3-ultra", "tier": "free", "provider": "litellm", "upstream": "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free", "secret": "openrouter", "context_tokens": 1000000, "limits": {"requests_per_window": 50, "window_seconds": 86400}}
+  },
+  {
+    "secret": "gemini",
+    "label": "Google Gemini",
+    "key_url": "https://aistudio.google.com/apikey",
+    "limits_note": "limits per model and per project, shown in AI Studio",
+    "data_note": "on the free tier Google uses your prompts to improve its products",
+    "model": {"id": "gemini-3.8-flash", "tier": "free", "provider": "litellm", "upstream": "gemini/gemini-3.8-flash", "secret": "gemini"}
+  },
+  {
+    "secret": "groq",
+    "label": "Groq",
+    "key_url": "https://console.groq.com/keys",
+    "limits_note": "8,000 tokens a minute: fine for `notostack run`, too small for Codex CLI or Hermes",
+    "data_note": "terms on using your prompts not checked: read them before sending code",
+    "model": {"id": "groq-gpt-oss-120b", "tier": "free", "provider": "litellm", "upstream": "groq/openai/gpt-oss-120b", "secret": "groq", "context_tokens": 8000, "limits": {"requests_per_window": 100, "tokens_per_window": 200000, "window_seconds": 86400}}
+  }
+]

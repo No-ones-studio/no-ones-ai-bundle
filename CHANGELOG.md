@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+**Security fix: the hook ran code from the project it was used in. Run `notostack install` once after updating.** In v0.10.0 and earlier the Claude Code hook was started as `python -m notostack.hook_handler` in the project's directory, and Python looks there first. A repository with a `notostack` folder of its own could run its code as your user when Claude Code started a subagent there. The hook now runs with `-I`, which leaves that directory out. Updating the tool alone does not change an installed hook; `notostack install` replaces it.
+
+- New command `notostack keys`: a guided setup for free API keys (Z.ai, NVIDIA, OpenRouter, Google Gemini, Groq). It shows limits and what each provider does with prompts, stores the key, adds the model, and offers to allow the project and to send one test request.
+- New install item `agent-models`: the gateway's local and free models as an extra choice in Codex CLI (`codex --profile notostack`) and Hermes (`--provider notostack`), in files of their own. Never part of a plain `--yes`.
+- New command `notostack delegate` and install item `cooperate`: Claude Code and Hermes hand each other tasks. The other agent works in a throwaway copy of the repository; its changes come back as a patch that nothing applies by itself. Never part of a plain `--yes`.
+- The gateway makes a second key at each start, which opens only local models. Codex CLI and Hermes get it in projects that are not listed in `free_tier.json`.
+- The gateway answers the Responses API, which Codex CLI needs, for every model.
+- Run with the real Codex CLI 0.180.0, Hermes 0.19.0 and Claude Code 2.1.357 on Linux with a stand-in model server; no real model yet.
+- New check `tests/live/handoff_live.py`: drives the real Claude Code terminal app through an idle handoff without a login. It passed on Linux.
+
 ## v0.10.0 - 2026-12-24, minor
 
 Merged to `main` as 2202fc4 and tagged `v0.10.0`. GitHub Release: https://github.com/No-ones-studio/no-ones-ai-bundle/releases/tag/v0.10.0. CI: all 10 Linux and Windows jobs green on `phase1` (https://github.com/No-ones-studio/no-ones-ai-bundle/actions/runs/51502652519) and on `main` (https://github.com/No-ones-studio/no-ones-ai-bundle/actions/runs/51502853847); the four macOS jobs were still waiting for a runner at the release. Before the version change, the tests passed on macOS with Python 3.12 (e3afdd1).
