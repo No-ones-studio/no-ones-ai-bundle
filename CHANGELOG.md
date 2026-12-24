@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.10.0 - 2026-12-24, minor
 
 - New install item `handoff`, part of the recommended setup: Enter at the menu of `notostack install` now takes the hook, the rules block and the handoff (its license is still asked, and declining it keeps the rest). It is not preselected when the `claude` command is not on PATH. Without questions: `notostack install --yes --accept-license auto-handoff`. It installs the third-party plugin auto-handoff, pinned to one commit, and notostack's own `handoff-move`, and sets `autoCompactWindow` to 300000 when it is not set. An idle session writes a note before its prompt cache expires and moves to a new session. Undone by `uninstall`.
 - The CLAUDE.md block tells Claude to offer the code graph, once per session and never without a yes, in repositories with about 300 or more code files, when `code-review-graph` is installed.
