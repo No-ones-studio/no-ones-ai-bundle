@@ -76,7 +76,7 @@ class ReadmeTests(unittest.TestCase):
     def test_status_block_is_at_the_top(self):
         top = self.readme[: self.readme.index("\n## Install guide")]
         self.assertIn(f"**Status: public beta ({__version__}).**", top)
-        for words in ("Proven", "CI only", "Not verified", "No token saving has been measured"):
+        for words in ("Proven", "CI only", "Not verified", "No saving on a whole bill has been measured, and none is claimed"):
             self.assertIn(words, top)
 
     def test_no_claim_that_install_is_a_stub(self):

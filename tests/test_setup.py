@@ -91,6 +91,10 @@ class Sandbox(unittest.TestCase):
         self.assertTrue(notostack_home().resolve().is_relative_to(self.root), "notostack home is outside the sandbox")
         self.backend = FakeBackend()
         self.uv = fake_uv()
+        # Whether the machine running the tests has `claude` must not change what the menu preselects.
+        no_claude = mock.patch("notostack.handoff.has_claude_command", lambda: False)
+        no_claude.start()
+        self.addCleanup(no_claude.stop)
 
     @property
     def settings(self):
@@ -494,7 +498,7 @@ class InteractiveTests(Sandbox):
         self.assertIn("nothing to change", out)
 
     @OFFERS_GATEWAY
-    def test_enter_takes_the_hook_and_the_rules_and_leaves_the_third_party_parts_out(self):
+    def test_enter_leaves_the_gateway_out(self):
         code, out, _ = self.run_cli("install", tty=True, answers=("", "y"))
         self.assertEqual((code, self.uv.calls), (0, []))
         manifest = read_manifest(self.home)

@@ -2,7 +2,7 @@
 
 A command-line tool for people who use coding agents, Claude Code first: a deterministic model router with a local quota ledger, a hook that sets the model tier of subagent calls, a loopback gateway for local and free models (Linux and macOS), and Claude tier calls that log the model that actually ran and its list-price cost. It changes only what it declares in a manifest, and `notostack uninstall` removes it.
 
-**notostack is plumbing, not a promised saving:** fixed routing rules, a local quota ledger, a hook that sets subagent model tiers, and an optional gateway to local and free models. **No token saving has been measured, and none is claimed.** Your main Claude Code session is not routed.
+**notostack is plumbing, not a promised saving:** fixed routing rules, a local quota ledger, a hook that sets subagent model tiers, and an optional gateway to local and free models. **No saving on a whole bill has been measured, and none is claimed.** One part, the idle handoff, has one measured result ([below](#idle-handoff)). Your main Claude Code session is not routed.
 
 **Status: public beta (0.9.7).** The commands work, interfaces and defaults may still change, and there is no v1.0.0 yet. Why it works this way, and what was decided, built and left out: [docs/PROJECT_RECORD.md](docs/PROJECT_RECORD.md).
 
@@ -11,13 +11,13 @@ A command-line tool for people who use coding agents, Claude Code first: a deter
 - **Run once for real on 2026-12-18, on 0.9.7 before its release:** the gateway with LiteLLM 1.110.1 on macOS arm64 (GitHub runner, stub model server, so no real model behind it), and the `pc` gateway profile with llama-swap and a local model on Linux x86_64.
 - **Run once for real on 2026-12-23, on 0.9.7:** free-tier providers with real keys through the gateway. Z.ai answered a `notostack run` call; Groq, NVIDIA and OpenRouter each answered one direct gateway call.
 - **Not verified:** Claude Code on Windows or macOS; a real model behind the gateway on macOS; Gemini and SambaNova with a real key (both were tried and did not answer); escalation into the Claude tiers (tested with stubs); macOS Keychain and Windows Credential Manager; the chat pack inside claude.ai.
-- **No token saving has been measured, and none is claimed.** `notostack report` shows your own usage and hook decisions.
+- **No saving on a whole bill has been measured, and none is claimed.** The only measured saving is for one situation: coming back to a large session after more than an hour ("Idle handoff"). `notostack report` shows your own usage and hook decisions.
 
 ## Install guide (step by step)
 
 This walks you from nothing to a working setup. It takes about five minutes, plus downloads. Every step that changes your machine shows its plan first and asks before doing it, and everything can be undone (step 9).
 
-**What you end up with:** the `notostack` command; optionally a Claude Code hook that picks the model for the subagent types its table names, such as Explore and Plan (and logs each decision); optionally a block of model-choice advice in `~/.claude/CLAUDE.md`, and a shorter block of notes for Codex CLI or Hermes if you use them; optionally a local gateway for local and free models; optionally an idle handoff that starts a new session before the prompt cache expires. Your main Claude Code session is never re-routed.
+**What you end up with:** the `notostack` command; optionally a Claude Code hook that picks the model for the subagent types its table names, such as Explore and Plan (and logs each decision); optionally a block of model-choice advice in `~/.claude/CLAUDE.md`, and a shorter block of notes for Codex CLI or Hermes if you use them; an idle handoff that starts a new session before the prompt cache expires (preselected; its license is asked); optionally a local gateway for local and free models. Your main Claude Code session is never re-routed.
 
 ### Step 0. Check what you need
 
@@ -94,7 +94,7 @@ This prints every change as a diff and writes nothing. These are the only things
 | for Codex CLI and Hermes, only when you choose them: one marked block of notes | `~/.codex/AGENTS.md`, `~/.hermes/SOUL.md` |
 | the gateway, only if you choose it and accept its license, or pass `--accept-license litellm` (not on Windows) | `~/.notostack/gateway` (about 600 to 700 MB) |
 | ccusage, only if you choose it and accept its license, or pass `--accept-license ccusage` | `~/.notostack/ccusage` (about 7 MB) |
-| the idle handoff, only if you choose it and accept its license, or pass `--accept-license auto-handoff`: two Claude Code plugins and `autoCompactWindow` | `~/.notostack/handoff`, `~/.claude/plugins` and `~/.claude/settings.json` |
+| the idle handoff, preselected in the menu but only installed once you accept its license, or pass `--accept-license auto-handoff`: two Claude Code plugins and `autoCompactWindow` | `~/.notostack/handoff`, `~/.claude/plugins` and `~/.claude/settings.json` |
 | a record of the above | `~/.notostack/manifest.json` |
 
 ### Step 5. Set up your agents
@@ -102,11 +102,12 @@ This prints every change as a diff and writes nothing. These are the only things
 Pick one:
 
 ```
-notostack install --yes --only hook    # the hook only: a good start
-notostack install                      # menus for agents and parts, one plan, one question
+notostack install                      # recommended: menus, one plan, one question, then the licenses
+notostack install --yes --accept-license auto-handoff   # the same setup without questions
+notostack install --yes --only hook    # the hook only
 ```
 
-The second form lists the agents it found (when there is more than one) and the parts it can set up. Answer with numbers, or press Enter for the hook and the rules block. It then shows every change in one plan and asks once. The gateway, the idle handoff and ccusage contain third-party software, so each also shows its license and asks. At the end it prints the `notostack doctor` checks.
+The first form lists the agents it found (when there is more than one) and the parts it can set up. Answer with numbers, or press Enter for the recommended setup: the hook, the rules block and the idle handoff (left out of the preselection when the `claude` command is not on PATH, because its plugins are installed through it). It then shows every change in one plan and asks once. The gateway, the idle handoff and ccusage contain third-party software, so each also shows its license and asks; if you decline one, the rest is still set up. At the end it prints the `notostack doctor` checks.
 
 Then start a new Claude Code session, so it loads the hook. `notostack doctor` now shows `OK hook: installed in .../settings.json`.
 
@@ -125,7 +126,7 @@ shows your Claude Code usage per model at list prices and the hook's decisions. 
 - Local: install Ollama, pull a model, give it a known context window, and add it to `~/.notostack/models.json` (see "Local models"). Then `notostack run --task-type explain "..."` routes small tasks to it.
 - Free cloud APIs and a single local endpoint: the LiteLLM gateway (Linux and macOS). Install it with `notostack install --only gateway` (it shows the license and asks), store keys with `notostack secret set NAME` (needs the `--secrets` install option), and run `notostack gateway start`. See "Gateway" and "Secrets" below.
 
-- Long sessions: `notostack install --only handoff` (see "Idle handoff" below).
+- Long sessions: the idle handoff is part of the recommended setup. If you left it out, add it with `notostack install --only handoff` (see "Idle handoff" below).
 
 ### Step 8. Keep it up to date
 
@@ -181,7 +182,8 @@ Replace `TAG` with the release, the newest one on the releases page. The questio
 ```
 notostack install --dry-run                 # show every change as a diff, write nothing
 notostack install                           # menus for agents and parts, one plan, one question
-notostack install --yes --accept-license litellm   # no questions; --yes never accepts a license
+notostack install --yes --accept-license auto-handoff   # the recommended setup, no questions; --yes never accepts a license
+notostack install --yes --accept-license litellm   # hook, rules block and gateway
 notostack install --yes --only hook         # only the hook; --only is repeatable: hook, rules, gateway, handoff, ccusage
 notostack install --yes --only handoff --accept-license auto-handoff
 notostack install --agent codex             # only this agent; repeatable: claude-code, codex, hermes
@@ -358,7 +360,7 @@ If the `--home` directory in the hook command no longer exists, the hook still r
 
 ## Idle handoff
 
-In Claude Code's main session the prompt cache lasts one hour. Coming back later writes the whole context to the cache again. `notostack install --only handoff` installs two Claude Code plugins against that:
+In Claude Code's main session the prompt cache lasts one hour. Coming back later writes the whole context to the cache again. `notostack install` sets up two Claude Code plugins against that (preselected in its menu; on its own: `notostack install --only handoff`):
 
 - [auto-handoff](https://github.com/obie/auto-handoff) (MIT, third party, pinned to one commit) writes a note to `docs/handoffs/` after 50 idle minutes.
 - `handoff-move` (part of notostack) then runs `/clear`, so you come back to a new session. Your first message there tells Claude to read the note first. It does not clear while you have a half-typed message or a background agent is running, and never after a handoff you started yourself. The old session stays in `/resume`.
@@ -373,7 +375,9 @@ Think before you turn it on: it clears a session you are using. It starts only w
 
 It also sets `autoCompactWindow` to 300000 in `~/.claude/settings.json`, unless you already have a value. A plugin you already have from another source is not installed a second time. Restart open Claude Code sessions afterwards.
 
-Claude Code has to stay open for the note to be written, and the notes appear as untracked files in your repository. To turn off only the automatic move: `claude plugin disable handoff-move@notostack`. `notostack uninstall` removes both plugins, and the setting if it still has the value notostack set. No saving has been measured; the findings, estimates and limits are in [docs/CONTEXT_COST.md](docs/CONTEXT_COST.md).
+Claude Code has to stay open for the note to be written, and the notes appear as untracked files in your repository. To turn off only the automatic move: `claude plugin disable handoff-move@notostack`. `notostack uninstall` removes both plugins, and the setting if it still has the value notostack set.
+
+**Measured:** In one test on 2026-12-24 (4 pairs of sessions, one task, about 135,000 tokens of context), continuing after a 65-minute break cost 69% less at list price (95% interval 66% to 72%). The handoff itself cost about 0.13 USD, so by our calculation it pays for itself if you continue the work after about 1 idle break in 7. This is not the saving on a normal bill, which depends on how often you come back to a large session after more than an hour. The compaction window was not tested. Method and limits: [docs/CONTEXT_COST.md](docs/CONTEXT_COST.md).
 
 ## Measuring: `notostack report`
 

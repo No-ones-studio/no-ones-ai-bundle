@@ -68,7 +68,7 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 
 ### Idle handoff
 
-- **An idle session writes a note and moves to a new session before its prompt cache expires.** auto-handoff is installed unmodified and pinned by commit; the move is a separate plugin of ours, so the upstream one stays replaceable. Both are Claude Code plugins, unlike the routing hook (decision 10), because these hooks exist only as plugins; the leftovers after uninstall are documented. The compaction window is 300,000 tokens. Why: [CONTEXT_COST.md](CONTEXT_COST.md). (2026-12-23, hd, he)
+- **An idle session writes a note and moves to a new session before its prompt cache expires.** auto-handoff is installed unmodified and pinned by commit; the move is a separate plugin of ours, so the upstream one stays replaceable. Both are Claude Code plugins, unlike the routing hook (decision 10), because these hooks exist only as plugins; the leftovers after uninstall are documented. The compaction window is 300,000 tokens. It is part of the recommended setup: preselected in the menu of `notostack install`, with its license still asked. It was kept after a test in which work continued after a 65-minute break cost 69% less. Why, and the test: [CONTEXT_COST.md](CONTEXT_COST.md). (2026-12-23, hd, he; 2026-12-24, hn, ho)
 
 ### Claude tiers (`claude -p`)
 
@@ -95,7 +95,7 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 
 ### Measurement
 
-38. **No token saving has been measured, and no public claim says one exists.** The headline savings claim was removed. (2026-12-08, em; SOT section 1)
+38. **No saving on a whole bill has been measured, and no public claim says one exists.** The headline savings claim was removed. The one measured result, the idle handoff after a long break, is stated with its limits. (2026-12-08, em; 2026-12-24, hn; SOT section 1)
 39. **`notostack report` prices decisions on a baseline tier only when `--baseline` is given. There is no default baseline.** Any figure that uses the baseline is labelled as an assumption. (2026-12-18, ex)
 
 ### Release and publishing
@@ -174,7 +174,7 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 
 | Item | What is open | Owner or trigger | Ref |
 |---|---|---|---|
-| Value measurement | No saving is measured. This is the largest open question. | Owner, before v1.0.0 | SOT 13.4 item 2, 13.5 |
+| Value measurement | No saving on a whole bill is measured; only the idle handoff after a long break is (2026-12-24). This is the largest open question. | Owner, before v1.0.0 | SOT 13.4 item 2, 13.5 |
 | v1.0.0 tag | Waits for the criteria in SOT 13.5. | Owner | 2026-12-18, ev |
 | A real model behind the gateway on macOS | LiteLLM 1.110.1 ran for real on macOS arm64 on 2026-12-18, with a stub model server only. | None set | SOT 13.5 |
 | Claude Code on macOS or Windows | The hook and adapter were proven on Linux only. | Before v1.0.0, or state it in README | SOT 13.5 item 5 |

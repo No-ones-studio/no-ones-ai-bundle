@@ -50,7 +50,7 @@ COMPONENTS = {  # every item, in the order of the menu, with what the menu says 
     CCUSAGE_ITEM: "ccusage: Codex CLI and Hermes usage in `notostack report` (third party)",
 }
 ONLY_CHOICES = tuple(COMPONENTS)
-DEFAULT_ITEMS = (HOOK_ITEM, RULES_ITEM)
+DEFAULT_ITEMS = (HOOK_ITEM, RULES_ITEM, HANDOFF_ITEM)  # Enter at the menu; a license is still asked
 LICENSED_ITEMS = {GATEWAY_ITEM: GATEWAY_TOOL, HANDOFF_ITEM: handoff.TOOL, CCUSAGE_ITEM: ccusage.TOOL}
 CLAUDE_ONLY_ITEMS = frozenset({HOOK_ITEM, HANDOFF_ITEM})
 HANDLED_ERRORS = (
@@ -71,8 +71,8 @@ class Item:
 
 def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     install = subcommands.add_parser(
-        "install", help="set up the agents found here: the routing hook, the rules block and, optionally, the gateway, "
-                        "the idle handoff and ccusage",
+        "install", help="set up the agents found here: the routing hook, the rules block, the idle handoff and, "
+                        "optionally, the gateway and ccusage",
     )
     install.add_argument(
         "--agent", action="append", default=[], choices=tuple(AGENTS), metavar="AGENT",
@@ -246,8 +246,9 @@ def _choose_items(ctx: "Context", args: argparse.Namespace, agents: tuple[Agent,
     if not asks:
         return frozenset(offered)
     offered = [item for item in offered if item != GATEWAY_ITEM or GATEWAY_SUPPORTED]
+    usual = [item for item in DEFAULT_ITEMS if item != HANDOFF_ITEM or handoff.has_claude_command()]
     default = [index for index, item in enumerate(offered)
-               if item in DEFAULT_ITEMS or LICENSED_ITEMS.get(item) in args.accept_license]
+               if item in usual or LICENSED_ITEMS.get(item) in args.accept_license]
     picked = choose(ctx.ask, "What to set up:", [COMPONENTS[item] for item in offered], default)
     return frozenset(offered[index] for index in picked)
 

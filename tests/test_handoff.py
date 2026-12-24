@@ -202,6 +202,44 @@ class InteractiveTests(HandoffSandbox):
         self.assertEqual(len(self.calls), 3)
 
 
+class DefaultInstallTests(HandoffSandbox):
+    """Enter at the menu sets up the hook, the rules block and the handoff."""
+
+    def install_with_enter(self, *answers):
+        with mock.patch("notostack.setup_cli.GATEWAY_SUPPORTED", False), \
+                mock.patch("notostack.handoff.has_claude_command", lambda: True):
+            return self.run_cli("install", tty=True, answers=("", *answers))
+
+    def test_enter_sets_up_the_handoff_with_the_hook_and_the_rules(self):
+        code, out, _ = self.install_with_enter("y", "y")
+        self.assertIn("[1 2 3]", self.asked[0])
+        self.assertIn("License: MIT", out)
+        manifest = read_manifest(self.home)
+        self.assertEqual((code, len(manifest.hooks), len(manifest.blocks)), (0, 1, 1))
+        self.assertEqual([t.tool for t in manifest.tools], ["auto-handoff"])
+        self.assertEqual((len(self.calls), self.data()[KEY]), (3, handoff.WINDOW_TOKENS))
+
+    def test_a_second_full_install_does_not_move_the_hook_behind_the_new_settings(self):
+        self.settings.write_text(json.dumps({"model": "sonnet"}, indent=2) + "\n", encoding="utf-8")
+        self.install_with_enter("y", "y")
+        before = self.snapshot()
+        code, out, _ = self.install_with_enter()  # the menu only
+        self.assertEqual((code, len(self.asked), self.snapshot()), (0, 1, before))
+        self.assertIn("nothing to change", out)
+
+    def test_declining_the_license_keeps_the_hook_and_the_rules(self):
+        code, _, _ = self.install_with_enter("y", "n")
+        manifest = read_manifest(self.home)
+        self.assertEqual((code, len(manifest.hooks), len(manifest.blocks), manifest.tools), (0, 1, 1, ()))
+        self.assertEqual((self.calls, KEY in self.data()), ([], False))
+
+    def test_without_the_claude_command_enter_leaves_it_out(self):
+        with mock.patch("notostack.handoff.has_claude_command", lambda: False):
+            code, _, _ = self.run_cli("install", tty=True, answers=("", "y"))
+        self.assertEqual((code, self.calls, read_manifest(self.home).tools), (0, [], ()))
+        self.assertIn("[1 2]", self.asked[0])
+
+
 class ShippedFilesTests(unittest.TestCase):
     def test_the_catalog_pins_a_full_commit_and_ships_only_our_plugin(self):
         catalog = json.loads((handoff.SHIPPED / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))

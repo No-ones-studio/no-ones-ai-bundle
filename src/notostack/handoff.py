@@ -75,6 +75,10 @@ def plan(home: Path, claude: Path) -> Plan:
     )
 
 
+def has_claude_command() -> bool:
+    return shutil.which("claude") is not None
+
+
 def _claude() -> str:
     found = shutil.which("claude")
     if found is None:

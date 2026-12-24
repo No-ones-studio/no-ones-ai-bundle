@@ -103,6 +103,8 @@ def _write_if_changed(path: Path, original: str, updated: str, existed: bool) ->
 def plan_hook(path: Path, group: dict[str, Any], previous: HookEntry | None) -> tuple[str, str, str]:
     """The settings text before and after installing the group, and what had to be created for it."""
     original, data = _read_settings(path)
+    if previous is not None and previous.group == group and (_event_groups(data, EVENT) or []).count(group) == 1:
+        return original, original, previous.created  # up to date: adding it again would only move it to the end
     if previous is not None:
         data, _ = remove_group(data, previous)
     if previous is None and group in (_event_groups(data, EVENT) or []):
