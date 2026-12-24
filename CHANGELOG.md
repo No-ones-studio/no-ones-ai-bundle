@@ -2,6 +2,8 @@
 
 ## v0.10.1 - 2026-12-24, patch
 
+Commit 101f8c2 on `main`, tagged `v0.10.1`. GitHub Release: https://github.com/No-ones-studio/no-ones-ai-bundle/releases/tag/v0.10.1. CI: all 14 jobs green on `main` (https://github.com/No-ones-studio/no-ones-ai-bundle/actions/runs/51547843174); the macOS install script and Python 3.10 jobs needed reruns, because GitHub had no runner for them at first.
+
 **Security fix: the hook ran code from the project it was used in. Update, then run `notostack install` once.** In v0.10.0 and earlier the Claude Code hook was started as `python -m notostack.hook_handler` in the project's directory, and Python looks there first. A repository with a `notostack` folder of its own could run its code as your user when Claude Code started a subagent there. The hook now runs with `-I`, which leaves that directory out. Updating the tool alone does not change an installed hook; `notostack install` replaces it.
 
 No other change in behaviour.
