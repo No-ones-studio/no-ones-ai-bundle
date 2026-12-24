@@ -5,10 +5,10 @@ const PATH = '/p/docs/handoffs/2026-01-01-1000-work.md'
 const HANDOFF = 'auto-handoff:handoff'
 const presentation = { isFullscreen: false, columns: 80 }
 
-type Setup = { draft?: string; status?: 'idle' | 'busy'; tokens?: number; surfaces?: readonly 'terminal'[]; stored?: string[] }
+type Setup = { draft?: string; status?: 'idle' | 'busy'; tokens?: number; surfaces?: readonly 'terminal'[]; stored?: Record<string, unknown> }
 
 const engine = (on: On, setup: Setup = {}) => {
-  const { draft = '', status = 'idle', tokens, surfaces = ['terminal'], stored = [] } = setup
+  const { draft = '', status = 'idle', tokens, surfaces = ['terminal'], stored = {} } = setup
   const live = { draft, status, tokens, session: 's1' }
   const clock = mock.clock(on)
   const ran: string[] = []
@@ -26,9 +26,13 @@ const engine = (on: On, setup: Setup = {}) => {
   on('session.usage', () => ({ value: { context: { tokens: live.tokens, window: 1_000_000 } } as never }))
   on('session.surfaces', () => ({ value: surfaces }))
   on('session.id', () => ({ value: live.session }))
-  on('store.get', (_$, e) => ({ value: stored.includes(e.key) ? true : undefined }))
+  on('store.get', (_$, e) => ({ value: stored[e.key] as never }))
   on('store.set', (_$, e) => {
-    stored.push(e.key)
+    stored[e.key] = e.value
+    return { value: undefined }
+  })
+  on('store.delete', (_$, e) => {
+    delete stored[e.key]
     return { value: undefined }
   })
   on('ui.toast', () => ({ value: undefined }))
@@ -39,7 +43,7 @@ const engine = (on: On, setup: Setup = {}) => {
   })
   on('session.end', (_$, e) => ({ sessionId: e.sessionId }))
 
-  return { clock, ran, contexts, live }
+  return { clock, ran, contexts, live, stored }
 }
 
 const handoff = (origin: { kind: 'plugin'; name: string } | { kind: 'composer' }) => ({ command: HANDOFF, args: '', origin, presentation })
@@ -61,6 +65,36 @@ test('an idle handoff clears, and only the next prompt gets the note', async ($,
   await $.prompt.submit(prompt)
   expect(contexts[0]?.[0]).toContain(PATH)
   expect(contexts[1]).toBe(undefined)
+})
+
+test('the note outlives the process: it is kept under the new session until used', async ($, on) => {
+  const { clock, contexts, stored } = engine(on)
+
+  await $.command.run(handoff(IDLE))
+  await $.tool.call(write)
+  await $.turn.complete(done)
+  await clock.advance(1)
+  expect(stored).toEqual({ 'note:s1': PATH })
+
+  await $.prompt.submit(prompt)
+  expect(contexts[0]?.[0]).toContain(PATH)
+  expect(stored).toEqual({})
+})
+
+test('a restarted session gets the note it was left, once, and no other session does', async ($, on) => {
+  const { contexts, live } = engine(on, { stored: { 'note:s1': PATH } })
+
+  live.session = 's2'
+  await $.prompt.submit(prompt)
+  expect(contexts[0]).toBe(undefined)
+
+  live.session = 's1'
+  await $.prompt.submit({ ...prompt, origin: { kind: 'plugin', name: 'other' } })
+  await $.prompt.submit(prompt)
+  await $.prompt.submit(prompt)
+  expect(contexts[1]).toBe(undefined)
+  expect(contexts[2]?.[0]).toContain(PATH)
+  expect(contexts[3]).toBe(undefined)
 })
 
 test('a Windows path counts as a handoff', async ($, on) => {
@@ -124,13 +158,14 @@ test('a running background agent keeps the session', async ($, on) => {
 })
 
 test('a later /clear by the person drops the note', async ($, on) => {
-  const { clock, contexts } = engine(on)
+  const { clock, contexts, live } = engine(on)
 
   await $.command.run(handoff(IDLE))
   await $.tool.call(write)
   await $.turn.complete(done)
   await clock.advance(1)
   await $.session.end({ reason: 'clear', sessionId: 's2', resume: { id: 's2' } })
+  live.session = 's2'
   await $.prompt.submit(prompt)
   expect(contexts[0]).toBe(undefined)
 })
@@ -224,7 +259,7 @@ test('a draft or a background agent puts it off to a later turn', LARGE, async (
 })
 
 test('a session resumed after its handoff is left alone, a new one is not', LARGE, async ($, on) => {
-  const { clock, ran, live } = engine(on, { tokens: 300_000, stored: ['context:s1'] })
+  const { clock, ran, live } = engine(on, { tokens: 300_000, stored: { 'context:s1': true } })
 
   await $.turn.complete(done)
   await clock.advance(1)
@@ -245,7 +280,7 @@ test('a session with nobody to see it, like claude -p, is left alone', LARGE, as
 })
 
 test('a handoff the person types over the threshold does not clear', LARGE, async ($, on) => {
-  const { clock, ran } = engine(on, { tokens: 300_000, stored: ['context:s1'] })
+  const { clock, ran } = engine(on, { tokens: 300_000, stored: { 'context:s1': true } })
 
   await $.command.run(handoff({ kind: 'composer' }))
   await $.tool.call(write)

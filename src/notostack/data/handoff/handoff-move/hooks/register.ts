@@ -13,8 +13,8 @@ const HANDOFF = 'auto-handoff:handoff'
 const HANDOFF_FILE = /(^|[\\/])docs[\\/]handoffs[\\/][^\\/]+\.md$/
 const PERSON: ReadonlySet<PromptOrigin['kind']> = new Set(['composer', 'bridge', 'sdk'])
 
-// ponytail: module variables outlive /clear but not a plugin reload or quitting
-// Claude Code; use $.store if a handoff must follow the person across restarts.
+// Module variables outlive /clear but not the process, and the desktop app stops
+// the process of an idle session: the note's path is also in $.store until used.
 let isAutoHandoff = false
 let isStarting = false
 let isMoving = false
@@ -27,6 +27,34 @@ function reset() {
   isMoving = false
   written = null
   pending = null
+}
+
+const noteKey = async ($: EngineInterface) => `note:${await $.session.id()}`
+
+async function keep($: EngineInterface, path: string) {
+  try {
+    await $.store.set(await noteKey($), path)
+  } catch {
+    // Still in memory, which is enough while Claude Code keeps running.
+  }
+}
+
+async function take($: EngineInterface) {
+  const path = pending
+  pending = null
+
+  try {
+    const key = await noteKey($)
+    const kept = await $.store.get(key)
+
+    if (typeof kept !== 'string') return path
+
+    await $.store.delete(key)
+
+    return path ?? kept
+  } catch {
+    return path
+  }
 }
 
 async function isInUse($: EngineInterface) {
@@ -84,6 +112,7 @@ async function move($: EngineInterface, path: string) {
     await $.command.run({ command: 'clear' })
     // After the clear: its own session.end resets everything.
     pending = path
+    await keep($, path)
     $.ui.toast(`new session; your next message continues from ${path}`)
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
@@ -135,7 +164,7 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  on('prompt.submit', ($, e, next) => {
+  on('prompt.submit', async ($, e, next) => {
     if (!PERSON.has(e.origin.kind)) return next(e)
 
     // The person is back: whatever was under way, do not clear under them.
@@ -143,10 +172,13 @@ export const register: Register = (on, options) => {
     isStarting = false
     isMoving = false
 
-    if (pending === null || e.command !== undefined) return next(e)
+    if (e.command !== undefined) return next(e)
 
-    const note = `This session continues earlier work that was cleared. Before answering, read the handoff at ${pending}, then handle the message with that context. If the message is clearly unrelated, ignore the handoff.`
-    pending = null
+    const path = await take($)
+
+    if (path === null) return next(e)
+
+    const note = `This session continues earlier work that was cleared. Before answering, read the handoff at ${path}, then handle the message with that context. If the message is clearly unrelated, ignore the handoff.`
 
     return next({ ...e, context: [...(e.context ?? []), note] })
   })

@@ -11,6 +11,7 @@
 - Run with the real Codex CLI 0.180.0, Hermes 0.19.0 and Claude Code 2.1.357 on Linux with a stand-in model server; Codex CLI and a task handed to Hermes also with the free Z.ai GLM-4.7-Flash.
 - New check `tests/live/handoff_live.py`: drives the real Claude Code 2.1.357 terminal app through an idle handoff without a login. It passed on Linux and Windows (GitHub runners).
 - The gateway's model list no longer makes Codex CLI log an error, and a delegated agent is told to leave no helper files in its patch.
+- Fixed: after an idle handoff, the new session was not told to read the note when Claude Code had been stopped in between. The desktop app does that to every idle session after about an hour. `handoff-move` 0.2.1 keeps the note's path on disk until your next message.
 - Fixed: on Windows, `notostack doctor` warned "version probe failed" for a Claude Code installed with npm.
 - Free models take turns, and one that fails is kept: `run` tries your other free models before a paid tier, rests the failed one for 30 minutes and then tries it again. Before, one failure went straight to the next tier, and the same free model was always asked first.
 

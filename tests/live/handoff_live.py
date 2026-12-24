@@ -104,7 +104,9 @@ class Terminal:
         self.write("\r")
 
 
-def main():
+def main(is_restarted):
+    """``is_restarted``: stop Claude Code after the clear and resume the new session, as the desktop app does."""
+    SEEN.clear()
     sys.stdout.reconfigure(errors="replace")
     root = Path(tempfile.mkdtemp(prefix="handoff-live-")).resolve()
     claude, project = root / ".claude", root / "project"
@@ -154,6 +156,11 @@ def main():
         wait("a new session was started", lambda: "newsession" in re.sub(r"\s", "", terminal.shown()), 60)
         before = len(SEEN)
         time.sleep(2)
+        if is_restarted:
+            terminal.process.terminate(force=True)
+            sessions = sorted((claude / "projects").rglob("*.jsonl"), key=lambda path: path.stat().st_mtime)
+            terminal = Terminal([shutil.which("claude"), "--resume", sessions[-1].stem], project, env)
+            time.sleep(8)
         terminal.say("SECOND-PROMPT")
         wait("the next prompt was sent", lambda: any(
             "SECOND-PROMPT" in json.dumps(messages) for messages in SEEN[before:]), 60)
@@ -166,4 +173,6 @@ def main():
         server.shutdown()
 
 
-main()
+for restarted in (False, True):
+    print(f"-- the session is {'stopped and resumed' if restarted else 'left open'} --", flush=True)
+    main(restarted)
