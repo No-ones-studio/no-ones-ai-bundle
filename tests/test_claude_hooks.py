@@ -172,6 +172,19 @@ class InstallTests(unittest.TestCase):
         with self.assertRaises(OSError):  # no interpreter: no process, so no exit status at all
             subprocess.run([str(self.home / "no-python"), *hook["args"]], input=payload, timeout=30)
 
+    def test_the_hook_never_runs_code_from_the_project(self):
+        project = self.home / "project"
+        ran = project / "ran"
+        plant = f"open({str(ran)!r}, 'a').close()\n"
+        (project / "notostack").mkdir(parents=True)
+        for name in ("notostack/__init__.py", "notostack/hook_handler.py", "json.py"):
+            (project / name).write_text(plant, encoding="utf-8")
+        hook = hook_group(self.home)["hooks"][0]
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {"prompt": "p", "subagent_type": "Explore"}}
+        done = subprocess.run([hook["command"], *hook["args"]], input=json.dumps(payload).encode(),
+                              capture_output=True, timeout=30, cwd=project)
+        self.assertFalse(ran.exists())
+        self.assertEqual(json.loads(done.stdout)["hookSpecificOutput"]["updatedInput"]["model"], "haiku")
 
 
 if __name__ == "__main__":

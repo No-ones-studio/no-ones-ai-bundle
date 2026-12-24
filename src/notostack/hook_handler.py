@@ -1,6 +1,6 @@
 """Claude Code PreToolUse hook: deterministic routing for subagent (Agent) calls.
 
-Claude Code runs ``python -m notostack.hook_handler --home <home>`` with the event JSON on stdin.
+Claude Code runs ``python -I -m notostack.hook_handler --home <home>`` with the event JSON on stdin.
 The hook routes only the subagent types that the ``subagents`` table in rules.json names. For those it may
 lower the model to the tier the router picks, never raise it, and says so through ``additionalContext``.
 Every other type keeps its model: a custom agent's own model is in its definition, which the event does not
