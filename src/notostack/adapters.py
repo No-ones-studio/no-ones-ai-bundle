@@ -29,6 +29,8 @@ CUT_OFF = "length"
 ALLOWED_SCHEMES = frozenset({"http", "https"})
 LOCALHOST_NAMES = frozenset({"localhost"})
 PROVIDER_FIELDS = frozenset({"base_url", "api_key_file"})
+# The provider refused this prompt; another prompt may do. Any other HTTP error is about the model or its account.
+PROMPT_REFUSED_CODES = frozenset({400, 413, 422})
 # LiteLLM answers with the alias in "model" and names the upstream model in this header.
 ACTUAL_MODEL_HEADER = "x-litellm-model-name"
 # Whatever provider names this file gets the gateway's checks. Compared without case for macOS.
@@ -37,14 +39,17 @@ GATEWAY_KEY_FILE = "gateway/master.key"
 
 class AdapterError(Exception):
     """A failed attempt. `headers` is set when the provider answered. `completion` is set when usable
-    usage data came back with the failure (tokens, cost, model), so the runner counts the call."""
+    usage data came back with the failure (tokens, cost, model), so the runner counts the call. `is_model_down` is
+    set when the model itself is failing (an HTTP error or a timeout), so the next prompt would likely fail too."""
 
     def __init__(
-        self, message: str, headers: Mapping[str, str] | None = None, completion: "Completion | None" = None
+        self, message: str, headers: Mapping[str, str] | None = None, completion: "Completion | None" = None,
+        is_model_down: bool = False,
     ) -> None:
         super().__init__(message)
         self.headers = headers
         self.completion = completion
+        self.is_model_down = is_model_down
 
 
 class ProviderConfigError(ValueError):
@@ -243,9 +248,13 @@ def openai_compatible(
                 body = response.read()
         except urllib.error.HTTPError as exc:
             with exc:
-                raise AdapterError(f"HTTP {exc.code} from {url}", dict(exc.headers.items())) from exc
+                raise AdapterError(
+                    f"HTTP {exc.code} from {url}", dict(exc.headers.items()),
+                    is_model_down=exc.code not in PROMPT_REFUSED_CODES,
+                ) from exc
         except (urllib.error.URLError, OSError) as exc:
-            raise AdapterError(f"cannot reach {url}: {exc}") from exc
+            is_timeout = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
+            raise AdapterError(f"cannot reach {url}: {exc}", is_model_down=is_timeout) from exc
         return _parse_completion(body, model_id, headers)
 
     return complete

@@ -262,7 +262,7 @@ notostack ledger show [--json]
 notostack ledger record --model ID [--requests N] [--tokens N] [--header "Name: value"]...
 ```
 
-`route` picks the cheapest tier that can take the task. The first rule matching task type and size gives a minimum tier. The router walks tiers upward from there and takes the first tier with a model that fits the size (its `context_tokens`, if set) and has budget left. Within a tier it prefers the model with the most remaining budget (see Ranking below), and ties go to catalog order. It never routes below the rule's minimum tier. `route` and `ledger show` never write. `ledger record` and `run` write, both through the same locked `ledger.record` function.
+`route` picks the cheapest tier that can take the task. The first rule matching task type and size gives a minimum tier. The router walks tiers upward from there and takes the first tier with a model that fits the size (its `context_tokens`, if set) and has budget left. Within a tier it prefers the model with the most remaining budget (see Ranking below), and ties go to catalog order, or in the `free` tier to the model used least recently. It never routes below the rule's minimum tier. `route` and `ledger show` never write. `ledger record` and `run` write, both through the same locked `ledger.record` function.
 
 Tiers, in order: `local`, `free`, `haiku`, `sonnet`, `opus`. Task types: `trivial`, `explain`, `edit`, `debug`, `review`, `refactor`, `design`.
 
@@ -309,6 +309,17 @@ Free providers may log prompts, even those that do not train on them. From their
 - **Cloudflare Workers AI:** does not train on your content. AI Gateway logging, if you use it, stores whole prompts.
 - **OpenRouter `:free` models:** the provider behind a model may train on prompts. Do not use them for private code.
 
+### Free models take turns
+
+A free model that fails stays in `models.json`; there is no need to remove it.
+
+- `run` takes free models with equal budgets in turn, the least recently used first. Catalog order decides between unused ones.
+- When one fails, `run` sends the same prompt to the next free model. It goes on to a paid tier only when every free model that fits was tried once. So a prompt can reach several of your free providers.
+- A model that is down (a timeout, or an HTTP error other than 400, 413 and 422) rests for 30 minutes, or as long as its provider says in `Retry-After`. After that it takes its turn again, with a real task: there are no test requests. `notostack ledger show` prints `blocked_until` for each model.
+- When nothing answers at all, for example because the gateway is stopped, `run` goes to the next tier at once and no model rests.
+- A free model that hangs costs its whole `timeout_seconds` (default 300) before the next one is tried. Set a lower value for models that often hang.
+- Codex CLI, Hermes and `notostack delegate` rotate inside the gateway instead: see "Rotation".
+
 ## Running a task
 
 ```
@@ -316,7 +327,7 @@ notostack run --task-type trivial "rename this variable"
 echo "explain this stack trace" | notostack run --task-type explain --json -
 ```
 
-`run` routes the task like `route`, sends the prompt to the chosen model and prints the answer. It then records one request, the tokens the provider reported and any rate-limit headers with `ledger record`. If the call fails, it warns, raises the tier floor one step and routes again, for at most 3 attempts. `--size` defaults to an estimate of 4 characters per token.
+`run` routes the task like `route`, sends the prompt to the chosen model and prints the answer. It then records one request, the tokens the provider reported and any rate-limit headers with `ledger record`. If the call fails, it warns, raises the tier floor one step and routes again, for at most 3 tiers. In the `free` tier it first tries your other free models, each once (see Free models take turns). `--size` defaults to an estimate of 4 characters per token.
 
 A model's `provider` picks the adapter. Providers are listed in `providers.json` as `{"name": "base URL"}` or `{"name": {"base_url": ..., "api_key_file": "path relative to <home>"}}`. The shipped file has `ollama` at `http://127.0.0.1:11434/v1` and `litellm` (the gateway) at `http://127.0.0.1:4000/v1` with key file `gateway/master.key`. A file at `<home>/providers.json` replaces it whole. Every provider speaks the OpenAI-compatible `/chat/completions` API. Base URLs must be on localhost (`localhost` or a loopback IP). notostack ignores `http_proxy` and does not follow redirects, so requests never leave the machine. Remote free APIs are reached only through a local gateway.
 
@@ -404,7 +415,7 @@ The list is from the providers' own pages on 2026-12-24. Free offers change, so 
 Free models come and go, so a model that fails is passed over, not removed:
 
 - **Codex CLI, Hermes and handed-over tasks** use the gateway's own model `notostack-free`. It passes each request on to the free model that answered last. If that one refuses, or has not begun to answer after 3 minutes, the next one is tried within the same request, so the session goes on.
-- **`notostack run`** tries every free model that fits before it goes on to a paid tier.
+- **`notostack run`** has rules of its own: see "Free models take turns".
 - **A failed model rests** for 5 minutes, then 30 minutes, 2 hours and at most 6 hours while it keeps failing (after "too many requests": as long as the provider says, else 1 minute). Then it may be tried again. When all of them rest, they are tried anyway. A request that a model calls invalid tries the next model but rests none.
 - `notostack gateway status` lists what each model did since the gateway started; a restart forgets it. A model with a window under 64,000 tokens is left out of `notostack-free`.
 - A project that uses `notostack-free` may send its text to any of your free providers, not to one only.

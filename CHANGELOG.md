@@ -3,7 +3,7 @@
 ## Unreleased
 
 - New command `notostack keys`: a guided setup for free API keys (Z.ai, NVIDIA, OpenRouter, Google Gemini, Groq). It shows limits and what each provider does with prompts, stores the key, adds the model, and offers to allow the project and to send one test request.
-- Free models rotate: the gateway serves `notostack-free`, which passes each request to a free model that works and tries the next one when it fails. Failed models rest and are tried again later. `notostack run` tries every free model before a paid tier, `notostack keys --test` tries them all, and `notostack gateway status` shows how each did.
+- Free models rotate: the gateway serves `notostack-free`, which passes each request to a free model that works and tries the next one when it fails. Failed models rest and are tried again later. `notostack keys --test` tries them all, and `notostack gateway status` shows how each did.
 - New install item `agent-models`: the gateway's local and free models as an extra choice in Codex CLI (`codex --profile notostack`) and Hermes (`--provider notostack`), in files of their own. Never part of a plain `--yes`.
 - New command `notostack delegate` and install item `cooperate`: Claude Code and Hermes hand each other tasks. The other agent works in a throwaway copy of the repository; its changes come back as a patch that nothing applies by itself. Never part of a plain `--yes`.
 - The gateway makes a second key at each start, which opens only local models. Codex CLI and Hermes get it in projects that are not listed in `free_tier.json`.
@@ -12,6 +12,7 @@
 - New check `tests/live/handoff_live.py`: drives the real Claude Code 2.1.357 terminal app through an idle handoff without a login. It passed on Linux and Windows (GitHub runners).
 - The gateway's model list no longer makes Codex CLI log an error, and a delegated agent is told to leave no helper files in its patch.
 - Fixed: on Windows, `notostack doctor` warned "version probe failed" for a Claude Code installed with npm.
+- Free models take turns, and one that fails is kept: `run` tries your other free models before a paid tier, rests the failed one for 30 minutes and then tries it again. Before, one failure went straight to the next tier, and the same free model was always asked first.
 
 ## v0.10.1 - 2026-12-24, patch
 

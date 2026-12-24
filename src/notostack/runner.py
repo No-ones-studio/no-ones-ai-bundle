@@ -1,8 +1,8 @@
 """Run one task: route it, call the model through its provider adapter, record usage in the ledger.
 
-When a free model fails, the next free one is tried. Otherwise a failed call moves the tier floor up one step
-(``next_tier``) and the task is routed again. At most ``max_attempts`` tiers are tried. Free models that failed at the
-gateway a short while ago are left out until their rest is over.
+On a failed call the tier floor moves up one step (``next_tier``) and the task is routed again,
+for at most ``max_attempts`` tiers. The free tier is left only when each of its models was tried once: a free
+model that is down rests for ``FREE_REST_SECONDS`` and is then tried again.
 """
 
 import math
@@ -15,12 +15,11 @@ from typing import Any
 from notostack.adapters import Adapter, AdapterError, Completion, check_window
 from notostack.catalog import LOCAL_TIER, Model, load_models, load_rules
 from notostack.free_tier import FREE_TIER_FILENAME, current_project, is_allowed
-from notostack.gateway import TOOL as GATEWAY
-from notostack.gateway import model_health
 from notostack.ledger import LEDGER_FILENAME, LedgerTooNew, Warn, load_ledger, record, warn_stderr
 from notostack.router import FREE_TIER, SKIP_NONE_FIT, SKIP_NOT_ALLOWED, NoRoute, next_tier, route
 
 DEFAULT_MAX_ATTEMPTS = 3
+FREE_REST_SECONDS = 1800.0
 # ponytail: 4 characters per token is a rough estimate; callers that know the size pass it.
 CHARS_PER_TOKEN = 4
 BYTES_PER_TOKEN = 2  # for text that is not ASCII; 3 was too low for Persian and emoji
@@ -86,16 +85,19 @@ def _record_usage(
     headers: Mapping[str, Any] | None,
     clock: Callable[[], float],
     warn: Warn,
+    requests: int = 1,
+    rest_seconds: float | None = None,
 ) -> None:
-    """Count one answered call. The call is already paid for, so a ledger that cannot be written only warns."""
+    """Count one call. An answered call is already paid for, so a ledger that cannot be written only warns."""
     tokens = completion.tokens if completion else 0
     try:
         record(
-            path, catalog, model_id, 1, tokens, clock, headers, warn,
+            path, catalog, model_id, requests, tokens, clock, headers, warn,
             cost_usd=completion.cost_usd if completion else 0.0, actual_model=completion.model if completion else None,
+            rest_seconds=rest_seconds,
         )
     except (OSError, LedgerTooNew) as exc:
-        warn(f"{model_id}: usage was not recorded: 1 request, {tokens} tokens ({exc})")
+        warn(f"{model_id}: usage was not recorded: {requests} request, {tokens} tokens ({exc})")
 
 
 def run_task(
@@ -140,27 +142,21 @@ def run_task(
 
     attempts: list[Attempt] = []
     floor: str | None = None
-    tiers_tried = 0
-    routable = tuple(catalog)
-    if free_allowed:
-        health = model_health(home)
-        for model in [m for m in catalog if (m.tier, m.provider) == (FREE_TIER, GATEWAY) and m.id in health]:
-            left = health[model.id].retry_at - clock()
-            if left > 0:
-                warn(f"{model.id} (free) not used: it failed ({health[model.id].error}); "
-                     f"next try in {math.ceil(left / 60)} min")
-                routable = tuple(m for m in routable if m.id != model.id)
-    while tiers_tried < max_attempts:
+    failed_free: set[str] = set()
+    while True:
         try:
             decision = route(
-                task_type, size, routable, rules, load_ledger(ledger_path, warn), clock(), floor, free_allowed,
-                prompt_tokens,
+                task_type, size, [m for m in catalog if m.id not in failed_free], rules,
+                load_ledger(ledger_path, warn), clock(), floor, free_allowed, prompt_tokens,
             )
         except NoRoute as exc:
             tell_skipped(exc.skipped)
             if not attempts:
                 raise
             raise TaskFailed(f"no higher tier to escalate to: {exc.reason}", tuple(attempts)) from exc
+        tried_tiers = {attempt.tier for attempt in attempts}
+        if decision.tier not in tried_tiers and len(tried_tiers) >= max_attempts:
+            break
         tell_skipped(decision.skipped)
         if attempts:
             warn(f"trying {decision.model_id} ({decision.tier}) instead")
@@ -174,19 +170,23 @@ def run_task(
                 check_window(completion, model.context_tokens)
         except AdapterError as exc:
             answered = exc.completion
-            if exc.headers is not None or answered is not None:
+            is_answered = exc.headers is not None or answered is not None
+            is_free = decision.tier == FREE_TIER
+            is_resting = is_free and exc.is_model_down
+            if is_answered or is_resting:
                 # The provider answered, so the request counts and its rate-limit headers apply. Usage that
                 # came back with the failure (tokens, cost, the model that ran) is counted too.
-                _record_usage(ledger_path, catalog, model.id, answered, exc.headers, clock, warn)
+                _record_usage(
+                    ledger_path, catalog, model.id, answered, exc.headers, clock, warn, int(is_answered),
+                    FREE_REST_SECONDS if is_resting else None,
+                )
             attempts.append(Attempt(decision.tier, model.id, str(exc)))
             warn(f"{model.id} ({decision.tier}) failed: {exc}")
-            if decision.tier == FREE_TIER:
-                routable = tuple(m for m in routable if m.id != model.id)
-                if any(m.tier == FREE_TIER for m in routable):
-                    floor = FREE_TIER
-                    continue
-            tiers_tried += 1
-            floor = next_tier(decision.tier)
+            if is_free and (is_answered or exc.is_model_down):
+                failed_free.add(model.id)
+                floor = FREE_TIER
+                continue
+            floor = next_tier(decision.tier)  # also when nothing answered: the other free models share the gateway
             if floor is None:
                 break
             continue
