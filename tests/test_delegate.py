@@ -104,6 +104,8 @@ class CopyTests(DelegateSandbox):
 
     def test_write_without_a_change_says_so(self):
         self.assertIn("no files were changed", self.delegate("--write", "x")[1])
+        self.assertIn("no files were changed", json.loads(self.delegate("--write", "--json", "x")[1])["warning"])
+        self.assertIsNone(json.loads(self.delegate("--json", "x")[1])["warning"])
         self.assertEqual(self.left_over(), [])
 
     def test_a_planted_git_directory_runs_nothing(self):
@@ -179,9 +181,9 @@ class AgentTests(DelegateSandbox):
         self.assertNotIn("--provider", self.command())
         self.assertEqual(self.command()[self.command().index("-t") + 1], "file")
         self.assertEqual(self.calls[-1][2]["HERMES_WRITE_SAFE_ROOT"], str(self.calls[-1][1]))
-        self.assertIn("You cannot run anything", self.command()[-1])
+        self.assertIn("You have no shell", self.command()[-1])
         self.delegate("--shell", "--model", "theirs", "look")
-        self.assertNotIn("You cannot run anything", self.command()[-1])
+        self.assertNotIn("You have no shell", self.command()[-1])
         self.assertEqual(self.command()[self.command().index("-t") + 1], "file,terminal")
         self.assertEqual(self.command()[1:3], ["-m", "theirs"])
 

@@ -50,10 +50,12 @@ REPORT_REQUEST = (
 )
 READ_RULE = "Do not change any file."
 WRITE_RULE = (
-    "Edit the files in the working directory; do not commit. Everything left there becomes part of the patch, so "
-    "leave no notes or helper scripts behind."
+    "Make the change yourself, in the files of the working directory, with your file editing tool: describing it "
+    "changes nothing. Do not commit. Everything left there becomes part of the patch, so leave no notes or helper "
+    "scripts behind."
 )
-NO_SHELL_RULE = " You cannot run anything, so write no script to check your work: say in the report what to run."
+NO_SHELL_RULE = " You have no shell, so write no script to check your work."
+NO_CHANGE = "no files were changed: the report may only describe the work, so do not take it as done"
 
 
 class DelegateError(Exception):
@@ -355,6 +357,7 @@ def run(args: argparse.Namespace, home: Path, clock: Callable[[], float]) -> int
         print(json.dumps({
             "agent": args.to, "model": report.model, "tokens": report.tokens, "cost_usd": report.cost_usd,
             "report": text, "patch": str(report.patch) if report.patch else None, "files": report.files,
+            "warning": NO_CHANGE if args.write and not report.patch else None,
         }, ensure_ascii=False))
         return 0
     print(text)
@@ -362,7 +365,7 @@ def run(args: argparse.Namespace, home: Path, clock: Callable[[], float]) -> int
         print(f"\nchanged {len(report.files)} files: {', '.join(report.files[:20])}\nnot applied. Read it, then from the "
               f"repository's top directory: git apply {shlex.quote(str(report.patch))}")
     elif args.write:
-        print("\nno files were changed")
+        print(f"\n{NO_CHANGE}")
     print(f"{args.to}: {report.model}, {report.tokens} tokens"
           + (f", ${report.cost_usd:.4f} (list-price estimate)" if report.cost_usd > 0 else ""), file=sys.stderr)
     return 0
