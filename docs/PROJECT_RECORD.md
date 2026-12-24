@@ -2,7 +2,7 @@
 
 What was decided while building notostack, what was built, and what was considered and not done. Written for the owner and for anyone who wants to know why the tool works the way it does. For how to use it, see the [README](../README.md); for every change per version, see [CHANGELOG.md](../CHANGELOG.md).
 
-State on 2026-12-23: v0.9.7 is the latest release, a public beta. The tool is feature-complete for its first version. What remains is measurement: the owner runs it on real work and records a weekly report (SOT section 14), and v1.0.0 waits for those results. Dates are when a decision was taken. The short ids in brackets (for example `ev`) point into the maintainers' private decision log; "locked" means one of the founding decisions of 2026-12-02.
+State on 2026-12-24: v0.10.0 is the latest release, a public beta. The tool is feature-complete for its first version. What remains is measurement: the owner runs it on real work and records a weekly report (SOT section 14), and v1.0.0 waits for those results. Dates are when a decision was taken. The short ids in brackets (for example `ev`) point into the maintainers' private decision log; "locked" means one of the founding decisions of 2026-12-02.
 
 ## What was built
 
@@ -24,6 +24,7 @@ State on 2026-12-23: v0.9.7 is the latest release, a public beta. The tool is fe
 | v0.9.5 | 2026-12-18 | No Claude Code version pin; `doctor` checks Claude Code, the hook and the gateway; `install --only`; the hook decision log; `notostack report`; owner-only file modes. |
 | v0.9.6 | 2026-12-18 | This record, a step-by-step install guide, a corrected installer message. |
 | v0.9.7 | 2026-12-23 | The hook no longer lowers `general-purpose` and custom subagents; a guard against prompts that do not fit a local model; free models only in listed projects; first GitHub Release. |
+| v0.10.0 | 2026-12-24 | Idle handoff in the recommended setup; `install` for Codex CLI and Hermes; one command from script to setup, also without a clone; optional ccusage in the report. |
 
 In one paragraph: notostack routes a task to the cheapest model tier that can take it (`local`, `free`, `haiku`, `sonnet`, `opus`), keeps a local ledger of quota use per model, sets the model of Claude Code subagent calls through a hook, writes routing advice into `CLAUDE.md`, can run a loopback LiteLLM gateway for local and free models, stores API keys safely, and measures Claude Code usage and the hook's decisions. Everything it changes on a machine is recorded in a manifest and undone by `notostack uninstall`.
 
@@ -168,7 +169,7 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 | Hash-pinning the secrets extra beyond exact version | Only if uv allows it. | Deferred. | 2026-12-16, eu |
 | Routing rule tuning | Thresholds are untuned defaults until measured. | Deferred. | 2026-12-03, az; SOT 13.3 |
 | PyPI publication | GitHub is the distribution for now. Check the name first. | Deferred. | 2026-12-18, ev |
-| GitHub Release for versions before v0.9.7 | They have tags only. | v0.9.7 has the first one. Later ones: open for the owner. | 2026-12-07, eb; 2026-12-23 |
+| GitHub Release for versions before v0.9.7 | They have tags only. | v0.9.7 has the first one, v0.10.0 the second. | 2026-12-07, eb; 2026-12-23 |
 
 ### Open
 
