@@ -45,7 +45,8 @@ def hook_group(home: Path, python: str = sys.executable) -> dict[str, Any]:
         "hooks": [{
             "type": "command",
             "command": python,
-            "args": ["-m", MODULE, HOME_FLAG, str(home)],
+            # -I: Claude Code runs the hook in the project, and without it Python would import from there first.
+            "args": ["-I", "-m", MODULE, HOME_FLAG, str(home)],
             "timeout": HOOK_TIMEOUT_SECONDS,
         }],
     }

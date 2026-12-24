@@ -164,7 +164,7 @@ class InstallTests(unittest.TestCase):
         hook = hook_group(self.home)["hooks"][0]
         self.assertNotIn("onFailure", hook)  # Claude Code's default: failures do not block
         payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {}}).encode()
-        missing_module = [hook["command"], "-m", "notostack.no_such_module", *hook["args"][2:]]
+        missing_module = [hook["command"], "-I", "-m", "notostack.no_such_module", *hook["args"][3:]]
         done = subprocess.run(missing_module, input=payload, capture_output=True, timeout=30)
         self.assertEqual(done.returncode, 1)
         bad_home = [hook["command"], *hook["args"][:-1], str(self.home / "missing" / "dir")]
