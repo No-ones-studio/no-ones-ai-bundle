@@ -25,7 +25,7 @@ class ContentTests(unittest.TestCase):
         catalog = [model("free", "free", provider="litellm"), model("small", "local", 32000, provider="litellm"),
                    model("big", "local", 64000, provider="litellm"), model("direct", "local", provider="ollama"),
                    model("haiku", "haiku", provider="anthropic")]
-        self.assertEqual([m.id for m in gateway_models(catalog)], ["big", "free"])
+        self.assertEqual([m.id for m in gateway_models(catalog)], ["big", "notostack-free", "free"])
 
     @unittest.skipIf(sys.version_info < (3, 11), "tomllib came with Python 3.11")
     def test_the_codex_profile_is_valid_toml_with_no_key_in_it(self):
@@ -95,7 +95,7 @@ class AgentModelsItemTests(ItemSandbox):
         self.assertEqual(self.snapshot(), before)
         self.catalog(FREE, HAIKU)
         self.install()  # chosen once, so a plain --yes keeps it up to date
-        self.assertIn('model = "fre"', (self.codex / CODEX_PROFILE).read_text(encoding="utf-8"))
+        self.assertIn('model = "notostack-free"', (self.codex / CODEX_PROFILE).read_text(encoding="utf-8"))
 
     def test_a_plain_yes_does_not_add_it(self):
         self.install()

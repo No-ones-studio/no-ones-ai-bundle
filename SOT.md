@@ -96,7 +96,7 @@ The current test count is in the snapshot line at the top. At v0.9.0: 459 locall
 | `notostack ledger record --model ID [--requests N] [--tokens N] [--header "Name: value"]` | Manual ledger write. |
 | `notostack secret set NAME`, `secret delete NAME`, `secret list [--json]` | Secrets in the OS keychain or the encrypted file. Values never printed. Needs `notostack[secrets]` for set and delete. Exit 1 on backend, passphrase or missing-extra errors, 2 on a bad name or empty value. |
 | `notostack gateway start [--profile laptop\|pc]`, `gateway stop`, `gateway status [--json]` | LiteLLM proxy on `127.0.0.1:4000`. `start` refuses a port in use, binds it itself, writes a new master key and waits for health. The key is sent only after connecting and checking the proxy's pid and start time. `stop` ends the whole process group. `status` exits 0 only when running and healthy. Errors exit 1. POSIX only. |
-| `notostack keys [--list] [--profile laptop\|pc] [--local-port PORT]` | Guided setup for free API keys: stores the key, adds the model to `<home>/models.json`, offers to list the project and to test. Not released. |
+| `notostack keys [--list] [--test] [--profile laptop\|pc] [--local-port PORT]` | Guided setup for free API keys: stores the key, adds the model to `<home>/models.json`, offers to list the project and to test. Not released. |
 | `notostack delegate --to claude-code\|hermes [--write] [--shell] [--model M] [--timeout S] [--json] TASK` | Runs the other agent on a throwaway copy of the repository. Changes come back as a patch, never applied. Exit 1 on failure, 2 on usage or when nested. Not released. |
 | `notostack run --task-type T [--size N] [--json] PROMPT` | Routes, calls the model through its provider adapter, records the call in the ledger (through `ledger.record`, the only write path), escalates one tier on failure, at most 3 attempts. `-` reads the prompt from stdin. Prints the model that actually ran and, for a Claude tier, `total_cost_usd` as a list-price estimate. |
 | `doctor`, `consent`, `version` | Phase 0. |
@@ -154,6 +154,7 @@ Ties follow catalog order. Same input always gives the same output. Reason for f
 
 - `agent_models.py` writes files only notostack owns (a Codex profile, a Hermes provider plugin). The user's TOML and YAML are never opened. No key is in them: both run `gateway_key.py` at each start.
 - Two gateway keys: `master.key` opens every model, `local.key` only the local ones. An agent gets the master key only in a project listed in `free_tier.json`. `Guard` in `gateway_launcher.py` enforces it.
+- Rotation (owner, 2026-12-24: keep models that fail, and try them again): `notostack-free` is the gateway's own model id. A failed free model rests 5 min to 6 h; `run` tries every free model before a paid tier.
 - `delegate.py`: the other agent works in a detached worktree; the result is a report and, with `--write`, a patch that is never applied. No nesting (`NOTOSTACK_DELEGATED`). Claude Code runs under the user's own login, never through the gateway.
 - Run with the real programs and a stand-in model server on Linux only.
 

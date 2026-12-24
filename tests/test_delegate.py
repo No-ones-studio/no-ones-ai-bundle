@@ -198,7 +198,25 @@ class AgentTests(DelegateSandbox):
         self.assertNotIn("--provider", self.command())
         allow_project(self.home, self.repo)
         self.delegate("look")
-        self.assertEqual(self.command()[4], "fre")
+        self.assertEqual(self.command()[4], "notostack-free")
+
+    def test_a_run_on_the_rotating_model_is_counted_for_the_models_that_answered(self):
+        self.use_gateway(FREE, {**FREE, "id": "other"})
+        allow_project(self.home, self.repo)
+        state = self.home / "gateway" / "rotation.json"
+        state.parent.mkdir()
+
+        def serve(**counts):
+            state.write_text(json.dumps({"models": {
+                name: {"served": count, "retry_at": 0, "error": None} for name, count in counts.items()}}))
+
+        serve(fre=4)
+        self.act = lambda cwd: serve(fre=5, other=3)
+        data = json.loads(self.delegate("--json", "look")[1])
+        self.assertEqual((data["model"], data["tokens"]), ("other", 9))
+        models = load_ledger(self.home / "ledger.json").models
+        self.assertEqual({name: (use.requests, use.tokens) for name, use in models.items()},
+                         {"fre": (1, 0), "other": (3, 9)})
 
     def test_a_named_gateway_model_goes_through_the_gateway(self):
         self.use_gateway(FREE, LOCAL)

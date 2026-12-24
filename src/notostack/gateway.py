@@ -31,6 +31,7 @@ from notostack.consent import Ask, Clock, Write, grant_consent
 from notostack.fileio import atomic_write_text, make_private_dir
 from notostack.manifest import Manifest, read_manifest, update_manifest
 from notostack.registry import ToolSpec
+from notostack.router import FREE_TIER
 
 TOOL = "litellm"
 GATEWAY_DIRNAME = "gateway"
@@ -51,6 +52,9 @@ GATEWAY_BINARY = "litellm-gateway"
 HEALTH_PATH = "/health/liveliness"
 SECRET_ENV_PREFIX = "NOTOSTACK_SECRET_"
 GUARD_ENV = "NOTOSTACK_GUARD"  # read by gateway_launcher.py
+ROTATION_FILENAME = "rotation.json"  # which free models work, written by gateway_launcher.Rotation
+ROTATING_MODEL = "notostack-free"  # the gateway's own model: whichever free model works
+AGENT_CONTEXT_TOKENS = 64_000  # Hermes refuses a smaller window, and Codex's own prompt is about 10,000 tokens
 START_TIMEOUT_SECONDS = 120.0
 STOP_TIMEOUT_SECONDS = 10.0
 POLL_SECONDS = 0.2
@@ -247,6 +251,8 @@ def render_config(
     for model in catalog:
         if model.provider != TOOL:
             continue
+        if model.id == ROTATING_MODEL:
+            raise GatewayError(f"model {model.id!r}: this id is the gateway's own; rename the entry in models.json")
         if model.tier in CLAUDE_TIERS:
             raise GatewayError(f"model {model.id!r}: Claude tiers never go through the gateway (subscription OAuth)")
         upstream = model.upstream or model.id
@@ -268,12 +274,46 @@ def render_config(
     return GatewayConfig({"model_list": entries}, tuple(dict.fromkeys(needed)), tuple(skipped))
 
 
+def is_agent_sized(model: Model) -> bool:
+    return model.context_tokens is None or model.context_tokens >= AGENT_CONTEXT_TOKENS
+
+
+def rotating_model(catalog: Sequence[Model]) -> Model | None:
+    """The model that stands for every free one with room for an agent, or None when there is none."""
+    free = [m for m in catalog if m.provider == TOOL and m.tier == FREE_TIER and is_agent_sized(m)]
+    if not free:
+        return None
+    windows = [model.context_tokens for model in free if model.context_tokens]
+    return Model(id=ROTATING_MODEL, tier=FREE_TIER, provider=TOOL, limits=None,
+                 context_tokens=min(windows) if windows else None)
+
+
+@dataclass(frozen=True)
+class Health:
+    """How a model behaved since the gateway started."""
+
+    served: int
+    retry_at: float
+    error: str | None
+
+
+def model_health(home: Path) -> dict[str, Health]:
+    """Empty when the gateway does not run, or has not been asked anything yet."""
+    try:
+        data = json.loads((gateway_dir(home) / ROTATION_FILENAME).read_text(encoding="utf-8"))
+        return {name: Health(int(entry["served"]), float(entry["retry_at"]), entry["error"])
+                for name, entry in data["models"].items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
 def served_models(catalog: Sequence[Model], rendered: GatewayConfig) -> list[dict]:
     """What the launcher needs to list the models and to keep the local key to the local ones."""
     names = {entry["model_name"] for entry in rendered.config["model_list"]}
+    rotating = rotating_model([model for model in catalog if model.id in names])
     return [
         {"id": model.id, "local": model.tier == LOCAL_TIER, "context_tokens": model.context_tokens}
-        for model in catalog if model.id in names
+        for model in (*catalog, *([rotating] if rotating else [])) if model.id in names or model is rotating
     ]
 
 
@@ -364,7 +404,7 @@ def _healthy(port: int) -> bool:
 
 
 def _clear_run_files(home: Path) -> None:
-    for name in (KEY_FILENAME, LOCAL_KEY_FILENAME, PID_FILENAME):
+    for name in (KEY_FILENAME, LOCAL_KEY_FILENAME, PID_FILENAME, ROTATION_FILENAME):
         (gateway_dir(home) / name).unlink(missing_ok=True)
 
 
@@ -501,7 +541,12 @@ def start(
         atomic_write_text(base / CONFIG_FILENAME, json.dumps(rendered.config, indent=2) + "\n")
         key = "sk-" + secrets.token_hex(32)
         local_key = "sk-" + secrets.token_hex(32)
-        guard = {"local_key": local_key, "models": served_models(catalog, rendered)}
+        models = served_models(catalog, rendered)
+        served = {model["id"] for model in models}
+        guard = {
+            "local_key": local_key, "models": models, "rotating": ROTATING_MODEL, "state": str(base / ROTATION_FILENAME),
+            "rotate": [m.id for m in catalog if m.id in served and m.tier == FREE_TIER and is_agent_sized(m)],
+        }
         process = _spawn(home, listener, {**scrubbed_env(home, key, values), GUARD_ENV: json.dumps(guard)})
     # Our copy of the socket is closed now: only the launcher holds the port.
     _CHILDREN[process.pid] = process

@@ -105,6 +105,16 @@ class KeysTests(Sandbox):
         self.assertIn("zai-glm-4.7-flash: failed: HTTP 401", out)
         self.assertIn("proxy.log", out)
 
+    def test_the_test_flag_tries_every_free_model_and_asks_nothing(self):
+        self.assertIn("no free model", self.run_cli("keys", "--test")[2])
+        for provider in load_free_providers(self.home)[:2]:
+            add_model(self.home, provider.model)
+        self.assertIn("does not run", self.run_cli("keys", "--test")[2])
+        self.running, self.failing = True, {"zai-glm-4.7-flash"}
+        code, out, _ = self.run_cli("keys", "--test")
+        self.assertEqual((code, len(self.sent)), (1, 2))
+        self.assertIn("nvidia-nemotron-3-ultra: works", out)
+
     def test_end_of_input_keeps_what_was_added(self):
         self.typed = [KEY]
         with mock.patch("notostack.keys_cli._offer_project", side_effect=EOFError):

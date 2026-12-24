@@ -78,6 +78,8 @@ def add_model(home: Path, entry: dict[str, Any]) -> bool:
 
 def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     parser = subcommands.add_parser("keys", help="guided setup for free API keys (needs notostack[secrets])")
+    parser.add_argument("--test", action="store_true",
+                        help="send one short request to each free model of the running gateway, and exit")
     parser.add_argument("--list", action="store_true", help="show the providers, their limits and links, and exit")
     parser.add_argument(
         "--profile", choices=PROFILES, default=PROFILES[0],
@@ -168,6 +170,15 @@ def _offer_test(ctx: "Context", args: argparse.Namespace, home: Path, ready: Seq
     return _test(ctx, home, [provider.model["id"] for provider in ready])
 
 
+def _test_all(ctx: "Context", home: Path) -> int:
+    ids = [model.id for model in load_models(home) if (model.tier, model.provider) == ("free", gateway.TOOL)]
+    if not ids:
+        raise CatalogError("models.json has no free model of the gateway; add one with `notostack keys`")
+    if not gateway.status(home).healthy:
+        raise GatewayError("the gateway does not run; start it with `notostack gateway start`")
+    return 0 if _test(ctx, home, ids) else FAILURE_EXIT_CODE
+
+
 def run(args: argparse.Namespace, ctx: "Context") -> int:
     home = ctx.home()
     try:
@@ -178,6 +189,8 @@ def run(args: argparse.Namespace, ctx: "Context") -> int:
             for provider, text in zip(providers, shown):
                 print(f"{text}\n     key: {provider.key_url}")
             return 0
+        if args.test:
+            return _test_all(ctx, home)
         if not ctx.is_tty():
             print("error: this asks questions, so it needs a terminal; `notostack keys --list` does not",
                   file=sys.stderr)

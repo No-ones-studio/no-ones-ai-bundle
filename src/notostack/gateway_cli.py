@@ -1,12 +1,14 @@
 import argparse
 import json
+import math
 import sys
+import time
 from collections.abc import Callable
 from functools import cache
 from pathlib import Path
 
 from notostack.catalog import CatalogError, load_models
-from notostack.gateway import PROFILES, GatewayError, start, status, stop
+from notostack.gateway import PROFILES, GatewayError, model_health, start, status, stop
 from notostack.manifest import ManifestError
 from notostack.secretstore import SecretsError, SecretStore, get_secret
 
@@ -39,6 +41,10 @@ def run(args: argparse.Namespace, home: Path, open_store: Callable[[Path], Secre
                 ))
             elif state.running:
                 print(f"running on 127.0.0.1:{state.port} (pid {state.pid}), healthy: {state.healthy}")
+                for name, health in model_health(home).items():
+                    left = math.ceil((health.retry_at - time.time()) / 60)
+                    print(f"  {name}: {health.served} answers" + (
+                        f"; failed ({health.error}), next try in {left} min" if left > 0 else ""))
             else:
                 print("not running")
             return 0 if state.running and state.healthy else FAILURE_EXIT_CODE

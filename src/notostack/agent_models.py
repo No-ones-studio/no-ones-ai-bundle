@@ -15,7 +15,7 @@ from pathlib import Path
 
 from notostack.agents import AGENTS, CODEX, HERMES
 from notostack.catalog import LOCAL_TIER, Model
-from notostack.gateway import HOST, PORT, TOOL
+from notostack.gateway import AGENT_CONTEXT_TOKENS, HOST, PORT, TOOL, is_agent_sized, rotating_model
 from notostack.gateway_key import HOME_FLAG, MODULE
 from notostack.manifest import Manifest, OwnedBlock, update_manifest
 from notostack.markers import HASH_STYLE, upsert_block
@@ -27,7 +27,6 @@ PROVIDER = "notostack"
 KEY_ENV = "NOTOSTACK_GATEWAY_KEY"
 BASE_URL = f"http://{HOST}:{PORT}/v1"
 KEY_TIMEOUT_SECONDS = 10
-AGENT_CONTEXT_TOKENS = 64_000  # Hermes refuses a smaller window, and Codex's own prompt is about 10,000 tokens
 CODEX_PROFILE = f"{PROVIDER}.config.toml"
 HERMES_PLUGIN = Path("plugins", "model-providers", PROVIDER)
 SUPPORTED = (CODEX, HERMES)
@@ -37,14 +36,12 @@ class AgentModelsError(Exception):
     pass
 
 
-def is_agent_sized(model: Model) -> bool:
-    return model.context_tokens is None or model.context_tokens >= AGENT_CONTEXT_TOKENS
-
-
 def gateway_models(catalog: Sequence[Model]) -> list[Model]:
-    """The gateway's models that can hold an agent's work, local ones first."""
-    fitting = [m for m in catalog if m.provider == TOOL and m.tier in (LOCAL_TIER, FREE_TIER) and is_agent_sized(m)]
-    return sorted(fitting, key=lambda model: model.tier != LOCAL_TIER)
+    """The gateway's models that can hold an agent's work: the local ones, the rotating one, then each free one."""
+    fitting = [m for m in catalog if m.provider == TOOL and is_agent_sized(m)]
+    rotating = rotating_model(catalog)
+    return [*(m for m in fitting if m.tier == LOCAL_TIER), *([rotating] if rotating else []),
+            *(m for m in fitting if m.tier == FREE_TIER)]
 
 
 def _text(value: str) -> str:

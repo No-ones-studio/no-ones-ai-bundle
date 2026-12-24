@@ -1,7 +1,8 @@
 """Run one task: route it, call the model through its provider adapter, record usage in the ledger.
 
-On a failed call the tier floor moves up one step (``next_tier``) and the task is routed again,
-for at most ``max_attempts`` calls.
+When a free model fails, the next free one is tried. Otherwise a failed call moves the tier floor up one step
+(``next_tier``) and the task is routed again. At most ``max_attempts`` tiers are tried. Free models that failed at the
+gateway a short while ago are left out until their rest is over.
 """
 
 import math
@@ -14,6 +15,8 @@ from typing import Any
 from notostack.adapters import Adapter, AdapterError, Completion, check_window
 from notostack.catalog import LOCAL_TIER, Model, load_models, load_rules
 from notostack.free_tier import FREE_TIER_FILENAME, current_project, is_allowed
+from notostack.gateway import TOOL as GATEWAY
+from notostack.gateway import model_health
 from notostack.ledger import LEDGER_FILENAME, LedgerTooNew, Warn, load_ledger, record, warn_stderr
 from notostack.router import FREE_TIER, SKIP_NONE_FIT, SKIP_NOT_ALLOWED, NoRoute, next_tier, route
 
@@ -137,10 +140,20 @@ def run_task(
 
     attempts: list[Attempt] = []
     floor: str | None = None
-    while len(attempts) < max_attempts:
+    tiers_tried = 0
+    routable = tuple(catalog)
+    if free_allowed:
+        health = model_health(home)
+        for model in [m for m in catalog if (m.tier, m.provider) == (FREE_TIER, GATEWAY) and m.id in health]:
+            left = health[model.id].retry_at - clock()
+            if left > 0:
+                warn(f"{model.id} (free) not used: it failed ({health[model.id].error}); "
+                     f"next try in {math.ceil(left / 60)} min")
+                routable = tuple(m for m in routable if m.id != model.id)
+    while tiers_tried < max_attempts:
         try:
             decision = route(
-                task_type, size, catalog, rules, load_ledger(ledger_path, warn), clock(), floor, free_allowed,
+                task_type, size, routable, rules, load_ledger(ledger_path, warn), clock(), floor, free_allowed,
                 prompt_tokens,
             )
         except NoRoute as exc:
@@ -167,6 +180,12 @@ def run_task(
                 _record_usage(ledger_path, catalog, model.id, answered, exc.headers, clock, warn)
             attempts.append(Attempt(decision.tier, model.id, str(exc)))
             warn(f"{model.id} ({decision.tier}) failed: {exc}")
+            if decision.tier == FREE_TIER:
+                routable = tuple(m for m in routable if m.id != model.id)
+                if any(m.tier == FREE_TIER for m in routable):
+                    floor = FREE_TIER
+                    continue
+            tiers_tried += 1
             floor = next_tier(decision.tier)
             if floor is None:
                 break

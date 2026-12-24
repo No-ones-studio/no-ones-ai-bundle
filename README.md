@@ -224,10 +224,12 @@ adds the gateway's `local` and `free` models to Codex CLI and Hermes as an extra
 
 | Agent | Command |
 |---|---|
-| Codex CLI | `codex --profile notostack` (another model: add `-m MODEL`) |
+| Codex CLI | `codex --profile notostack` (another model: add `-m MODEL`, for example `-m notostack-free`) |
 | Hermes | `hermes chat --provider notostack -m MODEL` |
 
-- **Which models:** those with provider `litellm` and a `context_tokens` of at least 64,000 or none given, local ones first. Hermes refuses a smaller window. Run the command again after you change `models.json`.
+- **Which models:** those with provider `litellm` and a `context_tokens` of at least 64,000 or none given. Hermes refuses a smaller window. The default is a local one if there is one, else `notostack-free`.
+- **`notostack-free` stands for whichever free model works** (see "Rotation"). Naming one model with `-m` uses that model only.
+- Run the command again after you change `models.json`.
 - **Free models stay limited to the projects you listed** in `free_tier.json`. The agents hold no key. They ask notostack for it at each start, and in a project that is not listed they get a key that opens only the local models. The gateway enforces this. It is a guard against mistakes, not against a program that sets out to read the main key's file as your user.
 - **After a gateway restart** the keys are new: restart an open Hermes session. Codex asks again by itself when a key is refused, by its docs; that was not tested.
 - **Usage** of these sessions is not in the ledger, so the limits in `models.json` do not hold them back. The provider's own limits do.
@@ -246,7 +248,7 @@ Start in either one. `cooperate` puts a short note in both agents' instructions:
 
 - **The other agent works in a copy** of your repository, at its present state including uncommitted changes (untracked files are left out). Your files are not touched. With `--write`, its changes are saved as a patch in `<home>/delegate`, and nothing applies it by itself: read it, then `git apply` it.
 - **What it may do:** read files, and with `--write` edit files in the copy. `--shell` (Hermes only) also lets it run any command, unattended, with your rights; the copy does not contain that.
-- **Quotas:** Hermes takes the first gateway model that has budget left in the ledger, local before free, and free only in listed projects. If there is none, or `agent-models` is not set up, it uses the provider you gave it, which may cost money. Claude Code runs `sonnet` unless you pass `--model`, and draws on your plan. Both are recorded in the ledger when the model is in the catalog.
+- **Quotas:** Hermes takes the first gateway model that has budget left in the ledger, local ones only, and else `notostack-free` in listed projects. If there is none, or `agent-models` is not set up, it uses the provider you gave it, which may cost money. Claude Code runs `sonnet` unless you pass `--model`, and draws on your plan. Both are recorded in the ledger when the model is in the catalog.
 - **Limits:** the task needs a git repository with a commit. A run is stopped after 540 seconds (`--timeout`). A handed-over agent cannot hand work on. When Claude Code's limit is reached, `delegate` fails and says so; the agents do not switch by themselves.
 - No saving has been measured.
 
@@ -390,11 +392,22 @@ Names are 1 to 64 characters of `a-z`, `0-9`, `.` and `-`. `manifest.json` recor
 ```
 notostack keys --list       # the providers, their limits, what they do with your prompts, and where to get a key
 notostack keys              # the guided setup
+notostack keys --test       # try every free model now, one short request each
 ```
 
 For each provider you pick (Z.ai, NVIDIA, OpenRouter, Google Gemini, Groq) it shows the page that makes a key, takes the key at a hidden prompt, stores it (see Secrets) and adds one model to `<home>/models.json`; entries you have stay. Then it asks two things, each with No as the default: whether free models may be used in the present project, and whether to start the gateway and send each new model one short test request. It needs `notostack[secrets]`; the test needs the gateway.
 
 The list is from the providers' own pages on 2026-12-24. Free offers change, so check the page. `<home>/free_providers.json` replaces the list.
+
+### Rotation
+
+Free models come and go, so a model that fails is passed over, not removed:
+
+- **Codex CLI, Hermes and handed-over tasks** use the gateway's own model `notostack-free`. It passes each request on to the free model that answered last. If that one refuses, or has not begun to answer after 3 minutes, the next one is tried within the same request, so the session goes on.
+- **`notostack run`** tries every free model that fits before it goes on to a paid tier.
+- **A failed model rests** for 5 minutes, then 30 minutes, 2 hours and at most 6 hours while it keeps failing (after "too many requests": as long as the provider says, else 1 minute). Then it may be tried again. When all of them rest, they are tried anyway. A request that a model calls invalid tries the next model but rests none.
+- `notostack gateway status` lists what each model did since the gateway started; a restart forgets it. A model with a window under 64,000 tokens is left out of `notostack-free`.
+- A project that uses `notostack-free` may send its text to any of your free providers, not to one only.
 
 ## Claude Code hook and CLAUDE.md advice
 

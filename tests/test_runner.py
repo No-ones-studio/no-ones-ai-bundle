@@ -93,6 +93,29 @@ class RunTaskTests(unittest.TestCase):
             self.run_task({"ollama": failing(), "gateway": failing(), "anthropic": ok()}, max_attempts=2)
         self.assertEqual([a.tier for a in caught.exception.attempts], ["local", "free"])
 
+    def free_models(self, *names, health=None):
+        entries = [{"id": name, "tier": "free", "provider": "litellm"} for name in names]
+        (self.home / "models.json").write_text(json.dumps([*entries, MODELS[2]]), encoding="utf-8")
+        if health:
+            (self.home / "gateway").mkdir()
+            (self.home / "gateway" / "rotation.json").write_text(json.dumps({"current": None, "models": health}))
+
+    def answer_only(self, *names):
+        return lambda model_id, prompt: ok()(model_id, prompt) if model_id in names else failing()(model_id, prompt)
+
+    def test_every_free_model_is_tried_before_a_paid_tier(self):
+        self.free_models("a", "b", "c", "d")
+        result = self.run_task({"litellm": self.answer_only("d"), "anthropic": self.fail})
+        self.assertEqual([a.model_id for a in result.attempts], ["a", "b", "c", "d"])
+        result = self.run_task({"litellm": failing(), "anthropic": ok()})
+        self.assertEqual((len(result.attempts), result.model_id), (5, "haiku"))
+
+    def test_a_free_model_that_failed_at_the_gateway_rests_until_its_time(self):
+        health = {"a": {"served": 0, "retry_at": NOW + 90, "error": "HTTP 404"},
+                  "b": {"served": 0, "retry_at": NOW - 1, "error": "HTTP 404"}}
+        self.free_models("a", "b", health=health)
+        self.assertEqual([a.model_id for a in self.run_task({"litellm": ok()}).attempts], ["b"])
+
     def test_top_tier_failure_stops(self):
         (self.home / "models.json").write_text(json.dumps([{"id": "o", "tier": "opus", "provider": "a"}]))
         with self.assertRaises(TaskFailed) as caught:

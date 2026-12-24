@@ -159,7 +159,7 @@ def ask_claude(task: str, cwd: Path, write: bool, model: str | None, timeout: fl
 
 
 def pick_gateway_model(home: Path, project: Path, now: float, wanted: str | None = None) -> Model | None:
-    """The first gateway model with budget left that may see this project, local ones first; or the one ``wanted``.
+    """The first local gateway model with budget left, else the rotating free one where allowed; or the one ``wanted``.
     None: Hermes uses its own providers."""
     recorded = {block.path for block in read_manifest(home).blocks if block.block_id == GATEWAY_MODELS_BLOCK}
     plugin = AGENTS[HERMES].root() / HERMES_PLUGIN / "__init__.py"
@@ -196,6 +196,19 @@ def ask_hermes(
     if code or not out.strip() or _hermes_usage(usage)[3]:  # Hermes exits 0 even when its model never answered
         raise AdapterError(f"hermes exit {code}: {_snippet(err or out)}")
     return out.strip()
+
+
+def _count_rotated(home: Path, catalog: Sequence[Model], before: Mapping[str, gateway.Health], tokens: int,
+                   clock: Callable[[], float]) -> str | None:
+    """Count a run on the rotating model for the models that answered it, and return the one that did most.
+
+    ponytail: other sessions that use the gateway meanwhile are counted here too, and all tokens go to that one."""
+    served = {name: health.served - (before[name].served if name in before else 0)
+              for name, health in gateway.model_health(home).items()}
+    ranked = sorted((name for name, count in served.items() if count > 0), key=lambda name: -served[name])
+    for name in ranked:
+        _count(home, catalog, name, served[name], Completion("", name, tokens if name == ranked[0] else 0), clock)
+    return ranked[0] if ranked else None
 
 
 def _count(home: Path, catalog: Sequence[Model], model_id: str, requests: int, answer: Completion,
@@ -269,13 +282,16 @@ def delegate(
         else:
             routed = pick_gateway_model(home, project, clock(), model)
             tools = "file,terminal" if shell else "file"
+            before, answered = gateway.model_health(home), routed.id if routed else None
             try:
                 text = ask_hermes(asked, cwd, project, usage, tools, model, routed, timeout)
             finally:
                 ran, tokens, requests, _ = _hermes_usage(usage)
-                if routed and requests:
+                if routed and routed.id == gateway.ROTATING_MODEL:
+                    answered = _count_rotated(home, catalog, before, tokens, clock) or answered
+                elif routed and requests:
                     _count(home, catalog, routed.id, requests, Completion("", ran, tokens), clock)
-            answer = Completion(text, routed.id if routed else ran, tokens)
+            answer = Completion(text, answered or ran, tokens)
         patch, files = _collect(worktree, pointer, snapshot, base / f"{name}.patch") if write else (None, ())
         return Report(answer.text, answer.model, answer.tokens, answer.cost_usd, patch, files)
     finally:

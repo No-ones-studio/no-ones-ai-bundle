@@ -14,7 +14,7 @@ from helpers_routing import model
 from notostack import gateway, gateway_key, gateway_launcher
 from notostack.free_tier import allow_project
 from notostack.gateway import GatewayError, gateway_dir, render_config, served_models, status
-from notostack.gateway_launcher import Guard
+from notostack.gateway_launcher import Guard, Rotation
 from test_gateway import POSIX_ONLY, LifecycleTests
 
 MASTER, LOCAL = "sk-master", "sk-local"
@@ -23,6 +23,111 @@ MODELS = [
     {"id": "groq", "local": False, "context_tokens": None},
 ]
 CHAT = "/v1/chat/completions"
+
+
+def guard(app, ids=("groq",), path=None, clock=lambda: 0, seconds=5):
+    rotation = Rotation(list(ids), path or os.devnull + "/none", clock)
+    models = [*MODELS, *({"id": i, "local": False, "context_tokens": None} for i in ids if i != "groq")]
+    return Guard(app, MASTER, LOCAL, models, "notostack-free", rotation, seconds)
+
+
+class RotationTests(unittest.TestCase):
+    """The upstream here answers each model with the status ``replies`` gives it; None is silence."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name)
+        gateway_dir(self.home).mkdir()
+        self.now, self.asked, self.replies = 1000.0, [], {}
+        self.guard = guard(self.app, ("a", "b", "c"), str(gateway_dir(self.home) / gateway.ROTATION_FILENAME),
+                           lambda: self.now, 0.2)
+
+    async def app(self, scope, receive, send):
+        body = (await receive())["body"]
+        self.assertEqual(int(dict(scope["headers"])[b"content-length"]), len(body))
+        name = json.loads(body)["model"]
+        self.asked.append(name)
+        status = self.replies.get(name, 200)
+        if status is None:
+            await asyncio.sleep(60)
+        if status == "crash":
+            raise RuntimeError("upstream")
+        headers = [(b"Retry-After", b"7")] if status == 429 else []
+        await send({"type": "http.response.start", "status": status, "headers": headers})
+        await send({"type": "http.response.body", "body": f"{name} ".encode(), "more_body": True})
+        await send({"type": "http.response.body", "body": b"end"})
+
+    def ask(self, model="notostack-free", key=MASTER):
+        self.asked, sent = [], []
+        body = json.dumps({"model": model}).encode()
+
+        async def receive():
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {"type": "http", "method": "POST", "path": CHAT, "headers": [
+            (b"authorization", f"Bearer {key}".encode()), (b"content-length", str(len(body)).encode())]}
+        asyncio.run(self.guard(scope, receive, send))
+        return sent[0]["status"], b"".join(message.get("body", b"") for message in sent)
+
+    def health(self):
+        return gateway.model_health(self.home)
+
+    def test_a_failed_model_is_passed_over_and_the_working_one_stays(self):
+        self.replies = {"a": 404, "b": "crash"}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(self.ask(), (200, b"c end"))
+        self.assertEqual(self.asked, ["a", "b", "c"])
+        self.ask()
+        self.assertEqual(self.asked, ["c"])
+        health = self.health()
+        self.assertEqual((health["a"].error, health["a"].retry_at, health["c"].served), ("HTTP 404", 1300.0, 2))
+
+    def test_a_silent_model_is_given_up(self):
+        self.replies = {"a": None}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(self.ask(), (200, b"b end"))
+        self.assertEqual(self.health()["a"].error, "no answer in time")
+
+    def test_a_rested_model_is_tried_again_and_rests_longer_each_time(self):
+        self.replies = {"a": 500}
+        with redirect_stderr(io.StringIO()):
+            self.ask()
+            self.now += 301
+            self.replies = {"a": 500, "b": 500}
+            self.ask()
+        self.assertEqual(self.asked, ["b", "a", "c"])
+        self.assertEqual(self.health()["a"].retry_at, self.now + 1800)
+        self.now += 1801
+        self.replies = {"c": 500}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(self.ask(), (200, b"a end"))
+        self.assertEqual((self.health()["a"].error, self.health()["a"].retry_at), (None, 0))
+
+    def test_when_all_rest_they_are_still_tried_and_the_first_error_is_shown(self):
+        self.replies = {"a": 404, "b": 429, "c": 500}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(self.ask(), (404, b"a end"))
+            self.assertEqual(self.health()["b"].retry_at, 1007.0)
+            self.ask()
+        self.assertEqual(self.asked, ["b", "a", "c"])
+
+    def test_a_bad_request_rests_nobody(self):
+        self.replies = {"a": 400, "b": 400, "c": 400}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(self.ask()[0], 400)
+        self.assertEqual(self.health(), {})
+
+    def test_a_named_model_is_not_replaced_but_its_answer_is_remembered(self):
+        self.replies = {"b": 404}
+        self.assertEqual(self.ask("b"), (404, b"b end"))
+        self.assertEqual((self.asked, self.health()["b"].error), (["b"], "HTTP 404"))
+
+    def test_the_local_key_cannot_use_the_rotating_model(self):
+        self.assertEqual((self.ask(key=LOCAL)[0], self.asked), (403, []))
 
 
 class GuardTests(unittest.TestCase):
@@ -45,7 +150,7 @@ class GuardTests(unittest.TestCase):
         if headers is None:
             headers = [(b"Authorization", f"Bearer {key}".encode())]
         scope = {"type": kind, "method": method, "path": path, "headers": headers}
-        asyncio.run(Guard(app, MASTER, LOCAL, MODELS)(scope, receive, send))
+        asyncio.run(guard(app)(scope, receive, send))
         if passed:
             return None, passed[0]
         if kind != "http":
@@ -103,7 +208,11 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(served_models(catalog, render_config(catalog, "laptop", set())), [
             {"id": "qwen", "local": True, "context_tokens": 65536},
             {"id": "open", "local": False, "context_tokens": None},
+            {"id": "notostack-free", "local": False, "context_tokens": None},
         ])
+        taken = model(gateway.ROTATING_MODEL, "free", provider="litellm")
+        with self.assertRaisesRegex(GatewayError, "rename"):
+            render_config((taken,), "laptop", set())
 
 
 @POSIX_ONLY
