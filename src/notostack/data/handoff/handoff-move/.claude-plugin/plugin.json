@@ -1,0 +1,13 @@
+{
+  "name": "handoff-move",
+  "version": "0.2.0",
+  "description": "After auto-handoff writes its idle handoff, clears to a new session and gives the next prompt the handoff to read.",
+  "userConfig": {
+    "context_tokens": {
+      "type": "number",
+      "title": "Hand off at this many context tokens",
+      "description": "Also write the handoff and clear when a turn ends with at least this many tokens of context, once per session. Unset: only after an idle break.",
+      "min": 50000
+    }
+  }
+}

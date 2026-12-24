@@ -1,4 +1,5 @@
-# Installs uv 0.11.23 if missing, then notostack from this clone, then runs notostack doctor.
+# Installs uv 0.11.23 if missing, then notostack, then runs notostack doctor and offers notostack install.
+# Run from a clone it installs the clone. Saved on its own it installs the release named below.
 param(
     [switch]$Yes,
     [switch]$DryRun,
@@ -13,10 +14,27 @@ $UvInstallerUrl = 'https://astral.sh/uv/0.11.23/install.ps1'
 $UvInstallerSha256 = '3f0d49a6eb9953866012065b6f119e2431d9e93d51455f7a55543002207d0183'
 $LocalBin = Join-Path $env:USERPROFILE '.local\bin'
 $LocalUv = Join-Path $LocalBin 'uv.exe'
+$ReleaseTag = 'v0.10.0'
+$ReleaseUrl = "https://github.com/No-ones-studio/no-ones-ai-bundle/archive/refs/tags/$ReleaseTag.tar.gz"
+
+# Piped into Invoke-Expression, 'exit' would close the caller's window and there is no file to tell the source from.
+if (-not $PSScriptRoot) {
+    Write-Host 'error: save install.ps1 to a file and run that file (see the README)'
+    return
+}
+
+function Test-Clone {
+    $project = Join-Path $PSScriptRoot 'pyproject.toml'
+    return (Test-Path -LiteralPath $project) -and
+        [bool](Select-String -LiteralPath $project -Pattern '^name = "notostack"' -Quiet)
+}
+
 if ($env:NOTOSTACK_SOURCE) {
     $Source = $env:NOTOSTACK_SOURCE
-} else {
+} elseif (Test-Clone) {
     $Source = $PSScriptRoot
+} else {
+    $Source = $ReleaseUrl
 }
 
 function Find-Uv {
@@ -48,6 +66,10 @@ function Invoke-Checked([scriptblock]$Command, [string]$Message) {
 
 # The tool requirement: the clone, or with -Secrets the pinned extra (a PEP 508 file URL).
 function Get-InstallSpec {
+    if ($Source -eq $ReleaseUrl) {
+        $extra = if ($Secrets) { '[secrets]' } else { '' }
+        return "notostack$extra @ $ReleaseUrl"
+    }
     if (-not $Secrets) {
         return $Source
     }
@@ -66,8 +88,14 @@ function Show-InstallPlan {
     Write-Host "  1. $uvStep"
     Write-Host "  2. uv tool install --force `"$(Get-InstallSpec)`""
     Write-Host '  3. run notostack doctor'
-    Write-Host 'This does not edit ~/.claude. Afterwards run: notostack install --dry-run'
+    if (-not $Yes) {
+        Write-Host '  4. offer to run notostack install, which sets up your coding agents (it shows its own plan and asks)'
+    }
+    Write-Host "Steps 1 to 3 do not edit ~/.claude or any other agent's files. To look first: notostack install --dry-run"
     Write-Host "Network: with uv $UvVersion, step 2 uses uv's built-in build backend and downloads nothing for the build."
+    if ($Source -eq $ReleaseUrl) {
+        Write-Host "         It downloads notostack $ReleaseTag from GitHub (HTTPS and the tag, no checksum)."
+    }
     Write-Host "         With another uv version, step 2 fetches uv_build==$UvVersion from PyPI (pinned by version, not hash)."
 }
 
@@ -103,8 +131,24 @@ function Install-Uv {
     }
 }
 
+function Read-YesNo([string]$Question) {
+    $answer = [string](Read-Host "$Question [y/N]")
+    return (@('y', 'yes') -contains $answer.Trim().ToLowerInvariant())
+}
+
+function Invoke-SetupOffer([string]$Exe) {
+    if (-not $Yes -and (Read-YesNo 'Set up your coding agents now (notostack install)?')) {
+        & $Exe install
+        if ($LASTEXITCODE -eq 0) {
+            return
+        }
+        Write-Host 'notostack is installed, but the setup did not finish.'
+    }
+    Write-Host 'next: notostack install --dry-run'
+}
+
 function Invoke-Install {
-    if (-not (Test-Path -LiteralPath (Join-Path $Source 'pyproject.toml'))) {
+    if ($Source -ne $ReleaseUrl -and -not (Test-Path -LiteralPath (Join-Path $Source 'pyproject.toml'))) {
         throw "no pyproject.toml in source directory: $Source"
     }
     $uv = Find-Uv
@@ -123,7 +167,7 @@ function Invoke-Install {
     if ($LASTEXITCODE -ne 0) {
         throw 'notostack doctor reported FAIL'
     }
-    Write-Host 'next: notostack install --dry-run'
+    Invoke-SetupOffer (Join-Path $toolBin 'notostack.exe')
 }
 
 function Invoke-Uninstall {
@@ -162,8 +206,7 @@ function Confirm-Plan {
     if ([Console]::IsInputRedirected -or -not [Environment]::UserInteractive) {
         throw 'non-interactive: pass -Yes to continue'
     }
-    $answer = [string](Read-Host 'Proceed? [y/N]')
-    return (@('y', 'yes') -contains $answer.Trim().ToLowerInvariant())
+    return Read-YesNo 'Proceed?'
 }
 
 try {

@@ -1,43 +1,34 @@
-"""The shared rules file: one template in the repo, rendered as a copy into each target.
+"""The shared rules: a template in the repo, rendered as a copy into each chosen agent's global instructions.
 
-The template (``data/shared_rules.md``, or ``<home>/shared_rules.md``) is filled from rules.json,
-so the advice and the routing data cannot drift. Each target gets a marked block, tracked in the
-manifest's ``blocks`` list and removed exactly on uninstall. Copies, not symlinks, until after V1.
+Claude Code gets ``data/shared_rules.md`` and the other agents ``data/agent_rules.md`` (or the file of the
+same name in notostack's home). Both are filled from rules.json and the catalog, so the advice and the
+routing data cannot drift. Each copy is a marked block, tracked in the manifest's ``blocks`` list and
+removed exactly on uninstall. Copies, not symlinks, until after V1.
 """
 
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from string import Template
 
+from notostack.agents import AGENTS, CLAUDE_CODE, HERMES, Agent, missing_message
 from notostack.catalog import (
     TASK_TYPES, TIERS, Model, Rule, load_models, load_rules, load_subagents, read_data,
 )
-from notostack.claude_hooks import claude_dir
 from notostack.manifest import Manifest, OwnedBlock, update_manifest
 from notostack.markers import HTML_STYLE, remove_block, upsert_block
 from notostack.router import served_tier
 from notostack.textfile import apply_to_file, write_user_file
 
 TEMPLATE_FILENAME = "shared_rules.md"
+AGENT_TEMPLATE_FILENAME = "agent_rules.md"
+BLOCK_ID = "routing"
+CHEAP_TIERS = ("local", "free")
 NO_MODEL = "no model"  # shown for a rule no tier at or above its minimum can serve; names no tier
 
 
 class SharedRulesError(Exception):
     pass
-
-
-@dataclass(frozen=True)
-class Target:
-    root: Callable[[], Path]  # the directory that must already exist
-    filename: str
-    block_id: str
-
-
-# Only targets SOT lists. A new target (after V1: AGENTS.md for Codex) is one more entry.
-TARGETS: dict[str, Target] = {
-    "claude-code": Target(root=claude_dir, filename="CLAUDE.md", block_id="routing"),
-}
 
 
 def _sizes(rules: list[Rule], models: Sequence[Model]) -> str:
@@ -60,7 +51,7 @@ def _sizes(rules: list[Rule], models: Sequence[Model]) -> str:
 def _run_advice(models: Sequence[Model]) -> str:
     """Suggest `notostack run` only when the catalog has a model that is not Claude."""
     found = {model.tier for model in models}
-    cheap = [tier for tier in ("local", "free") if tier in found]
+    cheap = [tier for tier in CHEAP_TIERS if tier in found]
     if not cheap:
         return ""
     # Only the cheap tiers the catalog has are named. The top one covers the lower ones, since a task whose
@@ -70,27 +61,58 @@ def _run_advice(models: Sequence[Model]) -> str:
             f"sends it to a {' or '.join(cheap)} model instead of Claude.{limit}")
 
 
-def render(home: Path) -> str:
-    """The shared rules text: the template filled from rules.json and the catalog.
+def _cheap_size(rules: list[Rule], models: Sequence[Model]) -> str | None:
+    """The sizes of a task type that start at a local or free model, or None when none does."""
+    cheap = [rule for rule in rules if served_tier(rule.min_tier, models) in CHEAP_TIERS]
+    if not cheap:
+        return None
+    largest = cheap[-1].max_size_tokens  # rules are in size order, and a larger task never has a lower tier
+    return "any size" if largest is None else f"up to {largest} tokens"
+
+
+def _agent_run_advice(rules: Sequence[Rule], models: Sequence[Model]) -> str:
+    """`notostack run` for an agent that is not Claude: which tasks a local or free model takes, with no tiers."""
+    sizes = {t: _cheap_size([r for r in rules if r.task_type == t], models) for t in TASK_TYPES}
+    lines = [f"- {task}: {size}" for task, size in sizes.items() if size]
+    if not lines:
+        return ""
+    served = {model.tier for model in models}
+    cheap = " or ".join(tier for tier in CHEAP_TIERS if tier in served)
+    notes = [] if served <= set(CHEAP_TIERS) else [
+        "When no such model can take it, the command uses a Claude model through the user's Claude Code login."]
+    notes += ["Free models are used only in projects the user has listed."] if "free" in served else []
+    return "\n".join([
+        "", "", "For a task whose prompt holds everything it needs, `notostack run --task-type TYPE PROMPT` sends it to a",
+        f"{cheap} model and prints the answer. Task types and sizes (about 4 characters per token):", "", *lines,
+        *(["", *notes] if notes else []),
+    ])
+
+
+def _fill(home: Path, filename: str, values: Mapping[str, str]) -> str:
+    text, source = read_data(home, filename)
+    try:
+        return Template(text).substitute(values).rstrip("\n")
+    except (KeyError, ValueError) as exc:
+        raise SharedRulesError(f"{source}: unknown or malformed placeholder: {exc}") from None
+
+
+def render(home: Path, agent: str = CLAUDE_CODE) -> str:
+    """The rules text for one agent: its template filled from rules.json and the catalog.
 
     Only tiers that have a model in the catalog are named; a rule's tier is the one the router would start from.
     """
     models = load_models(home)
-    rules, subagents = load_rules(home, lambda _: None), load_subagents(home)
-    named = [f"{name}: {task}" for name, task in subagents.items()]
+    rules = load_rules(home, lambda _: None)
+    if agent != CLAUDE_CODE:
+        return _fill(home, AGENT_TEMPLATE_FILENAME, {"agent": agent, "run_advice": _agent_run_advice(rules, models)})
+    named = [f"{name}: {task}" for name, task in load_subagents(home).items()]
     served = {model.tier for model in models}
-    text, source = read_data(home, TEMPLATE_FILENAME)
-    try:
-        return Template(text).substitute(
-            tiers=", ".join(tier for tier in TIERS if tier in served),
-            task_rules="\n".join(
-                f"- {t}: {_sizes([r for r in rules if r.task_type == t], models)}" for t in TASK_TYPES
-            ),
-            subagents="; ".join([*named, "any other: keeps the model it has"]),
-            run_advice=_run_advice(models),
-        ).rstrip("\n")
-    except (KeyError, ValueError) as exc:
-        raise SharedRulesError(f"{source}: unknown or malformed placeholder: {exc}") from None
+    return _fill(home, TEMPLATE_FILENAME, {
+        "tiers": ", ".join(tier for tier in TIERS if tier in served),
+        "task_rules": "\n".join(f"- {t}: {_sizes([r for r in rules if r.task_type == t], models)}" for t in TASK_TYPES),
+        "subagents": "; ".join([*named, "any other: keeps the model it has"]),
+        "run_advice": _run_advice(models),
+    })
 
 
 def _install_block(path: Path, block_id: str, body: str, previous: OwnedBlock | None) -> OwnedBlock:
@@ -117,26 +139,45 @@ def _uninstall_block(block: OwnedBlock) -> None:
         write_user_file(path, updated)
 
 
-def install(home: Path, roots: Mapping[str, Path] | None = None) -> None:
-    """Write (or refresh) the rendered copy into every target. Idempotent."""
-    body = render(home)
-    paths = {}
-    for name, target in TARGETS.items():
-        root = (roots or {}).get(name) or target.root()
-        if not root.is_dir():
-            raise SharedRulesError(f"{root} not found: is the {name} target installed?")
-        paths[name] = root / target.filename
+def _same_file(path: Path, others: Sequence[Path]) -> Path | None:
+    return next((other for other in others if other != path and other.resolve() == path.resolve()), None)
+
+
+def plan(home: Path, agent: Agent, root: Path, others: Sequence[Path] = ()) -> tuple[Path, str, str]:
+    """The agent's instructions file, with its text before and after install. Raises instead of doing harm.
+
+    ``others`` are instructions files that hold (or will hold) a block for another agent.
+    """
+    if not root.is_dir():
+        raise SharedRulesError(missing_message(agent, root))
+    path = root / agent.rules_file
+    shared = _same_file(path, others)
+    if shared:
+        raise SharedRulesError(f"{path} and {shared} are the same file, and it can hold the notes of one agent only; "
+                               "name that agent with --agent, or uninstall first to change it")
+    before = path.read_bytes().decode("utf-8") if path.exists() else ""
+    if agent.name == HERMES and not remove_block(before, BLOCK_ID, HTML_STYLE).strip():
+        raise SharedRulesError(f"{path} is missing or empty. It holds Hermes's identity, which notostack's notes would "
+                               f"replace; start `{agent.command}` once to create it, then run `notostack install` again")
+    return path, before, upsert_block(before, BLOCK_ID, render(home, agent.name), HTML_STYLE)
+
+
+def recorded_paths(manifest: Manifest) -> tuple[Path, ...]:
+    return tuple(Path(block.path) for block in manifest.blocks)
+
+
+def install(home: Path, roots: Mapping[str, Path]) -> None:
+    """Write (or refresh) the rendered copy for every named agent. Idempotent."""
 
     def change(manifest: Manifest) -> Manifest:
-        for name, path in paths.items():  # validate every target before writing any
-            current = path.read_bytes().decode("utf-8") if path.exists() else ""
-            upsert_block(current, TARGETS[name].block_id, body, HTML_STYLE)
+        planned: dict[str, Path] = {}
+        for name, root in roots.items():  # validate every file before writing any
+            planned[name], _, _ = plan(home, AGENTS[name], root, (*recorded_paths(manifest), *planned.values()))
         blocks = list(manifest.blocks)
-        for name, path in paths.items():
-            key = (str(path), TARGETS[name].block_id)
-            previous = next((b for b in blocks if (b.path, b.block_id) == key), None)
+        for name, path in planned.items():
+            previous = next((b for b in blocks if (b.path, b.block_id) == (str(path), BLOCK_ID)), None)
             blocks = [b for b in blocks if b is not previous]
-            blocks.append(_install_block(path, TARGETS[name].block_id, body, previous))
+            blocks.append(_install_block(path, BLOCK_ID, render(home, name), previous))
         return replace(manifest, blocks=tuple(blocks))
 
     update_manifest(home, change)

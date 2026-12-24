@@ -1,13 +1,28 @@
 #!/bin/sh
-# Installs uv 0.11.23 if missing, then notostack from this clone, then runs notostack doctor.
+# Installs uv 0.11.23 if missing, then notostack, then runs notostack doctor and offers notostack install.
+# Run from a clone it installs the clone. Fetched on its own it installs the release named below.
 set -eu
 
 UV_VERSION=0.11.23
 UV_INSTALLER_URL=https://astral.sh/uv/0.11.23/install.sh
 UV_INSTALLER_SHA256=f2217f2fe451df47895a580143e2707b59c995186b47dfaa2e92b1aedf0dc764
 LOCAL_BIN="$HOME/.local/bin"
-SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
-SOURCE="${NOTOSTACK_SOURCE:-$SCRIPT_DIR}"
+RELEASE_TAG=v0.10.0
+RELEASE_URL="https://github.com/No-ones-studio/no-ones-ai-bundle/archive/refs/tags/$RELEASE_TAG.tar.gz"
+
+# Piped into sh, $0 is the shell, the current directory is not the source, and stdin is this script.
+PIPED=1
+if [ -f "$0" ] && grep -q "^UV_INSTALLER_SHA256=$UV_INSTALLER_SHA256" "$0"; then
+    PIPED=0
+    SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+fi
+if [ -n "${NOTOSTACK_SOURCE:-}" ]; then
+    SOURCE=$NOTOSTACK_SOURCE
+elif [ "$PIPED" -eq 0 ] && grep -q '^name = "notostack"' "$SCRIPT_DIR/pyproject.toml" 2>/dev/null; then
+    SOURCE=$SCRIPT_DIR
+else
+    SOURCE=$RELEASE_URL
+fi
 
 ASSUME_YES=0
 DRY_RUN=0
@@ -24,7 +39,9 @@ Usage: sh install.sh [--yes] [--dry-run] [--secrets] [--uninstall]
   --uninstall  run notostack uninstall (everything the manifest records), then remove the tool
                (uv is left in place)
 
-Set NOTOSTACK_SOURCE to install from a directory other than this clone.
+Without --yes, it then offers to run notostack install, which sets up your coding agents.
+Outside a clone it installs the release it was published with. Set NOTOSTACK_SOURCE to install
+from another directory.
 EOF
 }
 
@@ -72,13 +89,23 @@ require_tools() {
         || die "sha256sum or shasum is required"
 }
 
-confirm() {
-    if [ "$ASSUME_YES" -eq 1 ]; then
-        return 0
+# True when a person can answer: stdin is a terminal, or the script is piped and there is one behind it.
+has_terminal() {
+    if [ "$PIPED" -eq 1 ]; then
+        (: </dev/tty) 2>/dev/null
+    else
+        [ -t 0 ]
     fi
-    printf 'Proceed? [y/N] '
+}
+
+ask() {
+    printf '%s [y/N] ' "$1"
     answer=""
-    read -r answer || answer=""
+    if [ "$PIPED" -eq 0 ]; then
+        read -r answer || answer=""
+    elif has_terminal; then
+        read -r answer </dev/tty || answer=""
+    fi
     answer=$(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]')
     case "$answer" in
         y | yes) return 0 ;;
@@ -107,6 +134,12 @@ install_uv() {
 
 # The tool requirement: the clone, or with --secrets the pinned extra (a PEP 508 file URL).
 install_spec() {
+    if [ "$SOURCE" = "$RELEASE_URL" ]; then
+        extra=""
+        [ "$SECRETS" -eq 0 ] || extra="[secrets]"
+        printf 'notostack%s @ %s\n' "$extra" "$RELEASE_URL"
+        return
+    fi
     if [ "$SECRETS" -eq 0 ]; then
         printf '%s\n' "$SOURCE"
         return
@@ -129,8 +162,14 @@ plan_install() {
     say "  1. $uv_step"
     say "  2. uv tool install --force \"$(install_spec)\""
     say "  3. run notostack doctor"
-    say "This does not edit ~/.claude. Afterwards run: notostack install --dry-run"
+    if [ "$ASSUME_YES" -eq 0 ]; then
+        say "  4. offer to run notostack install, which sets up your coding agents (it shows its own plan and asks)"
+    fi
+    say "Steps 1 to 3 do not edit ~/.claude or any other agent's files. To look first: notostack install --dry-run"
     say "Network: with uv $UV_VERSION, step 2 uses uv's built-in build backend and downloads nothing for the build."
+    if [ "$SOURCE" = "$RELEASE_URL" ]; then
+        say "         It downloads notostack $RELEASE_TAG from GitHub (HTTPS and the tag, no checksum)."
+    fi
     say "         With another uv version, step 2 fetches uv_build==$UV_VERSION from PyPI (pinned by version, not hash)."
 }
 
@@ -142,8 +181,20 @@ plan_uninstall() {
     say "uv is left in place."
 }
 
+offer_setup() {
+    if [ "$ASSUME_YES" -eq 0 ] && has_terminal && ask "Set up your coding agents now (notostack install)?"; then
+        if [ "$PIPED" -eq 1 ]; then
+            "$1" install </dev/tty && return 0
+        else
+            "$1" install && return 0
+        fi
+        say "notostack is installed, but the setup did not finish."
+    fi
+    say "next: notostack install --dry-run"
+}
+
 run_install() {
-    if [ ! -f "$SOURCE/pyproject.toml" ]; then
+    if [ "$SOURCE" != "$RELEASE_URL" ] && [ ! -f "$SOURCE/pyproject.toml" ]; then
         die "no pyproject.toml in source directory: $SOURCE"
     fi
     uv=$(find_uv || true)
@@ -162,7 +213,7 @@ run_install() {
     if ! "$tool_bin/notostack" doctor; then
         die "notostack doctor reported FAIL"
     fi
-    say "next: notostack install --dry-run"
+    offer_setup "$tool_bin/notostack"
 }
 
 run_uninstall() {
@@ -198,7 +249,7 @@ main() {
         say "Dry run: nothing was changed."
         exit 0
     fi
-    confirm || die "aborted; nothing was changed"
+    [ "$ASSUME_YES" -eq 1 ] || ask "Proceed?" || die "aborted; nothing was changed"
     if [ "$UNINSTALL" -eq 1 ]; then
         run_uninstall
     else

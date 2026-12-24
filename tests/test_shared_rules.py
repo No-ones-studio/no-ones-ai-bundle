@@ -3,9 +3,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from notostack.agents import AGENTS
 from notostack.manifest import read_manifest
 from notostack.markers import BlockError
-from notostack.shared_rules import TARGETS, SharedRulesError, install, render, uninstall
+from notostack.shared_rules import BLOCK_ID, SharedRulesError, install, render, uninstall
 
 USER_TEXT = b"# My rules\r\n\r\nBe brief.\r\n"
 
@@ -106,9 +107,10 @@ class RenderTests(unittest.TestCase):
                     with self.assertRaisesRegex(SharedRulesError, "placeholder"):
                         render(Path(home))
 
-    def test_one_target_from_sot(self):
-        self.assertEqual(list(TARGETS), ["claude-code"])
-        self.assertEqual((TARGETS["claude-code"].filename, TARGETS["claude-code"].block_id), ("CLAUDE.md", "routing"))
+    def test_the_agents_from_sot(self):
+        files = {name: agent.rules_file for name, agent in AGENTS.items()}
+        self.assertEqual(files, {"claude-code": "CLAUDE.md", "codex": "AGENTS.md", "hermes": "SOUL.md"})
+        self.assertEqual(BLOCK_ID, "routing")  # recorded in manifests, so it cannot change
 
 
 class InstallTests(unittest.TestCase):
@@ -165,7 +167,7 @@ class InstallTests(unittest.TestCase):
         with self.assertRaises(BlockError):
             install(self.home, self.roots)
         self.assertFalse((self.home / "manifest.json").exists())
-        with self.assertRaisesRegex(SharedRulesError, "is the claude-code target installed"):
+        with self.assertRaisesRegex(SharedRulesError, "is Claude Code installed"):
             install(self.home, {"claude-code": self.claude / "missing"})
 
     def test_uninstall_when_the_file_is_gone(self):

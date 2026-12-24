@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from notostack.catalog import load_models
+from notostack.ccusage import AgentUsage, RunReport, agent_usage, run_report
 from notostack.hook_log import read_records
 from notostack.ledger import LEDGER_FILENAME, Usage, load_ledger
 from notostack.prices import PriceTable, TokenCounts, load_prices, response_cost
@@ -30,6 +31,10 @@ NO_SAVING_NOTE = (
     "assumed tier."
 )
 COUNT_FIELDS = tuple(field.name for field in fields(TokenCounts))
+AGENTS_NOTE = (
+    "Other agents: read by ccusage from their local logs, in whole UTC days from the first day of the window. "
+    "Costs are ccusage's list-price estimates. Its Codex support is a beta and its Hermes support experimental."
+)
 NOTES = (
     "Costs are list-price estimates in USD from data/prices.json, not a bill.",
     "Counterfactual: a routed subagent's own token counts priced on the requested model. The model might "
@@ -103,6 +108,7 @@ class Report:
     ledger: tuple[LedgerRow, ...]
     ledger_warnings: tuple[str, ...]
     notes: tuple[str, ...]
+    agents: tuple[AgentUsage, ...] | None = None  # None without ccusage; the output then has no trace of it
 
 
 def iso_utc(epoch: float) -> str:
@@ -232,7 +238,9 @@ def _hook_decisions(home: Path, since: float, until: float) -> tuple[list[dict[s
     return in_window, HookLogStats(records=len(in_window), skipped_lines=skipped)
 
 
-def build_report(home: Path, claude_dir: Path, now: float, days: int, baseline: str | None = None) -> Report:
+def build_report(
+    home: Path, claude_dir: Path, now: float, days: int, baseline: str | None = None, run: RunReport = run_report,
+) -> Report:
     """The report for the last ``days`` days up to ``now`` (epoch seconds). Reads only.
 
     ``baseline`` is the tier that decisions with no requested model are priced on; None prices none of them.
@@ -245,6 +253,7 @@ def build_report(home: Path, claude_dir: Path, now: float, days: int, baseline: 
     ledger_rows, ledger_warnings = _ledger_rows(home, since)
     decision_rows = _decision_rows(table, decisions, responses, baseline)
     unpriced = any(row.requested is None and row.routed != NOT_ROUTED for row in decision_rows) and baseline is None
+    agents = agent_usage(home, iso_utc(since)[:10], run)
     return Report(
         days=days,
         since=iso_utc(since),
@@ -259,5 +268,6 @@ def build_report(home: Path, claude_dir: Path, now: float, days: int, baseline: 
         decisions=decision_rows,
         ledger=ledger_rows,
         ledger_warnings=ledger_warnings,
-        notes=NOTES + ((NO_SAVING_NOTE,) if unpriced else ()),
+        notes=NOTES + ((NO_SAVING_NOTE,) if unpriced else ()) + ((AGENTS_NOTE,) if agents else ()),
+        agents=agents,
     )

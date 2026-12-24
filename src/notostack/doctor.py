@@ -17,6 +17,7 @@ from notostack.adapters import OLLAMA_PROVIDER, ProviderConfigError, load_provid
 from notostack.catalog import LOCAL_TIER, CatalogError, Model, load_models
 from notostack.claude_adapter import CLAUDE_COMMAND, REQUIRED_FLAGS
 from notostack.claude_hooks import HooksError, remove_group
+from notostack.markers import HTML_STYLE, remove_block
 from notostack.jsonkey import JsonKeyError, parse_object
 from notostack.manifest import HookEntry, ManifestError, read_manifest
 from notostack.ollama import (
@@ -38,6 +39,7 @@ NODE_COMMAND = "node"
 NOTOSTACK_COMMAND = "notostack"
 CLAUDE_NAME = "claude"
 HOOK_NAME = "hook"
+RULES_NAME = "rules"
 GATEWAY_NAME = "gateway"
 # A flag as Claude Code's help prints it: "-p", "--print", with any trailing comma or value left out.
 FLAG_PATTERN = re.compile(r"--?[A-Za-z][\w-]*")
@@ -188,6 +190,26 @@ def check_hook(home: Path) -> Check:
     return next((check for check in checks if check.status == WARN), checks[0])
 
 
+def check_rules(home: Path) -> list[Check]:
+    """Whether each rules block notostack recorded is still in its agent's instructions file."""
+    try:
+        recorded = read_manifest(home).blocks
+    except (ManifestError, OSError):
+        return []  # check_hook reports an unreadable manifest
+    checks = []
+    for block in recorded:
+        path = Path(block.path)
+        try:
+            text = path.read_bytes().decode("utf-8") if path.exists() else ""
+            present = remove_block(text, block.block_id, HTML_STYLE) != text
+        except (OSError, ValueError) as exc:
+            checks.append(Check(RULES_NAME, WARN, f"cannot read {path}: {exc}"))
+            continue
+        checks.append(Check(RULES_NAME, OK, f"in {path}") if present else Check(
+            RULES_NAME, WARN, f"recorded in the manifest but no longer in {path}; run notostack install"))
+    return checks
+
+
 def check_gateway(home: Path, status: GatewayStatus) -> Check | None:
     """None when the gateway is not installed (the check is then left out)."""
     try:
@@ -272,7 +294,7 @@ def check_local_models(home: Path, fetch: Fetch) -> list[Check]:
 def _home_checks(inputs: DoctorInputs) -> list[Check]:
     if inputs.home is None:
         return []
-    checks = [check_hook(inputs.home)]
+    checks = [check_hook(inputs.home), *check_rules(inputs.home)]
     gateway_check = check_gateway(inputs.home, inputs.gateway_status) if gateway.is_supported() else None
     checks += [gateway_check] if gateway_check is not None else []
     return checks + check_local_models(inputs.home, inputs.fetch)

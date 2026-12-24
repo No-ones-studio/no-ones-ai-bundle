@@ -42,7 +42,7 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 ### Install and undo
 
 6. **Two installers, `install.sh` and `install.ps1`, print the plan and ask for confirmation first.** Each installs uv from a pinned, SHA-256-checked Astral installer. Shell profiles are never edited. An existing uv is reused, never upgraded. Native shells mean no Node. (2026-12-02, locked "Installers" and "uv bootstrap")
-7. **The scripts never edit `~/.claude`. They print the next step, and `install` is a separate command.** The uninstall script runs `notostack uninstall` before it removes the tool, because the hook points into the tool's Python. (2026-12-07, dn, dl, dr)
+7. **The scripts never edit an agent's files. `install` is a separate command with its own plan and question.** Since 2026-12-24 (hj) the scripts offer to run it in a terminal; with `--yes` they do not. The uninstall script runs `notostack uninstall` before it removes the tool, because the hook points into the tool's Python. (2026-12-07, dn, dl, dr)
 8. **Consent is explicit yes, per tool, default no. There is no blanket `--yes` for licences.** A decline records nothing. (2026-12-02, locked "Consent rules"; 2026-12-03, locked "Licensing consent")
 9. **`install` shows a diff for each item and asks one question per item.** `--yes` applies without asking but never accepts a licence. With no terminal and no `--yes`, nothing changes and the command exits 1. A dry run writes nothing. (2026-12-07, di, du)
 10. **The routing hook is a group in user `settings.json`, not a Claude Code plugin.** The plugin route left files behind and rewrote the user's settings. (2026-12-03, av, aw)
@@ -65,6 +65,10 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 21. **Turning enforcement off means uninstalling. There are no switches.** (2026-12-03, bb)
 22. **The task type of a subagent comes from a table in `rules.json`. A missing `subagent_type` means `general-purpose`.** The defaults are untuned. A type the table does not name is not routed. (2026-12-03, az; amended 2026-12-18, fb)
 23. **The hook logs each decision to `hook_log.jsonl`, never the prompt text, and the file is owner-only.** The log exists for measurement. (2026-12-18, ew, ez)
+
+### Idle handoff
+
+- **An idle session writes a note and moves to a new session before its prompt cache expires.** auto-handoff is installed unmodified and pinned by commit; the move is a separate plugin of ours, so the upstream one stays replaceable. Both are Claude Code plugins, unlike the routing hook (decision 10), because these hooks exist only as plugins; the leftovers after uninstall are documented. The compaction window is 300,000 tokens. It is part of the recommended setup: preselected in the menu of `notostack install`, with its license still asked. It was kept after a test in which work continued after a 65-minute break cost 69% less. Why, and the test: [CONTEXT_COST.md](CONTEXT_COST.md). (2026-12-23, hd, he; 2026-12-24, hn, ho)
 
 ### Claude tiers (`claude -p`)
 
@@ -91,7 +95,7 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 
 ### Measurement
 
-38. **No token saving has been measured, and no public claim says one exists.** The headline savings claim was removed. (2026-12-08, em; SOT section 1)
+38. **No saving on a whole bill has been measured, and no public claim says one exists.** The headline savings claim was removed. The one measured result, the idle handoff after a long break, is stated with its limits. (2026-12-08, em; 2026-12-24, hn; SOT section 1)
 39. **`notostack report` prices decisions on a baseline tier only when `--baseline` is given. There is no default baseline.** Any figure that uses the baseline is labelled as an assumption. (2026-12-18, ex)
 
 ### Release and publishing
@@ -116,7 +120,7 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 | Item | Reason | Status | Ref |
 |---|---|---|---|
 | RTK for Bash output | Measured saving about 17 percent overall, near zero on large outputs. Diff and failing-test filters truncate. Its history store can keep command output. The full edition, its engine and its proxy are permanently out of scope. | Rejected for V1. Revisit needs a new owner decision. | 2026-12-03, bw, bs |
-| code-review-graph | Measured token cost above a plain grep-and-read on both repositories it was tried on. Wrong test attributions. | Rejected for V1, confirmed by the owner 2026-12-06. | 2026-12-03, cb, cl |
+| code-review-graph | Measured token cost above a plain grep-and-read on both repositories it was tried on. Wrong test attributions. | Rejected for V1, confirmed by the owner 2026-12-06. Since 2026-12-23 an option per repository: Claude offers it in large ones. | 2026-12-03, cb, cl; 2026-12-23, hf |
 | LLM call for routing | Adds cost to every task. Breaks deterministic routing. | Rejected. | locked |
 | Node for the core | Python chosen. Node stays only for tools that need it. | Rejected. | locked |
 | Blanket `--yes` for licence consent | Defeats per-tool consent. | Rejected. | locked |
@@ -136,7 +140,7 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 | Gateway challenge before sending the key | No endpoint proves knowledge of the key without receiving it. | Rejected. | 2026-12-08, ee |
 | Gateway on a Unix socket | Stronger against other users, but it changes the documented address and every client. | Not chosen. | 2026-12-08, ee |
 | Blanket `.pth` allowance | Untested on Windows. | Rejected. | 2026-12-03, as |
-| Auto-running `install` from the installer scripts | Edits `~/.claude` from a shell script. | Rejected. | 2026-12-07, dn |
+| Auto-running `install` from the installer scripts | Edits `~/.claude` from a shell script. | Still rejected. The scripts only offer it, and `install` asks for itself. | 2026-12-07, dn; 2026-12-24, hj |
 | Shell profile edits | Out of scope for installers. | Rejected. | locked |
 | Fast-forward release merge, or tag before CI is green on `main` | Loses the merge commit or tags untested code. | Rejected. | 2026-12-07, eb |
 | Extracting shared validation helpers | Different exception classes and messages. | Not done. Revisit if a third copy appears. | O8 |
@@ -154,10 +158,11 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 | Output-prose layer (Caveman, Ponytail) | Phase 1.x. | Deferred, after V1. | roadmap 1.x |
 | Sub-agents with their own context | Phase 1.x. CLI first in V1. | Deferred. | locked |
 | Symlinked shared rules | Generated copies are simpler for V1. | Deferred, after V1. | 2026-12-03, bh |
-| Codex or AGENTS.md shared-rules target | Only the Claude Code target is in V1. | Deferred, after V1. | 2026-12-03, bh |
+| Codex or AGENTS.md shared-rules target | Only the Claude Code target was in V1. | Built after v0.9.7: `--agent codex` and `--agent hermes`. | 2026-12-03, bh; 2026-12-24, hh |
+| Pointing Codex or Hermes at the gateway | Codex needs the Responses API, the gateway key changes at every start, and their config files cannot be restored byte for byte with the standard library. | Not built. | 2026-12-24, hi |
 | More gateways (OmniRoute, FreeLLMAPI, Bifrost, claude-code-router) and more local servers | Phase 1.x. | Deferred. | roadmap 1.x |
 | More code-navigation and memory tools (Graphify, Token Savior, Serena, claude-mem) | Phase 1.x. | Deferred. | roadmap 1.x |
-| ccusage integration | Phase 1.x. | Deferred. | roadmap 1.x |
+| ccusage integration | Phase 1.x. | Built after v0.9.7 as an optional part, for Codex CLI and Hermes only. | roadmap 1.x; 2026-12-24, hl |
 | XDG and per-OS directories for the home | Single `~/.notostack` for now. | Deferred. | locked |
 | Hash-pinning `uv_build` for a uv other than 0.11.23 | With uv 0.11.23 nothing is fetched. With another uv the hash check is untested. | Deferred. | 2026-12-18, ev; SOT 13.3 |
 | Hash-pinning the secrets extra beyond exact version | Only if uv allows it. | Deferred. | 2026-12-16, eu |
@@ -169,13 +174,13 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 
 | Item | What is open | Owner or trigger | Ref |
 |---|---|---|---|
-| Value measurement | No saving is measured. This is the largest open question. | Owner, before v1.0.0 | SOT 13.4 item 2, 13.5 |
+| Value measurement | No saving on a whole bill is measured; only the idle handoff after a long break is (2026-12-24). This is the largest open question. | Owner, before v1.0.0 | SOT 13.4 item 2, 13.5 |
 | v1.0.0 tag | Waits for the criteria in SOT 13.5. | Owner | 2026-12-18, ev |
 | A real model behind the gateway on macOS | LiteLLM 1.110.1 ran for real on macOS arm64 on 2026-12-18, with a stub model server only. | None set | SOT 13.5 |
 | Claude Code on macOS or Windows | The hook and adapter were proven on Linux only. | Before v1.0.0, or state it in README | SOT 13.5 item 5 |
 | Native keychains on macOS and Windows | Tested with a fake backend only. | Before v1.0.0 | SOT 13.2 |
 | O7: name risk | The npm package `notistack` is one letter away. Settle keep or rename before any announcement or PyPI upload. | Owner | 2026-12-03, locked |
-| O9: context-mode licence | ELv2 review needed before context-mode joins any phase. | Owner | roadmap |
+| O9: context-mode licence | ELv2 review needed before context-mode joins any phase. The next candidate against long-session cost, after the handoff has been compared on new logs. | Owner | roadmap |
 | O12: Windows gateway | Revisit only if a Windows lock can be built and tested on CI. | Owner | 2026-12-03, as |
 | Repository settings check | Part of the checks before v1.0.0. | Owner, around 0.9.9 | 2026-12-18, ev |
 | Held lock file deletion on Windows | No test. Documented. | Revisit if a bug is reported | O5 |

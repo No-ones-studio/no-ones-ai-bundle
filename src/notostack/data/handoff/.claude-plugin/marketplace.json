@@ -1,0 +1,21 @@
+{
+  "name": "notostack",
+  "owner": { "name": "No One's Studio" },
+  "metadata": { "description": "The idle handoff plugins notostack installs" },
+  "plugins": [
+    {
+      "name": "auto-handoff",
+      "description": "Writes a handoff note before an idle session's prompt cache expires.",
+      "source": {
+        "source": "github",
+        "repo": "obie/auto-handoff",
+        "sha": "b69214c1fe7fbce6e75ff6845eb4033c9abece89"
+      }
+    },
+    {
+      "name": "handoff-move",
+      "description": "Starts a new session once auto-handoff has written its note.",
+      "source": "./handoff-move"
+    }
+  ]
+}

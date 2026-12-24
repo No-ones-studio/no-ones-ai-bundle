@@ -5,5 +5,19 @@
     "license": "LiteLLM is MIT. Its proxy also installs packages under LGPL-3.0 (psycopg), MPL-2.0 (certifi, orjson, tqdm), ZPL-2.1 and other licenses (THIRD_PARTY_NOTICES.md in the repository). The proprietary litellm-enterprise package is deliberately not installed.",
     "license_url": "https://github.com/BerriAI/litellm/blob/v1.110.1/LICENSE",
     "needs_node": false
+  },
+  {
+    "tool": "auto-handoff",
+    "pinned_version": "0.1.0",
+    "license": "MIT",
+    "license_url": "https://github.com/obie/auto-handoff/blob/b69214c1fe7fbce6e75ff6845eb4033c9abece89/LICENSE",
+    "needs_node": false
+  },
+  {
+    "tool": "ccusage",
+    "pinned_version": "20.1.3",
+    "license": "MIT",
+    "license_url": "https://github.com/ccusage/ccusage/blob/v20.1.3/LICENSE",
+    "needs_node": false
   }
 ]

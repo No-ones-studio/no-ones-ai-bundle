@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from notostack.catalog import CLAUDE_TIERS, CatalogError
+from notostack.ccusage import RunReport
 from notostack.ledger import LedgerTooNew
 from notostack.report import DEFAULT_DAYS, build_report
 from notostack.report_render import render_json, render_text
@@ -33,9 +34,9 @@ def add_parsers(subcommands: argparse._SubParsersAction) -> None:
     parser.add_argument("--claude-dir", type=Path, default=None, help="Claude Code config dir (default ~/.claude)")
 
 
-def run(args: argparse.Namespace, home: Path, claude_dir: Path, now: float) -> int:
+def run(args: argparse.Namespace, home: Path, claude_dir: Path, now: float, ccusage_run: RunReport) -> int:
     try:
-        report = build_report(home, args.claude_dir or claude_dir, now, args.days, args.baseline)
+        report = build_report(home, args.claude_dir or claude_dir, now, args.days, args.baseline, ccusage_run)
     except (CatalogError, LedgerTooNew) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return FAILURE_EXIT_CODE

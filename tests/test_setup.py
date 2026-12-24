@@ -14,10 +14,12 @@ from unittest import mock
 
 from notostack.cli import Context, main
 from notostack.claude_hooks import hook_group
+from notostack.doctor import DoctorInputs
 from notostack.manifest import read_manifest
 from notostack.markers import MARKER_TAG
 from notostack.paths import notostack_home
 from notostack.registry import load_bundled_registry
+from notostack.setup_cli import GATEWAY_SUPPORTED
 from notostack.secretstore import SecretStore, set_secret
 from test_gateway import POSIX_ONLY, fake_uv
 
@@ -60,6 +62,14 @@ class FakeBackend:
 OFFERS_GATEWAY = mock.patch("notostack.setup_cli.GATEWAY_SUPPORTED", True)
 
 
+def stub_environment(tools):
+    """Doctor inputs that run no program: the final summary of `install` uses them."""
+    return DoctorInputs(
+        system="Linux", machine="x86_64", python_version=(3, 12, 0), which=lambda name: None, runner=lambda argv: "",
+        tools=tools,
+    )
+
+
 class Sandbox(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -70,14 +80,21 @@ class Sandbox(unittest.TestCase):
         self.claude.mkdir()
         patch = mock.patch.dict(os.environ, {
             "HOME": str(self.root), "USERPROFILE": str(self.root), "NOTOSTACK_HOME": str(self.home),
+            "LOCALAPPDATA": str(self.root / "AppData" / "Local"),
         })
         patch.start()
+        for name in ("CODEX_HOME", "HERMES_HOME"):
+            os.environ.pop(name, None)
         self.addCleanup(patch.stop)
         # The guard: a test that could reach the real home fails before it does anything.
         self.assertTrue(Path.home().resolve().is_relative_to(self.root), "Path.home() is outside the sandbox")
         self.assertTrue(notostack_home().resolve().is_relative_to(self.root), "notostack home is outside the sandbox")
         self.backend = FakeBackend()
         self.uv = fake_uv()
+        # Whether the machine running the tests has `claude` must not change what the menu preselects.
+        no_claude = mock.patch("notostack.handoff.has_claude_command", lambda: False)
+        no_claude.start()
+        self.addCleanup(no_claude.stop)
 
     @property
     def settings(self):
@@ -102,7 +119,7 @@ class Sandbox(unittest.TestCase):
             return next(replies)
 
         return Context(
-            is_tty=lambda: tty, ask=ask, registry=load_bundled_registry, environment=None, clock=lambda: NOW,
+            is_tty=lambda: tty, ask=ask, registry=load_bundled_registry, environment=stub_environment, clock=lambda: NOW,
             home=lambda: self.home, claude_dir=lambda: self.claude, gateway_run=self.uv,
             secret_store=lambda home: SecretStore(home=home, backend=self.backend),
         )
@@ -354,7 +371,7 @@ class RefusalTests(Sandbox):
         self.refused("install", "--yes", "--accept-license", "nope", code=2)
 
     def test_everything_declined(self):
-        self.refused("install", tty=True, answers=("n", "n", "n"))
+        self.refused("install", tty=True, answers=("", "n"))
 
     def test_a_malformed_claude_md_marker_writes_nothing(self):
         self.rules.write_text("<!-- " + MARKER_TAG + ":begin routing -->\nno end\n", encoding="utf-8")
@@ -390,7 +407,7 @@ class EdgeTests(Sandbox):
 
     @OFFERS_GATEWAY
     def test_a_registry_without_the_gateway_is_an_error_after_the_other_steps(self):
-        context = self.context(tty=True, answers=("y", "y", "y"))
+        context = self.context(tty=True, answers=("1 2 3", "y"))
         context = Context(**{**context.__dict__, "registry": lambda: ()})
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
@@ -461,11 +478,12 @@ class DryRunTests(Sandbox):
 
 class InteractiveTests(Sandbox):
     @OFFERS_GATEWAY
-    def test_each_item_is_asked_one_at_a_time(self):
+    def test_one_menu_and_one_question_set_up_what_was_chosen(self):
         self.settings.write_bytes(REAL_SHAPE.encode("utf-8"))
-        code, out, _ = self.run_cli("install", tty=True, answers=("y", "n", "n"))
+        code, out, _ = self.run_cli("install", tty=True, answers=("1", "y"))
         self.assertEqual(code, 0)
-        self.assertEqual(len(self.asked), 3)
+        self.assertEqual(len(self.asked), 2)
+        self.assertNotIn("rules:", out.split("doctor")[0])
         self.assertIn("PreToolUse", self.settings.read_text(encoding="utf-8"))
         self.assertFalse(self.rules.exists())
         self.assertEqual((read_manifest(self.home).blocks, self.uv.calls), ((), []))
@@ -474,9 +492,46 @@ class InteractiveTests(Sandbox):
     def test_an_up_to_date_item_is_neither_asked_nor_applied(self):
         self.install()
         before = self.snapshot()
-        code, out, _ = self.run_cli("install", tty=True, answers=("n",))  # only the gateway is offered
+        code, out, _ = self.run_cli("install", tty=True, answers=("",))  # the menu only
         self.assertEqual((code, len(self.asked), self.snapshot()), (0, 1, before))
         self.assertNotIn("applied", out)
+        self.assertIn("nothing to change", out)
+
+    @OFFERS_GATEWAY
+    def test_enter_leaves_the_gateway_out(self):
+        code, out, _ = self.run_cli("install", tty=True, answers=("", "y"))
+        self.assertEqual((code, self.uv.calls), (0, []))
+        manifest = read_manifest(self.home)
+        self.assertEqual((len(manifest.hooks), len(manifest.blocks), manifest.tools), (1, 1, ()))
+        self.assertNotIn("gateway: not installed", out)
+
+    @OFFERS_GATEWAY
+    def test_the_whole_plan_is_shown_before_the_one_question(self):
+        shown = {}
+        context = self.context(tty=True, answers=("1 2 3", "n"))
+        out = io.StringIO()
+
+        def ask(prompt):
+            shown[prompt] = out.getvalue()
+            return context.ask(prompt)
+
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            self.assertEqual(main(["install"], Context(**{**context.__dict__, "ask": ask})), 1)
+        plan = shown["Apply all of the above? [y/N] "]
+        for text in ("PreToolUse", ":begin routing", "gateway: not installed; will create"):
+            self.assertIn(text, plan)
+
+    def test_the_menu_starts_with_what_the_license_flag_names(self):
+        self.run_cli("install", "--accept-license", "auto-handoff", tty=True, answers=("", "n"))
+        self.assertIn("1 2 4" if GATEWAY_SUPPORTED else "1 2 3", self.asked[0])
+
+    def test_a_dry_run_in_a_terminal_asks_nothing(self):
+        self.assertEqual(self.run_cli("install", "--dry-run", tty=True)[0], 0)
+        self.assertEqual(self.asked, [])
+
+    def test_install_ends_with_the_doctor_summary(self):
+        self.assertIn(f"OK   rules: in {self.rules}", self.install())
+        self.assertNotIn("platform:", self.install())  # nothing was applied the second time
 
     def test_uninstall_asks_once(self):
         self.install()
@@ -529,11 +584,11 @@ class GatewayStepTests(Sandbox):
                 with self.subTest(extra=extra, argv=argv):
                     out = self.install(*argv, *extra)
                     self.assertIn(f"gateway: installed at {self.home / 'gateway'}", out)
-                    self.assertNotIn("not installed", out)
+                    self.assertNotIn("gateway: not installed", out)
                     self.assertNotIn("will create", out)
         self.assertEqual(len(self.uv.calls), calls)
-        code, _, _ = self.run_cli("install", tty=True, answers=())  # nothing left to ask
-        self.assertEqual((code, self.asked), (0, []))
+        code, _, _ = self.run_cli("install", tty=True, answers=("",))  # the menu only
+        self.assertEqual((code, len(self.asked)), (0, 1))
 
     @POSIX_ONLY
     @OFFERS_GATEWAY
@@ -557,7 +612,7 @@ class GatewayStepTests(Sandbox):
 
                 self.uv = run
                 argv = ("install", "--accept-license", "litellm") + (() if tty else ("--yes",))
-                code, out, err = self.run_cli(*argv, tty=tty, answers=("y", "y") if tty else ())
+                code, out, err = self.run_cli(*argv, tty=tty, answers=("", "y") if tty else ())
                 self.assertEqual(code, 0, err)
                 self.assertTrue(seen and seen[0], out)
                 self.assertEqual(out.count(text), 1)
@@ -568,7 +623,7 @@ class GatewayStepTests(Sandbox):
     @OFFERS_GATEWAY
     def test_the_license_text_is_printed_before_the_interactive_license_question(self):
         text = f"License: {load_bundled_registry()[0].license}"
-        code, out, err = self.run_cli("install", tty=True, answers=("y", "y", "y", "n"))
+        code, out, err = self.run_cli("install", tty=True, answers=("1 2 3", "y", "n"))
         self.assertEqual(code, 0, err)
         self.assertIn(text, out)
         self.assertEqual(self.asked[-1], "Accept this license? [y/N] ")
@@ -630,7 +685,7 @@ class OnlyTests(Sandbox):
     @OFFERS_GATEWAY
     def test_only_hook_interactively_asks_one_question(self):
         code, _, _ = self.run_cli("install", "--only", "hook", tty=True, answers=("n",))
-        self.assertEqual((code, self.asked), (1, ["Apply this change? [y/N] "]))
+        self.assertEqual((code, self.asked), (1, ["Apply all of the above? [y/N] "]))
         self.assertFalse(self.settings.exists())
 
     @OFFERS_GATEWAY
@@ -644,7 +699,7 @@ class OnlyTests(Sandbox):
     @OFFERS_GATEWAY
     def test_only_gateway_is_offered_interactively_and_nothing_else_is_asked(self):
         self.run_cli("install", "--only", "gateway", tty=True, answers=("n",))
-        self.assertEqual(self.asked, ["Install the gateway (uses the network)? [y/N] "])
+        self.assertEqual(self.asked, ["Apply all of the above? [y/N] "])
         self.assertFalse(self.settings.exists())
 
     @POSIX_ONLY
@@ -668,7 +723,7 @@ class OnlyTests(Sandbox):
         plain = self.run_cli("install", "--dry-run", "--accept-license", "litellm")
         named = self.run_cli(
             "install", "--dry-run", "--accept-license", "litellm",
-            "--only", "hook", "--only", "rules", "--only", "gateway",
+            "--only", "hook", "--only", "rules", "--only", "gateway", "--only", "handoff",
         )
         self.assertEqual(named, plain)
 

@@ -1,22 +1,23 @@
 # No One's AI Bundle (`notostack`)
 
-A command-line tool for Claude Code users: a deterministic model router with a local quota ledger, a hook that sets the model tier of subagent calls, a loopback gateway for local and free models (Linux and macOS), and Claude tier calls that log the model that actually ran and its list-price cost. It changes only what it declares in a manifest, and `notostack uninstall` removes it.
+A command-line tool for people who use coding agents, Claude Code first: a deterministic model router with a local quota ledger, a hook that sets the model tier of subagent calls, a loopback gateway for local and free models (Linux and macOS), and Claude tier calls that log the model that actually ran and its list-price cost. It changes only what it declares in a manifest, and `notostack uninstall` removes it.
 
-Savings depend on how much of your work goes through `notostack run` and subagents; your main Claude Code session is not routed. **No end-to-end saving has been measured.**
+**notostack is plumbing, not a promised saving:** fixed routing rules, a local quota ledger, a hook that sets subagent model tiers, and an optional gateway to local and free models. **No saving on a whole bill has been measured, and none is claimed.** One part, the idle handoff, has one measured result ([below](#idle-handoff)). Your main Claude Code session is not routed.
 
-**Status: public beta (0.9.7).** The commands work, interfaces and defaults may still change, and there is no v1.0.0 yet. Why it works this way, and what was decided, built and left out: [docs/PROJECT_RECORD.md](docs/PROJECT_RECORD.md).
+**Status: public beta (0.10.0).** The commands work, interfaces and defaults may still change, and there is no v1.0.0 yet. Why it works this way, and what was decided, built and left out: [docs/PROJECT_RECORD.md](docs/PROJECT_RECORD.md).
 
 - **Proven** by hand on one Linux x86_64 machine with Claude Code 2.1.339 (2026-12-09, on 0.9.1; 0.9.2 and 0.9.3 change documents, what is printed and one install message only): the install script, `install` and `uninstall` against a real `~/.claude` (the files came back byte-identical), `route` and the ledger, the subagent hook in a live call, one Claude tier call, the gateway with a local Ollama model (`laptop` profile), its refusal of another program on port 4000, and secrets in Linux Secret Service and in the encrypted file. On 2026-12-15 the install, `notostack install` and undo commands of this README were also run from a fresh clone of `main` in a throwaway home. On 2026-12-18 v0.9.5 was installed over 0.9.3 on that machine with Claude Code 2.1.352: `settings.json` and the manifest were byte-identical before and after, `doctor` passed, and a live subagent call fired the hook, which wrote its first decision to the log.
 - **CI only:** the test suite on Linux, Windows and macOS (Python 3.10, 3.12, 3.14); the install scripts on Linux, macOS, Windows PowerShell 5.1 and pwsh; the gateway tests on macOS, with a stand-in proxy instead of LiteLLM.
 - **Run once for real on 2026-12-18, on 0.9.7 before its release:** the gateway with LiteLLM 1.110.1 on macOS arm64 (GitHub runner, stub model server, so no real model behind it), and the `pc` gateway profile with llama-swap and a local model on Linux x86_64.
-- **Not verified:** Claude Code on Windows or macOS; a real model behind the gateway on macOS; any cloud free-tier provider with a real key; escalation into the Claude tiers (tested with stubs); macOS Keychain and Windows Credential Manager; the chat pack inside claude.ai.
-- **No token saving has been measured.** Measurement runs weekly from 2026-12-18 with `notostack report`; v1.0.0 waits for those results.
+- **Run once for real on 2026-12-23, on 0.9.7:** free-tier providers with real keys through the gateway. Z.ai answered a `notostack run` call; Groq, NVIDIA and OpenRouter each answered one direct gateway call.
+- **Not verified:** Claude Code on Windows or macOS; a real model behind the gateway on macOS; Gemini and SambaNova with a real key (both were tried and did not answer); real Codex CLI or Hermes sessions with the rules block; the idle handoff in the desktop app, on macOS or on Windows; escalation into the Claude tiers (tested with stubs); macOS Keychain and Windows Credential Manager; the chat pack inside claude.ai.
+- **No saving on a whole bill has been measured, and none is claimed.** The only measured saving is for one situation: coming back to a large session after more than an hour ("Idle handoff"). `notostack report` shows your own usage and hook decisions.
 
 ## Install guide (step by step)
 
 This walks you from nothing to a working setup. It takes about five minutes, plus downloads. Every step that changes your machine shows its plan first and asks before doing it, and everything can be undone (step 9).
 
-**What you end up with:** the `notostack` command; optionally a Claude Code hook that picks the model for the subagent types its table names, such as Explore and Plan (and logs each decision); optionally a block of model-choice advice in `~/.claude/CLAUDE.md`; optionally a local gateway for local and free models. Your main Claude Code session is never re-routed.
+**What you end up with:** the `notostack` command; optionally a Claude Code hook that picks the model for the subagent types its table names, such as Explore and Plan (and logs each decision); optionally a block of model-choice advice in `~/.claude/CLAUDE.md`, and a shorter block of notes for Codex CLI or Hermes if you use them; an idle handoff that starts a new session before the prompt cache expires (preselected; its license is asked); optionally a local gateway for local and free models. Your main Claude Code session is never re-routed.
 
 ### Step 0. Check what you need
 
@@ -53,7 +54,9 @@ Windows (PowerShell):
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-The script prints a plan (install uv if missing, install notostack with `uv tool install`, run `notostack doctor`) and asks `[y/N]`. Add `--dry-run` (`-DryRun`) to see the plan without doing anything. It does not touch `~/.claude` and does not edit your shell profile.
+The script prints a plan (install uv if missing, install notostack with `uv tool install`, run `notostack doctor`) and asks `[y/N]`. Add `--dry-run` (`-DryRun`) to see the plan without doing anything. It does not edit your shell profile.
+
+Then it offers to go straight on: "Set up your coding agents now (notostack install)?" A yes runs `notostack install`, which has its own menus, shows its whole plan and asks before it changes anything (steps 4 and 5). With a no, nothing under `~/.claude` or another agent's directory is touched, and you can do steps 3 to 5 yourself.
 
 If your shell then says `notostack: command not found`, add the PATH line the script printed (on Linux and macOS usually `export PATH="$HOME/.local/bin:$PATH"` in your shell profile) and open a new terminal.
 
@@ -76,7 +79,7 @@ OK   hook: not installed
 
 `WARN claude` means Claude Code is missing or lacks a flag notostack uses; install or update Claude Code first if you want the hook and the Claude tiers.
 
-### Step 4. Preview the changes to Claude Code
+### Step 4. Preview the changes to your agents
 
 ```
 notostack install --dry-run
@@ -88,17 +91,23 @@ This prints every change as a diff and writes nothing. These are the only things
 |---|---|
 | one hook group that sets the model of some subagent calls | `~/.claude/settings.json` |
 | one marked block of routing advice | `~/.claude/CLAUDE.md` |
-| the gateway, only if you answer yes to "Install the gateway?" or pass `--accept-license litellm` (not on Windows) | `~/.notostack/gateway` (about 600 to 700 MB) |
+| for Codex CLI and Hermes, only when you choose them: one marked block of notes | `~/.codex/AGENTS.md`, `~/.hermes/SOUL.md` |
+| the gateway, only if you choose it and accept its license, or pass `--accept-license litellm` (not on Windows) | `~/.notostack/gateway` (about 600 to 700 MB) |
+| ccusage, only if you choose it and accept its license, or pass `--accept-license ccusage` | `~/.notostack/ccusage` (about 7 MB) |
+| the idle handoff, preselected in the menu but only installed once you accept its license, or pass `--accept-license auto-handoff`: two Claude Code plugins and `autoCompactWindow` | `~/.notostack/handoff`, `~/.claude/plugins` and `~/.claude/settings.json` |
 | a record of the above | `~/.notostack/manifest.json` |
 
-### Step 5. Wire Claude Code
+### Step 5. Set up your agents
 
 Pick one:
 
 ```
-notostack install --yes --only hook    # the hook only: a good start
-notostack install                      # asks item by item: hook, CLAUDE.md block, gateway
+notostack install                      # recommended: menus, one plan, one question, then the licenses
+notostack install --yes --accept-license auto-handoff   # the same setup without questions
+notostack install --yes --only hook    # the hook only
 ```
+
+The first form lists the agents it found (when there is more than one) and the parts it can set up. Answer with numbers, or press Enter for the recommended setup: the hook, the rules block and the idle handoff (left out of the preselection when the `claude` command is not on PATH, because its plugins are installed through it). It then shows every change in one plan and asks once. The gateway, the idle handoff and ccusage contain third-party software, so each also shows its license and asks; if you decline one, the rest is still set up. At the end it prints the `notostack doctor` checks.
 
 Then start a new Claude Code session, so it loads the hook. `notostack doctor` now shows `OK hook: installed in .../settings.json`.
 
@@ -117,6 +126,8 @@ shows your Claude Code usage per model at list prices and the hook's decisions. 
 - Local: install Ollama, pull a model, give it a known context window, and add it to `~/.notostack/models.json` (see "Local models"). Then `notostack run --task-type explain "..."` routes small tasks to it.
 - Free cloud APIs and a single local endpoint: the LiteLLM gateway (Linux and macOS). Install it with `notostack install --only gateway` (it shows the license and asks), store keys with `notostack secret set NAME` (needs the `--secrets` install option), and run `notostack gateway start`. See "Gateway" and "Secrets" below.
 
+- Long sessions: the idle handoff is part of the recommended setup. If you left it out, add it with `notostack install --only handoff` (see "Idle handoff" below).
+
 ### Step 8. Keep it up to date
 
 ```
@@ -132,7 +143,7 @@ The hook picks up the new version without running `notostack install` again. Rea
 sh install.sh --uninstall          # Windows: powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
 ```
 
-That runs `notostack uninstall` (removes the hook, the CLAUDE.md block and the gateway, exactly as recorded in `~/.notostack/manifest.json`), then removes the tool. uv stays. Your usage data stays too: `uninstall` prints the paths of the hook log and the ledger it kept, and you can delete them, and then `~/.notostack`, yourself. Stored secrets are kept unless you pass `--purge-secrets` to `notostack uninstall`.
+That runs `notostack uninstall` (removes the hook, the CLAUDE.md block, the gateway and the idle handoff, exactly as recorded in `~/.notostack/manifest.json`), then removes the tool. uv stays. Your usage data stays too: `uninstall` prints the paths of the hook log and the ledger it kept, and you can delete them, and then `~/.notostack`, yourself. Stored secrets are kept unless you pass `--purge-secrets` to `notostack uninstall`.
 
 ### Troubleshooting
 
@@ -146,30 +157,58 @@ That runs `notostack uninstall` (removes the hook, the CLAUDE.md block and the g
 
 ### Install script options
 
-Both scripts print the plan and ask `[y/N]` before changing anything. They install the tool only: they do not edit `~/.claude` and do not run `notostack install`; they end by printing `next: notostack install --dry-run`. Options:
+Both scripts print the plan and ask `[y/N]` before changing anything. In a terminal they then offer to run `notostack install`. They never edit an agent's files themselves. Without a terminal, with `--yes`, or after a no, they end by printing `next: notostack install --dry-run`. Options:
 
 | Option (sh) | Option (PowerShell) | Effect |
 |---|---|---|
-| `--yes` | `-Yes` | skip the confirmation only |
+| `--yes` | `-Yes` | skip the confirmation; installs the tool only and never sets up an agent |
 | `--dry-run` | `-DryRun` | print every action, perform none, no network |
 | `--secrets` | `-Secrets` | install the tool with the pinned `secrets` extra (keyring, keyrings.cryptfile) |
 | `--uninstall` | `-Uninstall` | run `notostack uninstall --yes` first (stops if it fails), then remove the tool; uv is left in place |
 
 If uv is missing, the scripts download Astral's installer for uv 0.11.23, check its SHA-256 against a hash pinned in the script, and only then run it. That installer prints its own messages (where it put uv, and a PATH hint); they come from uv, not notostack. They do not edit shell profiles; they print the PATH line to add. Set `NOTOSTACK_SOURCE` to install from a directory other than the clone.
 
+**Without a clone.** From v0.10.0 on, the scripts can be fetched on their own, and then install that same release from its tag on GitHub (v0.9.7 and earlier need the clone, step 1):
+
+```
+curl -fsSL https://raw.githubusercontent.com/No-ones-studio/no-ones-ai-bundle/TAG/install.sh | sh
+```
+
+Replace `TAG` with the release, the newest one on the releases page. The questions are read from your terminal, not from the pipe; without a terminal, add `-s -- --yes` after `sh`. On Windows, save `install.ps1` from the same address to a file and run it as in step 2; it refuses to run through `Invoke-Expression`. The download is protected by HTTPS and the tag, not by a checksum: GitHub does not promise that a tag's archive keeps the same bytes. To read before you run, use the clone.
+
 
 ## Wiring Claude Code: `notostack install` and `uninstall`
 
 ```
 notostack install --dry-run                 # show every change as a diff, write nothing
-notostack install                           # asks per item: hook, CLAUDE.md block, gateway
-notostack install --yes --accept-license litellm   # no questions; --yes never accepts a license
-notostack install --yes --only hook         # only the hook; --only is repeatable: hook, rules, gateway
+notostack install                           # menus for agents and parts, one plan, one question
+notostack install --yes --accept-license auto-handoff   # the recommended setup, no questions; --yes never accepts a license
+notostack install --yes --accept-license litellm   # hook, rules block and gateway
+notostack install --yes --only hook         # only the hook; --only is repeatable: hook, rules, gateway, handoff, ccusage
+notostack install --yes --only handoff --accept-license auto-handoff
+notostack install --agent codex             # only this agent; repeatable: claude-code, codex, hermes
 notostack uninstall --dry-run
 notostack uninstall [--purge-secrets]
 ```
 
-`install` changes only these, all recorded in `<home>/manifest.json` (which it creates, with a `manifest.json.lock` beside it): one hook group in `~/.claude/settings.json`, one marked `routing` block in `~/.claude/CLAUDE.md`, and with `--accept-license litellm` the gateway under `<home>/gateway` (Linux and macOS; it uses the network and takes about 600 to 700 MB of disk). It never edits shell profiles, `settings.local.json`, project settings or the ledger, and it does not reinstall notostack (use `--secrets` on the install script for the extra). Without a terminal and without `--yes` it changes nothing and exits 1. `--only ITEM` (repeatable: `hook`, `rules`, `gateway`) limits every mode, `--dry-run`, `--yes` and the questions, to those items. A dry run that would install the gateway also prints its license text, and records no consent. `uninstall` removes what the manifest records in reverse order, keeps your ledger and other files in `<home>`, keeps stored secrets unless you pass `--purge-secrets`, and removes `manifest.json` and an empty `<home>`. Exit codes: 0 done, up to date or dry run; 1 refused or failed; 2 unknown tool name or `--only` item. Run `uninstall` before removing the tool: the hook command points into the tool's own Python.
+`install` changes only these, all recorded in `<home>/manifest.json` (which it creates, with a `manifest.json.lock` beside it): one hook group in `~/.claude/settings.json`, one marked `routing` block in `~/.claude/CLAUDE.md`, and with `--accept-license litellm` the gateway under `<home>/gateway` (Linux and macOS; it uses the network and takes about 600 to 700 MB of disk), and with `--accept-license auto-handoff` the idle handoff (below). It never edits shell profiles, `settings.local.json`, project settings or the ledger, and it does not reinstall notostack (use `--secrets` on the install script for the extra). Without a terminal and without `--yes` it changes nothing and exits 1. `--only ITEM` (repeatable: `hook`, `rules`, `gateway`, `handoff`, `ccusage`) limits every mode, `--dry-run`, `--yes` and the questions, to those items. A dry run that would install a third-party part also prints its license text, and records no consent. `uninstall` removes what the manifest records in reverse order, keeps your ledger and other files in `<home>`, keeps stored secrets unless you pass `--purge-secrets`, and removes `manifest.json` and an empty `<home>`. Exit codes: 0 done, up to date or dry run; 1 refused or failed; 2 unknown tool name or `--only` item. Run `uninstall` before removing the tool: the hook command points into the tool's own Python.
+
+### Agents
+
+| Agent | What `install` can add | Its directory |
+|---|---|---|
+| Claude Code (`claude-code`) | the hook, the `CLAUDE.md` block, the idle handoff | `~/.claude` |
+| Codex CLI (`codex`) | a marked block in the global `AGENTS.md` | `$CODEX_HOME`, or `~/.codex` |
+| Hermes (`hermes`) | a marked block in `SOUL.md` | `$HERMES_HOME`, or `~/.hermes` (`%LOCALAPPDATA%\hermes` on Windows) |
+
+An agent counts as found when its directory exists; notostack never creates one, so start a new agent once first. In a terminal, `install` asks which of the agents it found to set up. With `--yes` or `--dry-run` it does not ask: it takes Claude Code when it is there, plus any agent you set up before, and names the others it found. Without Claude Code it takes every agent it found. `--agent NAME` (repeatable) decides it for every mode. The gateway does not depend on an agent. None of this needs Claude Code to be installed.
+
+The block for Codex and Hermes offers the code graph and, only when your catalog has a `local` or `free` model, says which tasks `notostack run` can take. It has no model tiers: notostack does not choose the model of those agents. Your own `<home>/agent_rules.md` changes its wording (`$agent` and `$run_advice`).
+
+- **Codex:** if a non-empty `AGENTS.override.md` exists, Codex reads that file instead and does not see the block. `install` says so.
+- **Hermes:** `SOUL.md` is the only instructions file Hermes reads everywhere, and its docs mean it for the agent's identity and tone, not for task notes. The block goes after your text. If that bothers you, leave Hermes out. `install` refuses when `SOUL.md` is missing or empty, because the block would then replace Hermes's identity.
+- **One file for two agents** (for example `AGENTS.md` as a symlink to `CLAUDE.md`) can hold the block of one agent only, so `install` refuses the second.
+- **Not included:** pointing Codex or Hermes at the gateway. Codex accepts only the Responses API, the gateway's key changes at every start, and their TOML and YAML files cannot be edited and restored byte for byte with the standard library.
 
 A `<home>` that notostack creates is owner-only (mode 0700); an existing one keeps its mode. `manifest.json` and `ledger.json` are written owner-only (0600). `manifest.json.lock` and `ledger.json.lock` in `<home>` are lock files that stop two notostack processes writing the same file at once. They are empty and safe to leave. `uninstall` removes `manifest.json.lock` with the manifest and keeps `ledger.json.lock` with the ledger.
 
@@ -311,7 +350,7 @@ Names are 1 to 64 characters of `a-z`, `0-9`, `.` and `-`. `manifest.json` recor
 `notostack install` adds the hook and the advice to Claude Code's user settings (`~/.claude`), through `notostack.claude_hooks.install` and `notostack.shared_rules.install`.
 
 - One `PreToolUse` hook group in `settings.json`, matching the `Agent` tool (and its older name `Task`). The hook routes only the subagent types that the `subagents` table in `rules.json` names. Shipped: `Explore`, `Plan`, `claude-code-guide` and `statusline-setup`. It maps the type to a task type and routes that among the Claude tiers, using the task type's smallest size band: the prompt's length is not used, because a short prompt can ask for a lot of work. If the call names no model, the hook sets the routed tier. If it names a higher tier, the hook lowers it. A lower or equal tier, or a model outside haiku, sonnet and opus, is left alone. Each change comes with a note to Claude naming the new model and the reason. Every other type keeps the model it has: `general-purpose`, your own agents (a `model` in an agent's definition is never overridden) and forks, which always run on their parent's model. To route one of those types too, name it in your own `<home>/rules.json`; a fork is never routed.
-- A marked block in `CLAUDE.md` with the shared rules: routing advice rendered from the template `shared_rules.md` and `rules.json`. The block names only tiers that have a model in your catalog: a rule whose minimum tier has none shows the next tier up that has one (the tier the router would use), or `no model`. It suggests `notostack run` only when your catalog has a `local` or `free` model, so run `notostack install` again after changing the catalog. Put your own `<home>/shared_rules.md` there to change the wording. It can use `$tiers`, `$task_rules`, `$subagents` and `$run_advice` (empty without such a model), and any other `$` must be written `$$`. The markers are HTML comments, which Claude Code strips before reading the file. Claude Code's `CLAUDE.md` is the only target for now. Other agents come after V1.
+- A marked block in `CLAUDE.md` with the shared rules: routing advice rendered from the template `shared_rules.md` and `rules.json`. The block names only tiers that have a model in your catalog: a rule whose minimum tier has none shows the next tier up that has one (the tier the router would use), or `no model`. It suggests `notostack run` only when your catalog has a `local` or `free` model, so run `notostack install` again after changing the catalog. Put your own `<home>/shared_rules.md` there to change the wording. It can use `$tiers`, `$task_rules`, `$subagents` and `$run_advice` (empty without such a model), and any other `$` must be written `$$`. The markers are HTML comments, which Claude Code strips before reading the file. Codex CLI and Hermes get a different, shorter block (see "Agents").
 
 The hook fails open: if notostack itself fails, the call goes ahead unchanged. It never blocks a call and never changes permission prompts. There is no switch to turn it off; uninstalling removes it. `uninstall` removes only the group notostack added, even after Claude Code has reordered `settings.json`, and deletes a key or file only if notostack created it.
 
@@ -319,19 +358,54 @@ Each decision, changed or not, is appended as one JSON line to `<home>/hook_log.
 
 If the `--home` directory in the hook command no longer exists, the hook still routes, with the shipped rules and catalog and no ledger, and writes no log (it never creates the directory).
 
+## Idle handoff
+
+In Claude Code's main session the prompt cache lasts one hour. Coming back later writes the whole context to the cache again. `notostack install` sets up two Claude Code plugins against that (preselected in its menu; on its own: `notostack install --only handoff`):
+
+- [auto-handoff](https://github.com/obie/auto-handoff) (MIT, third party, pinned to one commit) writes a note to `docs/handoffs/` after 50 idle minutes.
+- `handoff-move` (part of notostack) then runs `/clear`, so you come back to a new session. Your first message there tells Claude to read the note first. It does not clear while you have a half-typed message or a background agent is running, and never after a handoff you started yourself. The old session stays in `/resume`.
+
+**On context size too (off by default).** `handoff-move` can also hand off while you work: when a turn ends with at least as many tokens of context as you set, it runs the same handoff and then clears. Set it with `/plugin configure handoff-move` in Claude Code, or from a shell (100000 is only an example):
+
+```
+echo '{"context_tokens": "100000"}' | claude plugin configure handoff-move@notostack --values-stdin
+```
+
+Think before you turn it on: it clears a session you are using. It starts only when a turn has finished and at most once per session, waits for a later turn while you have a half-typed message or a background agent is running, and stays in the session if you send a message while the note is being written. `claude -p` runs are left alone. Values under 50,000 are refused, and Claude Code compacts at about 270,000 with the window below, so a higher value never triggers. We suggest no value, because our cost data does not support one.
+
+It also sets `autoCompactWindow` to 300000 in `~/.claude/settings.json`, unless you already have a value. A plugin you already have from another source is not installed a second time. Restart open Claude Code sessions afterwards.
+
+Claude Code has to stay open for the note to be written, and the notes appear as untracked files in your repository. To turn off only the automatic move: `claude plugin disable handoff-move@notostack`. `notostack uninstall` removes both plugins, and the setting if it still has the value notostack set.
+
+**Measured:** In one test on 2026-12-24 (4 pairs of sessions, one task, about 135,000 tokens of context), continuing after a 65-minute break cost 69% less at list price (95% interval 66% to 72%). The handoff itself cost about 0.13 USD, so by our calculation it pays for itself if you continue the work after about 1 idle break in 7. This is not the saving on a normal bill, which depends on how often you come back to a large session after more than an hour. The compaction window was not tested. Method and limits: [docs/CONTEXT_COST.md](docs/CONTEXT_COST.md).
+
 ## Measuring: `notostack report`
 
 ```
 notostack report [--days 7] [--baseline haiku|sonnet|opus] [--json] [--claude-dir ~/.claude]
 ```
 
-Reads only, and makes no network call. For the last `--days` days it prints:
+Changes nothing, and makes no network call. For the last `--days` days it prints:
 
 - Claude Code usage from its transcripts in `~/.claude/projects`, per model, split into main session and subagents: input, output, cache writes (5 minute and 1 hour), cache reads, and a cost at list prices. A response Claude Code wrote on several lines is counted once.
 - The hook's decisions from `hook_log.jsonl`, per requested and routed model. A changed decision is matched to its subagent's transcript, and the same tokens are priced on the requested model. That difference is an estimate: the requested model might have used a different number of tokens. A subagent call that named no model has no observed counterfactual, because the model Claude Code would have picked is not recorded. Without `--baseline` the report shows those decisions' counts and observed costs, and says plainly that no saving can be stated for them. With `--baseline <tier>` it prices them on that tier, and every such figure is labelled `assumed baseline: <tier> (not observed)`. There is no default baseline: which tier Claude Code would have used is your assumption, not a measurement. Calls the hook did not route are counted in rows marked `not routed`, with no price.
 - notostack's own ledger, per tier.
 
-Costs use `data/prices.json` (Anthropic's list prices, with the date they were copied). They are estimates, not your bill; subscription use is not billed per token. A model missing from the price list shows its tokens with the cost `unknown`.
+### Codex CLI and Hermes, through ccusage
+
+```
+notostack install --only ccusage           # shows the license (MIT) and asks
+```
+
+[ccusage](https://github.com/ccusage/ccusage) is optional and third party. Without it, `notostack report` prints exactly what it prints today, for Claude Code only. With it, the report has one more section (and one more JSON key, `agents`): tokens per model and a list-price cost for each of Codex CLI and Hermes that is found on the machine.
+
+- `install` downloads the ccusage 20.1.3 binary for your system from the npm registry (about 4 MB, no Node needed), checks it against a SHA-512 pinned in notostack, and keeps it in `<home>/ccusage`. `uninstall` deletes it.
+- ccusage has telemetry that is on by default. notostack turns it off with its documented switch, `CCUSAGE_TELEMETRY_DISABLED=1` (and `DO_NOT_TRACK=1`), and runs it with `--offline`. Checked on Linux with a system-call trace on 2026-12-24: no socket was opened and no file was written. notostack does not change your own ccusage settings and does not use them. If you run ccusage yourself, its telemetry is your choice.
+- **Reading Hermes is experimental in ccusage**, and its Codex support is a beta. Treat those numbers as a guide. A model without a price makes the agent's cost `unknown`.
+- It counts whole UTC days, so its first day starts up to 24 hours before the report's window.
+- ccusage reads Hermes's SQLite database. SQLite can leave its usual empty `state.db-wal` and `state.db-shm` beside it; the database itself is not changed.
+
+Costs in the other sections use `data/prices.json` (Anthropic's list prices, with the date they were copied). They are estimates, not your bill; subscription use is not billed per token. A model missing from the price list shows its tokens with the cost `unknown`.
 
 ## Gateway (LiteLLM)
 
@@ -402,13 +476,15 @@ uv run python -m unittest discover -s tests
 - The hook sees the subagent's type, not its definition. If you define your own agent under a name the table lists (for example your own `Explore` with a `model`), the hook routes it like the built-in one. Remove the name from the table in your `<home>/rules.json` to stop that.
 - The hook command records the absolute path of the Python that ran the install. If notostack moves, install again. A hook that fails to launch never exits 2 (Claude Code's block code): a missing module exits 1, and a missing Python has no exit status at all (tested). Claude Code's docs say such failures do not block unless the hook sets `onFailure: "block"`, which notostack never does. A launch failure inside a live Claude Code session was not tested.
 - `uninstall` never deletes the ledger, a catalog override or the `claude/` working directory in `<home>`, so `<home>` stays when they exist. An older notostack than the one that wrote a manifest is not supported. If the manifest is lost, `install` finds notostack's group and block already in the files, adds nothing and adopts them into a new manifest; a later `uninstall` then removes them but cannot know whether it created the `hooks` containers or `CLAUDE.md`, so it leaves an empty `"PreToolUse": []` and an empty `CLAUDE.md` behind.
-- Only `~/.claude` is used. A Claude Code config directory set elsewhere is not detected.
+- For Claude Code only `~/.claude` is used. A Claude Code config directory set elsewhere is not detected.
+- The Codex and Hermes blocks were written from their docs (Codex 0.180.0, Hermes 1.1.0, read 2026-12-24) and tested on files in throwaway homes. No live Codex or Hermes session has read them. Changing an agent's directory variable after `install` leaves the old block where the manifest says it is; `uninstall` still removes it.
 - The hook was seen live on Linux only: lowering a `sonnet` subagent to `haiku` on Claude Code 2.1.339 (stream-json call; earlier proofs on 2.1.337 and 2.1.335), and on 2.1.352 (2026-12-18) setting `haiku` on subagent calls that named no model, lowering a `sonnet` request to `haiku`, and logging its decisions. The Claude tier adapter was last run for real on 2.1.339. notostack checks behaviour, not the version (see "Claude tiers"). If a Claude Code update changed the hook's input or output format, the hook would stop routing (it fails open: Claude Code runs the subagent unchanged); `notostack doctor` cannot see that, so recheck the hook after a large Claude Code update. Claude Code itself was not run on macOS or Windows; the hook and the adapter are tested there with a stub `claude` only.
 - Marked text blocks (CLAUDE.md and env files) are for text files only. Their content must not contain its own begin or end marker line.
 - Consent: `notostack consent <tool>` shows the license and asks; only `yes` or `y` (any case, surrounding spaces ignored) accepts. `--accept-license` accepts without prompting; the license text is still printed. Without a TTY and without the flag, it declines and exits 1. Consent is recorded per tool and version, and a version change needs a new prompt.
-- Consent accepted by `notostack consent` alone is not persisted. The gateway install, through `notostack install`, records consent in its manifest entry.
-- `notostack install --accept-license TOOL` is repeatable; today the only tool is `litellm`. `notostack consent` still does not persist anything on its own.
-- The tool registry lists one tool, `litellm` 1.110.1. The CI wheel job checks that `tools.json`, `models.json`, `rules.json` and `providers.json` are in the installed wheel. It also checks `shared_rules.md` and both gateway lock files.
+- Consent accepted by `notostack consent` alone is not persisted. The gateway, handoff and ccusage installs, through `notostack install`, record consent in their manifest entries.
+- `notostack install --accept-license TOOL` is repeatable (`litellm`, `auto-handoff`, `ccusage`). `notostack consent` still does not persist anything on its own.
+- The idle handoff was proven on Linux with Claude Code 2.1.357 in the terminal only. It uses Claude Code's early-access plugin hooks, so an update can break it. After `uninstall`, Claude Code leaves empty `enabledPlugins` and `extraKnownMarketplaces` keys in `settings.json` and its own `plugins` folder.
+- The tool registry lists three tools, `litellm` 1.110.1, `auto-handoff` 0.1.0 and `ccusage` 20.1.3. ccusage was run for real on Linux x86_64 only, on made-up Codex and Hermes logs; its other builds are pinned by checksum and were not run. The CI wheel job checks that `tools.json`, `models.json`, `rules.json` and `providers.json` are in the installed wheel. It also checks `shared_rules.md`, `agent_rules.md` and both gateway lock files.
 - `notostack doctor` reads the environment only. Its one kind of request goes to Ollama on localhost, and only when `models.json` has a local model of the provider `ollama` (see Local models). Its probes are `uv --version`, `claude --version`, `claude --help`, and `node --version` only when a registered tool needs Node. It also checks that the recorded hook is still in `settings.json` and that its Python exists, and, when the gateway is installed, whether it runs. The only write: like `gateway status`, it removes the leftover key and state files of a gateway that has died. A missing `claude` is a warning, never a failure.
 - The manifest path is `$NOTOSTACK_HOME/manifest.json`, or `~/.notostack/manifest.json` when `NOTOSTACK_HOME` is unset. `secret set` and `secret delete` write the `secrets` list. The gateway install and uninstall functions write the `litellm` tool entry.
 - `install.sh` and `install.ps1` install notostack without the `secrets` extra unless you pass `--secrets` (`-Secrets`). With it, a source path containing `%`, `#` or `?` is refused. `install.ps1 -Secrets` and the PowerShell plan were not run on Linux; CI runs them.

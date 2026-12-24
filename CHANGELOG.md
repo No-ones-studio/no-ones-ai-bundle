@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.10.0 - 2026-12-24, minor
+
+- New install item `handoff`, part of the recommended setup: Enter at the menu of `notostack install` now takes the hook, the rules block and the handoff (its license is still asked, and declining it keeps the rest). It is not preselected when the `claude` command is not on PATH. Without questions: `notostack install --yes --accept-license auto-handoff`. It installs the third-party plugin auto-handoff, pinned to one commit, and notostack's own `handoff-move`, and sets `autoCompactWindow` to 300000 when it is not set. An idle session writes a note before its prompt cache expires and moves to a new session. Undone by `uninstall`.
+- The CLAUDE.md block tells Claude to offer the code graph, once per session and never without a yes, in repositories with about 300 or more code files, when `code-review-graph` is installed.
+- `notostack install` no longer needs Claude Code. It finds Claude Code, Codex CLI and Hermes by their directories, asks which to set up, and takes a repeatable `--agent`. With `--yes` it still sets up Claude Code alone when it is there, plus agents set up before. Codex gets a marked block in its global `AGENTS.md` and Hermes one in `SOUL.md`; both are removed byte for byte by `uninstall`. The text has no Claude model tiers. New template `agent_rules.md`.
+- `notostack install` in a terminal has a menu of parts, shows one plan and asks one question instead of one per item. Licenses are still asked one by one. `--only` skips the menu. It ends with the `doctor` checks. Declining a license when nothing else was chosen now exits 1, like any other install where nothing was applied.
+- `install.sh` and `install.ps1` offer to go on into `notostack install` after installing the tool. With `--yes` or without a terminal they do not. Fetched on their own instead of run from a clone, they install the release they were published with, from its tag.
+- New optional part `ccusage` (`notostack install --only ccusage`): `notostack report` then also shows Codex CLI and Hermes usage. The third-party binary (MIT, 20.1.3) is pinned by SHA-512 and runs offline with its telemetry off. Without it the report does not change. Reading Hermes is experimental in ccusage.
+- `handoff-move` 0.2.0 has an option, off by default: with `context_tokens` set, it also runs the handoff and clears when a turn ends with that much context, at most once per session.
+- `notostack doctor` checks that each recorded rules block is still in its file.
+- Fixed: running `notostack install` again moved an unchanged hook group behind settings added since, and asked about it. It now changes nothing.
+- New document: `docs/CONTEXT_COST.md`, where Claude Code's cost went in one person's logs, what was chosen and left out, and the measured result of the idle handoff: work continued after a 65-minute break cost 69% less (4 pairs of sessions, one task, 95% interval 66% to 72%). No saving on a whole bill is claimed.
+
+Upgrade notes: run `notostack install` once to refresh the CLAUDE.md block and to add the idle handoff.
+
 ## v0.9.7 - 2026-12-23, patch
 
 Merged to `main` as 4b59f52 and tagged `v0.9.7`. GitHub Release: https://github.com/No-ones-studio/no-ones-ai-bundle/releases/tag/v0.9.7. CI: all 10 Linux and Windows jobs green on `phase1` (https://github.com/No-ones-studio/no-ones-ai-bundle/actions/runs/51316146351) and on `main` (https://github.com/No-ones-studio/no-ones-ai-bundle/actions/runs/51320673003). On `main`, macOS passed for the install script and Python 3.10; its jobs for Python 3.12 and 3.14 got no runner, so GitHub shows both runs as failed.

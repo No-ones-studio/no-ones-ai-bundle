@@ -14,6 +14,7 @@ import threading
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -261,7 +262,8 @@ class KeyDisclosureTests(Gateway):
         state = self.start()
         os.kill(state.pid, signal.SIGSTOP)
         try:
-            with mock.patch("notostack.adapters.REQUEST_TIMEOUT_SECONDS", 1.0):
+            quick = (replace(CATALOG[0], timeout_seconds=1),)
+            with mock.patch("notostack.adapters.load_models", lambda home: quick):
                 with self.assertRaisesRegex(AdapterError, "cannot reach"):
                     self.ask()
             self.assertFalse(can_bind(self.port))

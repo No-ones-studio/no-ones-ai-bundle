@@ -9,6 +9,8 @@ from pathlib import Path
 
 from notostack import __version__
 from notostack.adapters import Adapter, build_adapters
+from notostack.ccusage import Fetch, RunReport, download
+from notostack.ccusage import run_report as run_ccusage
 from notostack.claude_hooks import claude_dir
 from notostack.consent import Ask, grant_consent
 from notostack.doctor import DoctorInputs, exit_code, real_inputs, render_json, render_text, run_checks
@@ -46,6 +48,9 @@ class Context:
     read_secret: Callable[[str], str] = getpass.getpass
     claude_dir: Callable[[], Path] = claude_dir
     gateway_run: Run = run_command
+    claude_run: Run = run_command
+    fetch: Fetch = download
+    ccusage_run: RunReport = run_ccusage
 
 
 def default_context() -> Context:
@@ -124,5 +129,5 @@ def main(argv: list[str] | None = None, context: Context | None = None) -> int:
     if args.command == "run":
         return run_task_command(args, active.home(), active.epoch, active.adapters)
     if args.command == "report":
-        return run_report(args, active.home(), active.claude_dir(), active.epoch())
+        return run_report(args, active.home(), active.claude_dir(), active.epoch(), active.ccusage_run)
     return run_install(args, active) if args.command == "install" else run_uninstall(args, active)

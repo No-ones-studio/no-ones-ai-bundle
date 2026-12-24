@@ -1,8 +1,8 @@
 """`notostack install` and `notostack uninstall`: wire the pieces that edit the user's machine.
 
-Each piece records itself in the manifest (hook group, CLAUDE.md block, gateway), so `uninstall`
+Each piece records itself in the manifest (hook group, rules blocks, gateway), so `uninstall`
 only reads the manifest and calls the same pieces in reverse order. Nothing is written without
-the user's yes: a diff per item and one question each, `--yes`, or nothing (DECISIONS di to dr).
+the user's yes: menus, one plan and one question (licenses apart), `--yes`, or nothing (DECISIONS di to dr, hj).
 """
 
 import argparse
@@ -10,18 +10,20 @@ import difflib
 import os
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from notostack import claude_hooks, gateway, shared_rules
+from notostack import ccusage, claude_hooks, gateway, handoff, shared_rules
+from notostack.agents import AGENTS, CLAUDE_CODE, CODEX, CODEX_OVERRIDE, Agent, agent_root, found_agents, missing_message
 from notostack.consent import has_consent, is_accepted_answer, license_lines
+from notostack.doctor import render_text, run_checks
 from notostack.gateway import GatewayError
 from notostack.hook_log import LOCK_FILENAME, LOG_FILENAME, ROTATED_FILENAME
 from notostack.ledger import LEDGER_FILENAME
 from notostack.manifest import LOCK_SUFFIX, Manifest, ManifestError, read_manifest
 from notostack.jsonkey import parse_object, serialize_like
-from notostack.markers import HTML_STYLE, upsert_block
+from notostack.menu import choose
 from notostack.paths import MANIFEST_FILENAME
 from notostack.registry import ToolSpec, find_tool
 from notostack.secretstore import SecretsError, delete_secret
@@ -34,13 +36,27 @@ USAGE_EXIT_CODE = 2
 GATEWAY_TOOL = "litellm"
 # The gateway runs on Linux and macOS only (DECISIONS O12). A module constant so a test can flip it.
 GATEWAY_SUPPORTED = os.name != "nt"
-APPLY_PROMPT = "Apply this change? [y/N] "
-GATEWAY_PROMPT = "Install the gateway (uses the network)? [y/N] "
+APPLY_PROMPT = "Apply all of the above? [y/N] "
 HOOK_ITEM = "hook"
 RULES_ITEM = "rules"
 GATEWAY_ITEM = "gateway"
-ONLY_CHOICES = (HOOK_ITEM, RULES_ITEM, GATEWAY_ITEM)
-HANDLED_ERRORS = (claude_hooks.HooksError, shared_rules.SharedRulesError, GatewayError, SecretsError, ValueError, OSError)
+HANDOFF_ITEM = "handoff"
+CCUSAGE_ITEM = "ccusage"
+COMPONENTS = {  # every item, in the order of the menu, with what the menu says about it
+    HOOK_ITEM: "routing hook: sets the model of some Claude Code subagents",
+    RULES_ITEM: "rules block: advice in each agent's own instructions file",
+    GATEWAY_ITEM: "gateway to local and free models (third party: LiteLLM; about 700 MB)",
+    HANDOFF_ITEM: "idle handoff: two Claude Code plugins (one is third party)",
+    CCUSAGE_ITEM: "ccusage: Codex CLI and Hermes usage in `notostack report` (third party)",
+}
+ONLY_CHOICES = tuple(COMPONENTS)
+DEFAULT_ITEMS = (HOOK_ITEM, RULES_ITEM, HANDOFF_ITEM)  # Enter at the menu; a license is still asked
+LICENSED_ITEMS = {GATEWAY_ITEM: GATEWAY_TOOL, HANDOFF_ITEM: handoff.TOOL, CCUSAGE_ITEM: ccusage.TOOL}
+CLAUDE_ONLY_ITEMS = frozenset({HOOK_ITEM, HANDOFF_ITEM})
+HANDLED_ERRORS = (
+    claude_hooks.HooksError, shared_rules.SharedRulesError, GatewayError, handoff.HandoffError,
+    ccusage.CcusageError, SecretsError, ValueError, OSError,
+)
 
 
 @dataclass(frozen=True)
@@ -54,7 +70,15 @@ class Item:
 
 
 def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
-    install = subcommands.add_parser("install", help="add the routing hook, the CLAUDE.md block and (optionally) the gateway")
+    install = subcommands.add_parser(
+        "install", help="set up the agents found here: the routing hook, the rules block, the idle handoff and, "
+                        "optionally, the gateway and ccusage",
+    )
+    install.add_argument(
+        "--agent", action="append", default=[], choices=tuple(AGENTS), metavar="AGENT",
+        help=f"set up only this agent (repeatable; one of: {', '.join(AGENTS)}; default: ask, or with --yes "
+             "Claude Code if it is found and otherwise every agent found)",
+    )
     install.add_argument("--dry-run", action="store_true", help="show each change as a diff and write nothing")
     install.add_argument(
         "--yes", action="store_true",
@@ -62,11 +86,11 @@ def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser
     )
     install.add_argument(
         "--accept-license", action="append", default=[], metavar="TOOL",
-        help="accept a tool's license and install it (repeatable; today: litellm)",
+        help="accept a tool's license and install it (repeatable; today: litellm, auto-handoff, ccusage)",
     )
     install.add_argument(
         "--only", action="append", default=[], choices=ONLY_CHOICES, metavar="ITEM",
-        help="plan only this item (repeatable; one of: hook, rules, gateway; default: all of them)",
+        help=f"plan only this item (repeatable; one of: {', '.join(ONLY_CHOICES)}; default: ask, or all of them)",
     )
     uninstall = subcommands.add_parser("uninstall", help="remove everything the manifest records, in reverse order")
     uninstall.add_argument("--dry-run", action="store_true", help="show what would be removed, with diffs, and write nothing")
@@ -99,31 +123,67 @@ def _plan_hook(home: Path, claude: Path, manifest: Manifest) -> Item:
                 adopts=previous is None and hook_before == hook_after)
 
 
-def _plan_rules(home: Path, claude: Path, manifest: Manifest) -> Item:
-    target = shared_rules.TARGETS["claude-code"]
-    rules = claude / target.filename
-    has_block = any((b.path, b.block_id) == (str(rules), target.block_id) for b in manifest.blocks)
-    rules_before = rules.read_bytes().decode("utf-8") if rules.exists() else ""
-    rules_after = upsert_block(rules_before, target.block_id, shared_rules.render(home), HTML_STYLE)
+def _plan_rules(home: Path, agent: Agent, root: Path, manifest: Manifest, planned: list[Path]) -> Item:
+    path, before, after = shared_rules.plan(home, agent, root, (*shared_rules.recorded_paths(manifest), *planned))
+    override = root / CODEX_OVERRIDE
+    if agent.name == CODEX and override.is_file() and override.stat().st_size:
+        print(f"note: {override} exists, so Codex reads it instead of {agent.rules_file} and will not see this block")
     return Item(
-        RULES_ITEM, rules, rules_before, rules_after, lambda: shared_rules.install(home, {"claude-code": claude}),
-        adopts=not has_block and rules_before == rules_after,
+        RULES_ITEM if agent.name == CLAUDE_CODE else f"{RULES_ITEM} ({agent.label})", path, before, after,
+        lambda: shared_rules.install(home, {agent.name: root}),
+        adopts=path not in shared_rules.recorded_paths(manifest) and before == after,
     )
 
 
-def _plan_items(home: Path, claude: Path, wanted: frozenset[str]) -> list[Item]:
-    """The wanted Claude Code items, hook first. Claude Code must exist only when one of them is wanted."""
-    if not wanted & {HOOK_ITEM, RULES_ITEM}:
-        return []
-    if not claude.is_dir():
-        raise claude_hooks.HooksError(claude_hooks.missing_claude_message(claude))
+def _plan_items(home: Path, claude: Path, wanted: frozenset[str], agents: tuple[Agent, ...]) -> list[Item]:
+    """The wanted items that edit the agents' files, the hook first."""
     manifest = read_manifest(home)
     planned = []
     if HOOK_ITEM in wanted:
+        if not claude.is_dir():
+            raise claude_hooks.HooksError(claude_hooks.missing_claude_message(claude))
         planned.append(_plan_hook(home, claude, manifest))
     if RULES_ITEM in wanted:
-        planned.append(_plan_rules(home, claude, manifest))
+        rules: list[Item] = []
+        for agent in agents:
+            paths = [item.path for item in rules]
+            rules.append(_plan_rules(home, agent, agent_root(agent, claude), manifest, paths))
+        planned += rules
     return planned
+
+
+def _set_up_before(home: Path, claude: Path, agent: Agent) -> bool:
+    return agent_root(agent, claude) / agent.rules_file in shared_rules.recorded_paths(read_manifest(home))
+
+
+def _choose_agents(ctx: "Context", names: list[str], asks: bool, matters: bool) -> tuple[Agent, ...]:
+    """The agents to set up: the ones named, or chosen from those found. Raises when a named one is missing.
+
+    ``matters`` is false when no wanted item differs per agent: then nothing is asked or said about agents.
+    """
+    claude = ctx.claude_dir()
+    found = found_agents(claude)
+    if names:
+        chosen = tuple(agent for agent in AGENTS.values() if agent.name in names)
+        for agent in chosen:
+            if agent not in found:
+                raise shared_rules.SharedRulesError(missing_message(agent, agent_root(agent, claude)))
+        return chosen
+    if asks and matters and len(found) > 1:
+        picked = choose(ctx.ask, "Agents found:", [agent.label for agent in found], range(len(found)))
+        return tuple(found[index] for index in picked)
+    if AGENTS[CLAUDE_CODE] not in found:
+        return found
+    chosen = tuple(a for a in found if a.name == CLAUDE_CODE or _set_up_before(ctx.home(), claude, a))
+    for agent in found:
+        if matters and agent not in chosen:
+            print(f"note: {agent.label} was found too; to set it up, run notostack install --agent {agent.name}")
+    return chosen
+
+
+def _none_found_message(claude: Path) -> str:
+    others = " and ".join(f"{a.label} ({agent_root(a, claude)})" for a in AGENTS.values() if a.name != CLAUDE_CODE)
+    return f"{claude_hooks.missing_claude_message(claude)}. Also looked for {others}"
 
 
 def _approved(ctx: "Context", prompt: str) -> bool:
@@ -133,47 +193,70 @@ def _approved(ctx: "Context", prompt: str) -> bool:
         return False
 
 
-def _gateway_plan(accepted: frozenset[str], home: Path) -> tuple[str, bool]:
-    """The line to print for the gateway step, and whether the flag asks for it."""
+def _report_gateway(chosen: bool, home: Path) -> bool:
+    """Print the gateway's status line. True when it is to be installed."""
     if not GATEWAY_SUPPORTED:
-        return "gateway: not offered on this OS (Windows)", False
-    if gateway.is_installed(home):
-        return f"gateway: installed at {home / 'gateway'}", False
-    if GATEWAY_TOOL not in accepted:
-        return f"gateway: not installed (pass --accept-license {GATEWAY_TOOL} to install it)", False
-    return (f"gateway: not installed; will create {home / 'gateway'} with uv "
-            f"(hash-pinned {GATEWAY_TOOL}; uses the network)"), True
+        print("gateway: not offered on this OS (Windows)")
+    elif gateway.is_installed(home):
+        print(f"gateway: installed at {home / 'gateway'}")
+    elif not chosen:
+        print(f"gateway: not installed (pass --accept-license {GATEWAY_TOOL} to install it)")
+    else:
+        print(f"gateway: not installed; will create {home / 'gateway'} with uv "
+              f"(hash-pinned {GATEWAY_TOOL}; uses the network)")
+        return True
+    return False
 
 
-def _gateway_spec(ctx: "Context") -> ToolSpec:
-    spec = find_tool(ctx.registry(), GATEWAY_TOOL)
+def _spec(ctx: "Context", tool: str) -> ToolSpec:
+    spec = find_tool(ctx.registry(), tool)
     if spec is None:
-        raise GatewayError(f"{GATEWAY_TOOL} is not in the tool registry")
+        raise GatewayError(f"{tool} is not in the tool registry")
     return spec
 
 
 def _install_gateway(ctx: "Context", accepted: frozenset[str], interactive: bool) -> bool:
     return gateway.install(
-        ctx.home(), _gateway_spec(ctx), accepted=accepted, ask=ctx.ask if interactive else None, write=print,
+        ctx.home(), _spec(ctx, GATEWAY_TOOL), accepted=accepted, ask=ctx.ask if interactive else None, write=print,
         clock=ctx.clock, run=ctx.gateway_run,
     )
 
 
-def _preview_license(ctx: "Context", home: Path) -> None:
-    """Dry run: print the license text the install would show before installing the gateway. Records nothing.
+def _preview_license(ctx: "Context", home: Path, tool: str) -> None:
+    """Dry run: print the license text the install would show before installing the tool. Records nothing.
 
     Like the install, it prints nothing when consent is already recorded.
     """
-    spec = _gateway_spec(ctx)
+    spec = _spec(ctx, tool)
     if has_consent(read_manifest(home), spec.tool, spec.pinned_version):
         return
     for line in license_lines(spec):
         print(line)
 
 
-def _selected(args: argparse.Namespace) -> frozenset[str]:
-    """The items to act on: the --only names, or every item when none was named."""
-    return frozenset(args.only) or frozenset(ONLY_CHOICES)
+def _choose_items(ctx: "Context", args: argparse.Namespace, agents: tuple[Agent, ...], asks: bool) -> frozenset[str]:
+    """The items to act on: the --only names, else the ones picked in the menu, else all the agents can have."""
+    if args.only:
+        return frozenset(args.only)
+    has_claude = AGENTS[CLAUDE_CODE] in agents
+    left_out = frozenset() if has_claude else CLAUDE_ONLY_ITEMS
+    if agents == (AGENTS[CLAUDE_CODE],) and ccusage.TOOL not in args.accept_license:
+        left_out |= {CCUSAGE_ITEM}  # the report reads Claude Code itself
+    offered = [item for item in ONLY_CHOICES if item not in left_out]
+    if not asks:
+        return frozenset(offered)
+    offered = [item for item in offered if item != GATEWAY_ITEM or GATEWAY_SUPPORTED]
+    usual = [item for item in DEFAULT_ITEMS if item != HANDOFF_ITEM or handoff.has_claude_command()]
+    default = [index for index, item in enumerate(offered)
+               if item in usual or LICENSED_ITEMS.get(item) in args.accept_license]
+    picked = choose(ctx.ask, "What to set up:", [COMPONENTS[item] for item in offered], default)
+    return frozenset(offered[index] for index in picked)
+
+
+def _asks_for_claude_only(args: argparse.Namespace) -> list[str]:
+    """The things named in the flags that only Claude Code can have."""
+    named = [f"--only {item}" for item in args.only if item in CLAUDE_ONLY_ITEMS]
+    return named + [f"--accept-license {tool}" for tool in args.accept_license if tool == handoff.TOOL]
 
 
 def _show_items(planned: list[Item], items: list[Item]) -> None:
@@ -186,32 +269,80 @@ def _show_items(planned: list[Item], items: list[Item]) -> None:
             if item.adopts else _diff(item)))
 
 
-def _report_gateway(wanted: frozenset[str], accepted: frozenset[str], home: Path) -> bool:
-    """Print the gateway's status line when the gateway is wanted. True when the flag asks for it."""
-    if GATEWAY_ITEM not in wanted:
+def _report_handoff(ctx: "Context", chosen: bool, home: Path) -> bool:
+    """Print the handoff's status line. True when it is to be installed."""
+    planned = handoff.plan(home, ctx.claude_dir())
+    if planned.is_installed:
+        print(f"handoff: installed at {home / handoff.DIRNAME}")
         return False
-    line, requested = _gateway_plan(accepted, home)
-    print(line)
-    return requested
+    if not planned.plugins and not planned.sets_window:
+        print("handoff: already set up outside notostack; left alone")
+        return False
+    window = (f"set {handoff.WINDOW_KEY} to {handoff.WINDOW_TOKENS}" if planned.sets_window
+              else f"keep your {handoff.WINDOW_KEY}")
+    how = "will" if chosen else f"pass --accept-license {handoff.TOOL} to"
+    print(f"handoff: not installed; {how} copy its catalog to {home / handoff.DIRNAME}, install these plugins with "
+          f"`claude plugin`: {', '.join(planned.plugins) or 'none'} (obie/auto-handoff is pinned to one commit; "
+          f"uses the network), and {window} in {ctx.claude_dir() / claude_hooks.SETTINGS_FILENAME}")
+    return chosen
 
 
-def _apply_items(ctx: "Context", items: list[Item], yes: bool) -> list[Item]:
-    applied = [item for item in items if yes or _approved(ctx, APPLY_PROMPT)]
-    for item in applied:
+def _install_handoff(ctx: "Context", accepted: frozenset[str], interactive: bool) -> bool:
+    done = handoff.install(
+        ctx.home(), ctx.claude_dir(), _spec(ctx, handoff.TOOL), accepted=accepted,
+        ask=ctx.ask if interactive else None, write=print, clock=ctx.clock, run=ctx.claude_run,
+    )
+    if done:
+        print("applied: handoff (restart open Claude Code sessions to load it)")
+    return done
+
+
+def _report_ccusage(ctx: "Context", chosen: bool, home: Path) -> bool:
+    """Print ccusage's status line. True when it is to be installed."""
+    spec = _spec(ctx, ccusage.TOOL)
+    if ccusage.is_installed(home, spec.pinned_version):
+        print(f"ccusage: installed at {home / ccusage.DIRNAME}")
+        return False
+    print(ccusage.plan_line(home, spec) if chosen
+          else f"ccusage: not installed (pass --accept-license {ccusage.TOOL} to install it)")
+    return chosen
+
+
+def _install_ccusage(ctx: "Context", accepted: frozenset[str], interactive: bool) -> bool:
+    done = ccusage.install(
+        ctx.home(), _spec(ctx, ccusage.TOOL), accepted=accepted, ask=ctx.ask if interactive else None, write=print,
+        clock=ctx.clock, fetch=ctx.fetch,
+    )
+    if done:
+        print("applied: ccusage")
+    return done
+
+
+def _report_optional(ctx: "Context", chosen: frozenset[str], wanted: frozenset[str]) -> list[str]:
+    """Print a status line for each wanted third-party item, and return those to install."""
+    home = ctx.home()
+    reports = {
+        GATEWAY_ITEM: lambda: _report_gateway(GATEWAY_ITEM in chosen, home),
+        HANDOFF_ITEM: lambda: _report_handoff(ctx, HANDOFF_ITEM in chosen, home),
+        CCUSAGE_ITEM: lambda: _report_ccusage(ctx, CCUSAGE_ITEM in chosen, home),
+    }
+    return [item for item, report in reports.items() if item in wanted and report()]
+
+
+def _apply(
+    ctx: "Context", items: list[Item], optional: list[str], accepted: frozenset[str], interactive: bool,
+) -> bool:
+    """Apply the plan. Each third-party part asks for its license. True when anything was applied."""
+    for item in items:
         item.apply()
         print(f"applied: {item.label}")
-    return applied
+    installers = {GATEWAY_ITEM: _install_gateway, HANDOFF_ITEM: _install_handoff, CCUSAGE_ITEM: _install_ccusage}
+    return any([bool(items), *[installers[name](ctx, accepted, interactive) for name in optional]])
 
 
-def _gateway_step(
-    ctx: "Context", wanted: frozenset[str], requested: bool, accepted: frozenset[str], interactive: bool, home: Path,
-) -> bool:
-    """Install the gateway when the flag asked for it or, interactively, the user says yes. True when installed."""
-    offered = (GATEWAY_ITEM in wanted and not requested and GATEWAY_SUPPORTED and interactive
-               and not gateway.is_installed(home))
-    if not (requested or (offered and _approved(ctx, GATEWAY_PROMPT))):
-        return False
-    return _install_gateway(ctx, accepted, interactive)
+def _print_doctor(ctx: "Context") -> None:
+    print("\nnotostack doctor:")
+    print(render_text(run_checks(replace(ctx.environment(ctx.registry()), home=ctx.home()))), end="")
 
 
 def run_install(args: argparse.Namespace, ctx: "Context") -> int:
@@ -225,34 +356,54 @@ def run_install(args: argparse.Namespace, ctx: "Context") -> int:
         print("error: not a terminal, so nothing was changed; pass --yes to apply, or --dry-run to preview", file=sys.stderr)
         return FAILURE_EXIT_CODE
     home = ctx.home()
-    wanted = _selected(args)
+    asks = interactive and not args.dry_run
     try:
-        planned = _plan_items(home, ctx.claude_dir(), wanted)
+        agents = _choose_agents(ctx, args.agent, asks, matters=not args.only or RULES_ITEM in args.only)
+        has_claude = AGENTS[CLAUDE_CODE] in agents
+        claude_only = _asks_for_claude_only(args)
+        if agents and claude_only and not has_claude:
+            print(f"{', '.join(claude_only)}: for Claude Code only, which is not among the agents to set up",
+                  file=sys.stderr)
+            return USAGE_EXIT_CODE
+        if not agents and (not args.only or set(args.only) & {HOOK_ITEM, RULES_ITEM}):
+            raise claude_hooks.HooksError(_none_found_message(ctx.claude_dir()))
+        wanted = _choose_items(ctx, args, agents, asks)
+        planned = _plan_items(home, ctx.claude_dir(), wanted, agents)
         items = [item for item in planned if item.before != item.after or item.adopts]
         _show_items(planned, items)
-        requested = _report_gateway(wanted, accepted, home)
-        if items or requested:
+        licensed = frozenset(item for item, tool in LICENSED_ITEMS.items() if asks or tool in accepted)
+        optional = _report_optional(ctx, licensed, wanted)
+        if items or optional:
             print(f"manifest: {home / MANIFEST_FILENAME} records these changes (used by uninstall)")
         if args.dry_run:
-            if requested:
-                _preview_license(ctx, home)
+            for item in optional:
+                _preview_license(ctx, home, LICENSED_ITEMS[item])
             print("dry run: nothing was written")
             return 0
-        applied = _apply_items(ctx, items, args.yes)
-        gateway_done = _gateway_step(ctx, wanted, requested, accepted, interactive, home)
+        if not items and not optional:
+            print("nothing to change")
+            return 0
+        is_applied = (args.yes or _approved(ctx, APPLY_PROMPT)) and _apply(ctx, items, optional, accepted, interactive)
+    except EOFError:
+        is_applied = False
     except HANDLED_ERRORS as exc:
         print(f"error: {exc}", file=sys.stderr)
         return FAILURE_EXIT_CODE
-    if items and not applied and not gateway_done:
+    if not is_applied:
         print("nothing was applied", file=sys.stderr)
         return FAILURE_EXIT_CODE
+    _print_doctor(ctx)
     return 0
 
 
 def _uninstall_lines(manifest: Manifest, purge: bool) -> list[str]:
     lines = [f"remove the hook group from {h.path}" for h in manifest.hooks]
     lines += [f"remove the {b.block_id} block from {b.path}" for b in manifest.blocks]
-    lines += [f"remove {t.tool}: {', '.join(t.files_touched)}" for t in manifest.tools]
+    keys = [(k.path, k.key) for t in manifest.tools for k in t.json_keys]
+    lines += [f"remove {key} from {path} (kept if you changed it)" for path, key in keys]
+    edited = {path for path, _ in keys}  # files that only lose a key, so they are not listed as removed
+    removed = [(t.tool, [f for f in t.files_touched if f not in edited]) for t in manifest.tools]
+    lines += [f"remove {tool}: {', '.join(files)}" for tool, files in removed if files]
     verb = "delete" if purge else "keep (use --purge-secrets to delete)"
     lines += [f"{verb} secret {s.name}" for s in manifest.secrets]
     return lines
@@ -296,6 +447,9 @@ def _uninstall_all(ctx: "Context", manifest: Manifest, purge: bool) -> None:
     home = ctx.home()
     if manifest.tools:
         gateway.uninstall(home)
+        ccusage.uninstall(home)
+        for warning in handoff.uninstall(home, ctx.claude_run):
+            print(f"warning: {warning}", file=sys.stderr)
     shared_rules.uninstall(home)
     for warning in claude_hooks.uninstall(home):
         print(f"warning: {warning}", file=sys.stderr)

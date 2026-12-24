@@ -25,7 +25,10 @@ def _round_floats(value: Any) -> Any:
 
 
 def render_json(report: Report) -> str:
-    return json.dumps(_round_floats(asdict(report)), indent=JSON_INDENT) + "\n"
+    data = asdict(report)
+    if report.agents is None:
+        del data["agents"]
+    return json.dumps(_round_floats(data), indent=JSON_INDENT) + "\n"
 
 
 def _money(value: float | None) -> str:
@@ -94,12 +97,33 @@ def _ledger_section(report: Report) -> list[str]:
     return lines + _table(["tier", "calls", "tokens", "USD"], rows)
 
 
+def _agents_section(report: Report) -> list[str]:
+    lines = ["Other agents (from ccusage)"]
+    if not report.agents:
+        return lines + [COLUMN_GAP + "neither Codex CLI nor Hermes was found"]
+    rows = []
+    for usage in report.agents:
+        if usage.error:
+            lines.append(f"  warning: {usage.agent}: {usage.error}")
+            continue
+        rows += [[usage.agent, m.model, f"{m.input:,}", f"{m.output:,}", f"{m.cache_write:,}", f"{m.cache_read:,}", ""]
+                 for m in usage.models]
+        total = [f"{sum(getattr(m, name) for m in usage.models):,}"
+                 for name in ("input", "output", "cache_write", "cache_read")]
+        rows.append([usage.agent, "total", *total, _money(usage.cost_usd)])
+        if usage.unpriced:
+            lines.append(f"  {usage.agent}: no price for {', '.join(usage.unpriced)}")
+    headers = ["agent", "model", "input", "output", "cache write", "cache read", "USD"]
+    return lines + (_table(headers, rows) if rows else [])
+
+
 def render_text(report: Report) -> str:
     header = f"notostack report: last {report.days} day(s), {report.since} to {report.until}"
     sections = [
         [header],
         _usage_section(report),
         _decision_section(report),
+        *([] if report.agents is None else [_agents_section(report)]),
         _ledger_section(report),
         ["Notes:"] + [f"  - {note}" for note in report.notes],
     ]
