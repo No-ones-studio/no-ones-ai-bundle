@@ -8,7 +8,8 @@
 - The gateway makes a second key at each start, which opens only local models. Codex CLI and Hermes get it in projects that are not listed in `free_tier.json`.
 - The gateway answers the Responses API, which Codex CLI needs, for every model.
 - Run with the real Codex CLI 0.180.0, Hermes 0.19.0 and Claude Code 2.1.357 on Linux with a stand-in model server; no real model yet.
-- New check `tests/live/handoff_live.py`: drives the real Claude Code terminal app through an idle handoff without a login. It passed on Linux.
+- New check `tests/live/handoff_live.py`: drives the real Claude Code 2.1.357 terminal app through an idle handoff without a login. It passed on Linux and Windows (GitHub runners).
+- Fixed: on Windows, `notostack doctor` warned "version probe failed" for a Claude Code installed with npm.
 
 ## v0.10.1 - 2026-12-24, patch
 

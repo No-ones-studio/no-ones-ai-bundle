@@ -328,8 +328,10 @@ def render_json(checks: tuple[Check, ...]) -> str:
 
 
 def _run_probe(argv: list[str]) -> str:
+    # The full path: on Windows, npm installs `claude` as claude.cmd, which a bare name does not start.
+    call = [shutil.which(argv[0]) or argv[0], *argv[1:]]
     try:
-        result = subprocess.run(argv, capture_output=True, text=True, check=True, timeout=PROBE_TIMEOUT_SECONDS)
+        result = subprocess.run(call, capture_output=True, text=True, check=True, timeout=PROBE_TIMEOUT_SECONDS)
     except (OSError, subprocess.SubprocessError) as exc:
         raise ProbeError(str(exc)) from exc
     return result.stdout.strip()
