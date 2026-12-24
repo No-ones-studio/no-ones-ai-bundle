@@ -1,0 +1,38 @@
+# The real Claude Code terminal app through an idle handoff, against a stand-in API on the runner.
+# No login, no key, no model. Never a required check.
+name: Live handoff
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [phase1]
+    paths:
+      - .github/workflows/handoff-live.yml
+      - tests/live/**
+      - src/notostack/data/handoff/**
+
+permissions:
+  contents: read
+
+jobs:
+  handoff:
+    name: live handoff (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, terminal: pexpect==4.9.0}
+          - {os: macos-latest, terminal: pexpect==4.9.0}
+          - {os: windows-latest, terminal: pywinpty==3.1.2}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install uv and Claude Code
+        run: |
+          pipx install uv==0.11.23
+          npm install -g @anthropic-ai/claude-code@2.1.357
+      - name: Idle handoff
+        run: uv run --python 3.12 --with ${{ matrix.terminal }} python tests/live/handoff_live.py
