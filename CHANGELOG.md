@@ -7,8 +7,9 @@
 - New command `notostack delegate` and install item `cooperate`: Claude Code and Hermes hand each other tasks. The other agent works in a throwaway copy of the repository; its changes come back as a patch that nothing applies by itself. Never part of a plain `--yes`.
 - The gateway makes a second key at each start, which opens only local models. Codex CLI and Hermes get it in projects that are not listed in `free_tier.json`.
 - The gateway answers the Responses API, which Codex CLI needs, for every model.
-- Run with the real Codex CLI 0.180.0, Hermes 0.19.0 and Claude Code 2.1.357 on Linux with a stand-in model server; no real model yet.
+- Run with the real Codex CLI 0.180.0, Hermes 0.19.0 and Claude Code 2.1.357 on Linux with a stand-in model server; Codex CLI and a task handed to Hermes also with the free Z.ai GLM-4.7-Flash.
 - New check `tests/live/handoff_live.py`: drives the real Claude Code 2.1.357 terminal app through an idle handoff without a login. It passed on Linux and Windows (GitHub runners).
+- The gateway's model list no longer makes Codex CLI log an error, and a delegated agent is told to leave no helper files in its patch.
 - Fixed: on Windows, `notostack doctor` warned "version probe failed" for a Claude Code installed with npm.
 
 ## v0.10.1 - 2026-12-24, patch

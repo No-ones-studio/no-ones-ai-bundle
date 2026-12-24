@@ -75,7 +75,8 @@ class Guard:
         return values[0][len(BEARER):].strip()
 
     def _listing(self, is_local):
-        return {"object": "list", "data": [
+        # "models": Codex CLI looks for a list of its own there, and logs an error without it.
+        return {"object": "list", "models": [], "data": [
             {"id": model["id"], "object": "model", "created": 0, "owned_by": "notostack",
              **({"context_length": model["context_tokens"]} if model["context_tokens"] else {})}
             for model in self._models if model["local"] or not is_local

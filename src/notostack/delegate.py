@@ -49,7 +49,10 @@ REPORT_REQUEST = (
     "what you could not check."
 )
 READ_RULE = "Do not change any file."
-WRITE_RULE = "Edit the files in the working directory; do not commit."
+WRITE_RULE = (
+    "Edit the files in the working directory; do not commit. Everything left there becomes part of the patch, so "
+    "leave no notes or helper scripts behind."
+)
 
 
 class DelegateError(Exception):
