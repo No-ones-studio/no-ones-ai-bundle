@@ -179,7 +179,9 @@ class AgentTests(DelegateSandbox):
         self.assertNotIn("--provider", self.command())
         self.assertEqual(self.command()[self.command().index("-t") + 1], "file")
         self.assertEqual(self.calls[-1][2]["HERMES_WRITE_SAFE_ROOT"], str(self.calls[-1][1]))
+        self.assertIn("You cannot run anything", self.command()[-1])
         self.delegate("--shell", "--model", "theirs", "look")
+        self.assertNotIn("You cannot run anything", self.command()[-1])
         self.assertEqual(self.command()[self.command().index("-t") + 1], "file,terminal")
         self.assertEqual(self.command()[1:3], ["-m", "theirs"])
 

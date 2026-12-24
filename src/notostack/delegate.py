@@ -53,6 +53,7 @@ WRITE_RULE = (
     "Edit the files in the working directory; do not commit. Everything left there becomes part of the patch, so "
     "leave no notes or helper scripts behind."
 )
+NO_SHELL_RULE = " You cannot run anything, so write no script to check your work: say in the report what to run."
 
 
 class DelegateError(Exception):
@@ -265,7 +266,7 @@ def delegate(
     make_private_dir(home)
     make_private_dir(base)
     worktree, usage = base / name, base / f"{name}.usage.json"
-    asked = task + REPORT_REQUEST.format(rule=WRITE_RULE if write else READ_RULE)
+    asked = task + REPORT_REQUEST.format(rule=(WRITE_RULE if write else READ_RULE) + ("" if shell else NO_SHELL_RULE))
     try:
         _git(snapshot.root, "worktree", "add", "--detach", "--quiet", str(worktree), snapshot.commit)
         pointer = (worktree / ".git").read_bytes()
