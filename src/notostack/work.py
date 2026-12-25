@@ -25,8 +25,10 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from notostack import gateway
 from notostack.adapters import AdapterError, Completion
 from notostack.agents import AGENTS, CLAUDE_CODE, HERMES
+from notostack.catalog import CatalogError, load_models
 from notostack.claude_adapter import child_environment, claude_cli, parse_result
 from notostack.delegate import (
     FAILURE_EXIT_CODE,
@@ -34,6 +36,8 @@ from notostack.delegate import (
     PEERS,
     RUNNING_ENV,
     USAGE_EXIT_CODE,
+    _count,
+    _count_rotated,
     _hermes_usage,
     _kill,
     _run,
@@ -387,6 +391,19 @@ def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser
     parser.add_argument("task", help="the job, or - to read it from stdin")
 
 
+def _count_turn(home: Path, turn: Turn, before: Mapping[str, gateway.Health]) -> None:
+    """Add a turn to the ledger. The work is done already, so a problem here only warns."""
+    try:
+        catalog = load_models(home)
+        if turn.agent == HERMES:
+            _count_rotated(home, catalog, before, turn.tokens, time.time)
+        elif turn.tokens:
+            tier = next((name for name in TIERS if name == turn.asked or name in turn.model), FALLBACK_TIER)
+            _count(home, catalog, tier, 1, Completion("", turn.model, turn.tokens, cost_usd=turn.cost_usd), time.time)
+    except (CatalogError, OSError) as exc:
+        warn_stderr(f"the usage was not recorded ({exc})")
+
+
 def _line(place: int, turn: Turn) -> str:
     check = {True: "; the check succeeds", False: "; the check fails", None: ""}[turn.is_checked]
     cost = f", ${turn.cost_usd:.4f} (list-price estimate)" if turn.cost_usd > 0 else ""
@@ -424,9 +441,15 @@ def run(args: argparse.Namespace, home: Path) -> int:
     except SettingsError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return FAILURE_EXIT_CODE
-    count = iter(range(1, settings["takeovers"] + 2))
+    count, before = iter(range(1, settings["takeovers"] + 2)), {}
+
+    def tell(turn: Turn) -> None:
+        print(_line(next(count), turn), file=sys.stderr, flush=True)
+        _count_turn(home, turn, before)
 
     def pick(turns: Sequence[Turn], output: str) -> tuple[str, str | None]:
+        before.clear()
+        before.update(gateway.model_health(home))
         return choose(installed, turns, args.first, args.model or settings["takeover-model"],
                       lambda: judge(home, task, installed, turns, output))
 
@@ -434,7 +457,7 @@ def run(args: argparse.Namespace, home: Path) -> int:
         with file_lock(_lock_path(home, project), timeout=0):
             is_done, turns = work(
                 project, task, pick, check=args.check, turns=settings["takeovers"] + 1, seconds=settings["turn-seconds"],
-                tell=lambda turn: print(_line(next(count), turn), file=sys.stderr, flush=True))
+                tell=tell)
     except LockTimeout:
         print("error: another `notostack work` is at work in this project", file=sys.stderr)
         return USAGE_EXIT_CODE

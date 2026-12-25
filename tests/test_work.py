@@ -273,6 +273,12 @@ class WorkTests(unittest.TestCase):
         time.sleep(2.5)
         self.assertFalse((self.project / "late").exists())
 
+    def test_a_turn_of_claude_is_counted_in_the_ledger(self):
+        self.plan = ["done", "ok"]
+        self.start("--check", self.check)
+        used = json.loads((self.home / "ledger.json").read_text(encoding="utf-8"))["models"]["haiku"]
+        self.assertEqual((used["requests"], used["tokens"], used["cost_usd"]), (1, 1, 0.1))
+
     def test_the_number_of_turns_is_limited(self):
         save(self.home, {"takeovers": 1})
         self.plan = ["done"] * 5

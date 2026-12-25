@@ -6,7 +6,7 @@ One `notostack install` sets up Hermes completely, notostack finds and tests the
 
 ### Agents that work together
 
-- **New command `notostack work`:** one failing agent no longer stops a job. A small model reads the job and chooses who begins, Hermes or Claude Code, and with which model. When a turn fails, runs out of time or leaves your `--check` command failing, another agent or a stronger model goes on from the files that are there. When the agents wrote the tests themselves, another turn compares the result with the job. They pass each other a handoff note in `docs/handoffs/`, which notostack completes after each turn. Settings `takeovers`, `takeover-model` and `turn-seconds`.
+- **New command `notostack work`:** one failing agent no longer stops a job. A small model reads the job and chooses who begins, Hermes or Claude Code, and with which model. When a turn fails, runs out of time or leaves your `--check` command failing, another agent or a stronger model goes on from the files that are there. When the agents wrote the tests themselves, another turn compares the result with the job. They pass each other a handoff note in `docs/handoffs/`, which notostack completes after each turn. Claude Code's turns count in the ledger. Settings `takeovers`, `takeover-model` and `turn-seconds`.
 - `notostack delegate` takes files that are new to git into the copy when the task names them or their folder, and tells the other agent which ones are missing. Before, a review of new code found nothing to review.
 - `notostack delegate --to hermes` takes a free model first in projects listed for them, and a local one next. The setting `lead` changes that.
 - The notes for Claude Code and Hermes say to work on a separate part while another agent has a task.
@@ -41,6 +41,7 @@ One `notostack install` sets up Hermes completely, notostack finds and tests the
 - The menu preselects the new items, `cooperate` and `agent-models` when the agents and the gateway are there. A plain `--yes` still adds none of them.
 - The gateway starts at the end of an install and by itself after a reboot, when Codex CLI, Hermes or a handed-over task needs it. It stays stopped after `notostack gateway stop`.
 - `notostack gateway start` without `--profile` uses the profile and port of the last start.
+- `notostack report` prices Claude Opus 5.6 and Sonnet 5.6 (list prices of 2026-12-25).
 
 ## v0.11.1 - 2026-12-25, patch
 
