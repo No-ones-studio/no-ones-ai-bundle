@@ -380,12 +380,21 @@ function draw() {
   return items.some((item) => item.isBusy);
 }
 
-let then = performance.now(), drawn = 0, shown = 0, isBusy = false;
+const REST = 120_000; // milliseconds without work or a hand on the page after which the picture stands still
+let then = performance.now(), touched = then, drawn = 0, shown = 0, isBusy = false;
+for (const kind of ["pointermove", "pointerdown", "wheel", "keydown", "resize", "focus", "hashchange"]) addEventListener(kind, () => { touched = performance.now(); }, { passive: true });
+
 function loop(now) {
   requestAnimationFrame(loop);
   if ($("stage").hidden) { then = now; return; }
+  const isMoving = isLive ? isBusy : isPlaying;
+  if (!isMoving && now - touched > REST) { // leave the graphics card alone
+    if (now - drawn > 1000) { drawn = now; isBusy = draw(); }
+    then = now;
+    return;
+  }
+  if (now - shown < (isMoving && document.hasFocus() ? 15 : 30)) return; // at most 60 pictures a second, or 30
   const passed = Math.min(.1, (now - then) / 1000);
-  if (!isBusy && isLive && now - shown < 30) return; // nobody works: half the pictures are enough
   then = now;
   const passedBy = tick(passed);
   if (now - drawn > 120 || passedBy.length) { drawn = now; isBusy = draw(); }
@@ -471,6 +480,7 @@ try {
     const isFirst = !hasNews;
     hasNews = true;
     real.add(agents, events);
+    if (events.length) touched = performance.now();
     if (isFirst) { // the smallest window with something in it
       const newest = Math.max(0, ...[...agents.values()].map((agent) => agent.updated));
       span = [3600, 21600, 86400].find((length) => seconds() - newest < length) ?? 3600;

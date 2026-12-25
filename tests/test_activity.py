@@ -218,6 +218,12 @@ class HermesTests(FeedSandbox):
         self.assertEqual(self.news()[0]["hermes:b"]["state"], "done")
         self.assertEqual(self.news(), ({}, []))
 
+    def test_a_tool_that_hermes_does_not_have_is_a_failure(self):
+        self.add("sessions", id="a", source="cli", started_at=START)
+        for words in ("Tool 'terminal' does not exist in this session. Available tools: x", "Tool 'x' ran"):
+            self.add("messages", session_id="a", role="tool", tool_name="t", content=words, timestamp=START + len(words))
+        self.assertEqual([event["ok"] for event in self.feed.since(0)["events"]], [True, False])
+
     def test_who_pays(self):
         self.home.mkdir()
         local = {"id": "loc", "tier": "local", "provider": "litellm", "upstream": "l", "context_tokens": 65536,
@@ -225,11 +231,11 @@ class HermesTests(FeedSandbox):
         free = {"id": "fre", "tier": "free", "provider": "litellm", "upstream": "zai/x", "secret": "zai"}
         (self.home / "models.json").write_text(json.dumps([local, free, {"id": "sonnet", "tier": "sonnet", "provider": "anthropic"}]))
         for number, (provider, model) in enumerate([
-                ("notostack", "loc"), ("notostack", "fre"), ("notostack", "notostack-free"), ("notostack", "notostack-auto"), ("nous", "fre")]):
+                ("notostack", "loc"), ("notostack", "fre"), ("notostack", "notostack-free"), ("notostack", "notostack-auto"), ("nous", "fre"), (None, "loc")]):
             self.add("sessions", id=str(number), source="cli", started_at=START, billing_provider=provider, model=model)
             self.add("messages", session_id=str(number), role="user", content="x", timestamp=START)
         agents, _ = self.news()
-        self.assertEqual([agents[f"hermes:{n}"]["source"]["kind"] for n in range(5)], ["local", "free", "free", "mixed", "other"])
+        self.assertEqual([agents[f"hermes:{n}"]["source"]["kind"] for n in range(6)], ["local", "free", "free", "mixed", "other", "local"])
         self.assertEqual(agents["hermes:1"]["source"], {"kind": "free", "provider": "zai", "model": "fre"})
 
     def test_a_shortened_conversation_is_not_told_twice(self):

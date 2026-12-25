@@ -503,6 +503,9 @@ def delegate(
             routed = pick_gateway_model(home, project, clock(), model)
             tools = "file,terminal" if shell else "file"
             before, answered = gateway.model_health(home), routed.id if routed else None
+            if routed:
+                log.agent.model, log.agent.provider = routed.id, PROVIDER
+                log.add()
             try:
                 text = ask_hermes(asked, cwd, project, usage, tools, model, routed, timeout, log)
             finally:

@@ -324,7 +324,10 @@ def _loads(text: Any, kind: type) -> Any:
 
 
 def _is_error(result: Any) -> bool:
-    """Hermes keeps no flag for it: its tools answer with JSON that has an error text or an exit code."""
+    """Hermes keeps no flag for it: its tools answer with JSON that has an error text or an exit code, and to a
+    tool it does not have, it answers itself."""
+    if str(result or "").startswith("Tool '") and "' does not exist" in str(result)[:200]:
+        return True
     data = _loads(result, dict)
     return bool(data.get("error")) or bool(data.get("exit_code"))
 
@@ -498,7 +501,7 @@ class Feed:
     def _source(self, agent: Agent) -> dict[str, str]:
         if agent.tool == CLAUDE_CODE:
             return {"kind": OTHER if agent.provider == API_KEY else CLAUDE_PLAN, "provider": "anthropic", "model": agent.model}
-        found = self._sources.get(agent.model) if agent.provider == PROVIDER else None
+        found = self._sources.get(agent.model) if agent.provider in (PROVIDER, "") else None  # "": Hermes has no answer yet
         return found or {"kind": OTHER, "provider": agent.provider, "model": agent.model}
 
     def _read_sources(self) -> dict[str, dict[str, str]]:
