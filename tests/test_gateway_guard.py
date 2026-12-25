@@ -184,7 +184,7 @@ class RotationTests(unittest.TestCase):
 
     def test_conversations_side_by_side_use_different_providers_and_keep_their_model(self):
         self.guard._rotation._facts = {"a": {"provider": "one", "score": 5}, "b": {"provider": "one", "score": 4},
-                                       "c": {"provider": "two", "score": 1}}
+                                       "c": {"provider": "two", "score": 4}}
         self.assertEqual([self.talk(name) for name in ("lead", "first", "lead", "first")], [["a"], ["c"], ["a"], ["c"]])
         self.now += 121
         self.assertEqual(self.talk("later"), ["a"], "conversations that ended no longer count")

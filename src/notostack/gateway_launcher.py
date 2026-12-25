@@ -64,7 +64,7 @@ class Rotation:
 
     A conversation keeps its model until that fails, so the provider's prompt cache helps and the style stays, or until
     a clearly better one is there. ``facts`` says for each model who provides it and how it did in the last check
-    (free_models.py). A new conversation gets the best score, and among equal ones the provider with the fewest
+    (free_models.py). A new conversation gets one of the best (at most one point behind), and among those the provider with the fewest
     conversations at the moment, so tasks that run side by side use different providers and their limits."""
 
     def __init__(self, ids, path, clock=time.time, facts=None, rest_seconds=REST_SECONDS[0], is_spread=True):
@@ -91,13 +91,15 @@ class Rotation:
                 if self._is_spread and other != talk and now - last < TALK_SECONDS]
         busy, taken = Counter(map(self._provider, used)), Counter(used)
         mine = self._talks.get(talk, (None, 0))[0]
-        if self._score(mine) < max((self._score(i) for i in self._ids if not self.rests(i)), default=0) - 1:
+        good = max((self._score(i) for i in self._ids if not self.rests(i)), default=0) - 1
+        if self._score(mine) < good:
             mine = None  # it got a weak model while the good ones rested
 
         def place(model_id):
             facts = self._facts.get(model_id, {})
             return (self._retry_at(model_id) if self.rests(model_id) else 0, model_id != mine,
-                    -self._score(model_id), busy[self._provider(model_id)], taken[model_id], facts.get("seconds", 0), model_id != self._current)
+                    self._score(model_id) < good, busy[self._provider(model_id)], taken[model_id],
+                    -self._score(model_id), facts.get("seconds", 0), model_id != self._current)
 
         return sorted(self._ids, key=place)
 
