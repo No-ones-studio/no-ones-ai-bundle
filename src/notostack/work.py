@@ -1,0 +1,281 @@
+"""`notostack work`: one job that does not stop when one agent fails.
+
+Hermes and Claude Code work on it in turn, in the project itself. Before each turn a small model reads the job and what
+happened so far, and says who goes on and with which model. When a turn fails, runs out of time or leaves the check
+failing, the next one starts from the files that are there, and never with a model that just failed. An agent's own
+"done" is not trusted: a check command decides, or without one, another turn looks over the result. The number of turns
+is limited.
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from notostack.adapters import AdapterError, Completion
+from notostack.agents import AGENTS, CLAUDE_CODE, HERMES
+from notostack.claude_adapter import child_environment, claude_cli, parse_result
+from notostack.delegate import (
+    FAILURE_EXIT_CODE,
+    MAX_TASK_CHARS,
+    PEERS,
+    RUNNING_ENV,
+    USAGE_EXIT_CODE,
+    _hermes_usage,
+    _run,
+    _snippet,
+)
+from notostack.free_tier import current_project
+from notostack.ledger import warn_stderr
+from notostack.settings import SettingsError, read
+
+WORKING_ENV = "NOTOSTACK_WORKING"
+CHECK_TIMEOUT_SECONDS = 600
+SHOWN_CHARS = 3_000
+TIERS = ("haiku", "sonnet", "opus")  # Claude's models, the weakest first
+AUTO, FALLBACK_TIER, JUDGE = "auto", "sonnet", "haiku"
+JUDGE_SECONDS = 90
+LIMIT = re.compile(r"\blimit\b", re.IGNORECASE)  # Claude Code's message when the plan is used up
+JOB_CHARS = 20_000  # as much of the job as the judge reads
+JUDGE_PROMPT = """Decide who does the next turn of a coding job. Answer with one line of JSON and nothing else:
+{{"agent": "...", "model": "...", "why": "at most 15 words"}}
+
+Choices:
+{choices}
+
+Take the cheapest one that will probably do it right. A repair of one or two clear faults needs less than the job as a
+whole. Hidden traps, many files that depend on each other, or a fault that somebody already failed to repair need more.
+
+What happened so far:
+{history}
+
+The job:
+{task}"""
+CHOICES = {
+    HERMES: '- agent "hermes", model "auto": free and local models. Costs nothing. Good for clear, separate, routine work; '
+            "loses the thread in long jobs with many rules.",
+    CLAUDE_CODE: '- agent "claude-code", model "haiku": cheap; small and clear repairs.\n'
+                 '- agent "claude-code", model "sonnet": most coding work.\n'
+                 '- agent "claude-code", model "opus": expensive; hard faults, design, and what sonnet failed at.',
+}
+CLAUDE_TOOLS = ("Agent", "Read", "Glob", "Grep", "Write", "Edit", "Bash(git diff:*)", "Bash(git status:*)", "Bash(ls:*)")
+RULES = "Work in this directory and ask no questions: nobody is there to answer."
+CHECK_RULE = " The job is done when this command succeeds here: `{check}`"
+FIRST = "{task}\n\n{rules}"
+GO_ON = (
+    "{who} worked on the job below in this directory, but {why}. Go on from the files that are there: keep what is right, "
+    "repair what is wrong, add what is missing. Do not start over.\n{output}\n# The job\n\n{task}\n\n{rules}"
+)
+LOOK_OVER = (
+    "{who} worked on the job below in this directory and says that it is done. That may be wrong. Compare every point of "
+    "the job with the files, and the files it names with what exists. Repair what is wrong and add what is missing; "
+    "leave the rest as it is.\n\n# The job\n\n{task}\n\n{rules}"
+)
+
+
+@dataclass(frozen=True)
+class Turn:
+    agent: str
+    asked: str | None  # the Claude model that was chosen
+    model: str  # what ran
+    seconds: int
+    tokens: int
+    cost_usd: float
+    problem: str | None  # why it did not finish by itself
+    is_checked: bool | None  # what the check said, None without one
+    text: str
+
+
+def _ask_hermes(prompt: str, project: Path, model: str | None, tools: tuple[str, ...], timeout: float) -> Completion:
+    with tempfile.TemporaryDirectory() as directory:
+        usage = Path(directory, "usage.json")
+        command = ["hermes", "-z", prompt, "--usage-file", str(usage), *(["-m", model] if model else [])]
+        code, out, err = _run(command, project, {**os.environ, WORKING_ENV: "1"}, timeout)
+        ran, tokens, _, is_failed = _hermes_usage(usage)
+    answer = Completion(out.strip(), ran, tokens)
+    if code or is_failed or not answer.text:  # Hermes exits 0 even when its model never answered
+        raise AdapterError(f"it stopped with an error: {_snippet(err or out) or f'exit {code}'}", {}, answer)
+    return answer
+
+
+def _ask_claude(prompt: str, project: Path, model: str | None, tools: tuple[str, ...], timeout: float) -> Completion:
+    command = ["claude", "-p", *(["--model", model] if model else []), "--output-format", "json",
+               "--permission-mode", "acceptEdits", "--allowedTools", *CLAUDE_TOOLS, *tools]
+    env = {**child_environment(os.environ), WORKING_ENV: "1"}
+    code, out, err = _run(command, project, env, timeout, stdin=prompt)
+    failure = None
+    if code:
+        try:
+            said = str(json.loads(out)["result"])
+        except (ValueError, KeyError, TypeError):
+            said = err or out
+        failure = f"it stopped with an error: {_snippet(said) or f'exit {code}'}"
+    return parse_result(out, model or "", warn_stderr, failure)
+
+
+ASK = {HERMES: _ask_hermes, CLAUDE_CODE: _ask_claude}
+
+
+def run_check(check: str, project: Path) -> tuple[bool, str]:
+    """Whether the user's command succeeds, and the end of what it printed."""
+    try:
+        done = subprocess.run(check, shell=True, cwd=project, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, timeout=CHECK_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        return False, f"stopped after {CHECK_TIMEOUT_SECONDS} s"
+    return done.returncode == 0, done.stdout.decode("utf-8", "replace").strip()[-SHOWN_CHARS:]
+
+
+def _allowed(check: str | None) -> tuple[str, ...]:
+    """Claude Code may run the parts of the check, alone or with more arguments."""
+    parts = [part.strip() for part in re.split(r"&&|\|\||;", check or "") if part.strip()]
+    return tuple(rule for part in parts for rule in (f"Bash({part})", f"Bash({part}:*)"))
+
+
+def _history(turns: Sequence[Turn], output: str) -> str:
+    lines = [f"- {AGENTS[turn.agent].label} ({turn.asked or 'its own model'}): {turn.problem or 'says it is done'}"
+             + ("" if turn.is_checked is None else "; the check fails") for turn in turns]
+    return "\n".join([*lines, *([f"The check ends with:\n{output}"] if output else [])]) or "nothing, this is the first turn"
+
+
+def judge(home: Path, task: str, agents: Sequence[str], turns: Sequence[Turn], output: str) -> tuple[str, str | None]:
+    """The agent and the model that a small Claude model picks. Raises AdapterError or ValueError without a usable answer."""
+    prompt = JUDGE_PROMPT.format(choices="\n".join(CHOICES[agent] for agent in agents), history=_history(turns, output),
+                                 task=task[:JOB_CHARS])
+    said = claude_cli(home, timeout=JUDGE_SECONDS)(JUDGE, prompt).text
+    found = re.search(r"\{.*?\}", said, re.DOTALL)
+    data = json.loads(found[0]) if found else {}
+    agent, model = data.get("agent"), data.get("model")
+    if agent not in agents or agent == CLAUDE_CODE and model not in TIERS:
+        raise ValueError("no usable choice")
+    return agent, model if agent == CLAUDE_CODE else None
+
+
+def choose(
+    agents: Sequence[str], turns: Sequence[Turn], first: str | None, wanted: str, ask: Callable[[], tuple[str, str | None]],
+) -> tuple[str, str | None]:
+    """Who does the next turn. ``first`` and ``wanted`` are the user's choices of the first agent and the Claude model.
+
+    After a failure it is never the same again: Hermes gives way to Claude Code, and a Claude model to the next stronger."""
+    if first and not turns:
+        return first, wanted if first == CLAUDE_CODE and wanted != AUTO else None
+    is_used_up = any(turn.agent == CLAUDE_CODE and LIMIT.search(turn.problem or "") for turn in turns)
+    if CLAUDE_CODE not in agents or is_used_up and HERMES in agents:
+        return HERMES, None
+    try:
+        agent, model = ask()
+    except (AdapterError, ValueError):  # nobody to ask: the free one begins, and Claude Code repairs
+        agent, model = (HERMES, None) if HERMES in agents and not turns else (CLAUDE_CODE, FALLBACK_TIER)
+    if turns and turns[-1].agent == HERMES == agent:
+        agent, model = CLAUDE_CODE, FALLBACK_TIER
+    if agent != CLAUDE_CODE:
+        return agent, None
+    if wanted != AUTO:
+        # A named model that just failed gives way to Hermes, if it is there.
+        return (HERMES, None) if HERMES in agents and turns and turns[-1].agent == CLAUDE_CODE else (agent, wanted)
+    failed = [TIERS.index(turn.asked) for turn in turns if turn.asked in TIERS and _has_failed(turn)]
+    lowest = min(max(failed) + 1, len(TIERS) - 1) if failed else 0
+    return agent, TIERS[max(lowest, TIERS.index(model or FALLBACK_TIER))]
+
+
+def _has_failed(turn: Turn) -> bool:
+    return turn.problem is not None or turn.is_checked is False
+
+
+def work(
+    project: Path, task: str, pick: Callable[[Sequence[Turn], str], tuple[str, str | None]], *, check: str | None, turns: int,
+    seconds: float, is_alone: bool = False, clock: Callable[[], float] = time.monotonic,
+    tell: Callable[[Turn], None] = lambda turn: None,
+) -> tuple[bool, list[Turn]]:
+    """Let the agents work in turn until the job is done. Returns whether it is, and what each turn did."""
+    rules = RULES + (CHECK_RULE.format(check=check) if check else "")
+    prompt, done, output = FIRST.format(task=task, rules=rules), [], ""
+    for place in range(turns):
+        agent, model = pick(done, output)
+        started, problem = clock(), None
+        try:
+            answer = ASK[agent](prompt, project, model, _allowed(check), seconds)
+        except AdapterError as exc:
+            answer = exc.completion or Completion("", model or "unknown", 0)
+            problem = str(exc)
+        is_good, output = run_check(check, project) if check else (None, "")
+        turn = Turn(agent, model, answer.model, round(clock() - started), answer.tokens, answer.cost_usd, problem, is_good, answer.text)
+        done.append(turn)
+        tell(turn)
+        # Without a check, one agent's word is not enough while another one can look.
+        if is_good or not check and problem is None and (place or is_alone):
+            return True, done
+        words = {"who": AGENTS[agent].label, "task": task, "rules": rules}
+        if problem is None and not check:
+            prompt = LOOK_OVER.format(**words)
+        else:
+            why = problem or "the check still fails"
+            shown = f"\nThe check `{check}` fails and ends with:\n```\n{output}\n```\n" if check else ""
+            prompt = GO_ON.format(**words, why=why, output=shown)
+    return False, done
+
+
+def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = subcommands.add_parser(
+        "work", help="do a job with Hermes and Claude Code in turn: when one fails, the other goes on",
+        description="The agents work in the current directory, unattended and with your rights. Commit your own work first.")
+    parser.add_argument("--check", metavar="COMMAND", help="the job is done when this command succeeds, for example your tests")
+    parser.add_argument("--first", choices=PEERS, help="who begins (default: a small model decides by the job)")
+    parser.add_argument("--model", choices=(AUTO, *TIERS), help="the Claude model (default: the setting takeover-model)")
+    parser.add_argument("--json", action="store_true", help="print machine-readable output")
+    parser.add_argument("task", help="the job, or - to read it from stdin")
+
+
+def _line(place: int, turn: Turn) -> str:
+    check = {True: "; the check succeeds", False: "; the check fails", None: ""}[turn.is_checked]
+    cost = f", ${turn.cost_usd:.4f} (list-price estimate)" if turn.cost_usd > 0 else ""
+    return (f"{place}. {AGENTS[turn.agent].label} ({turn.model}), {turn.seconds} s, {turn.tokens} tokens{cost}: "
+            f"{turn.problem or 'finished'}{check}")
+
+
+def run(args: argparse.Namespace, home: Path) -> int:
+    task = (sys.stdin.read() if args.task == "-" else args.task).strip()
+    installed = [name for name in (HERMES, CLAUDE_CODE) if shutil.which(AGENTS[name].command)]
+    project = current_project()
+    problem = (
+        "an agent that notostack started cannot start others this way"
+        if os.environ.get(WORKING_ENV) or os.environ.get(RUNNING_ENV)
+        else "the job is empty" if not task
+        else f"the job is longer than {MAX_TASK_CHARS} characters; name files instead" if len(task) > MAX_TASK_CHARS
+        else "the working directory no longer exists" if project is None
+        else "neither the hermes nor the claude command is on PATH" if not installed
+        else f"the {AGENTS[args.first].command} command is not on PATH" if args.first and args.first not in installed
+        else None
+    )
+    if problem:
+        print(f"error: {problem}", file=sys.stderr)
+        return USAGE_EXIT_CODE
+    try:
+        settings = read(home)
+    except SettingsError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return FAILURE_EXIT_CODE
+    count = iter(range(1, settings["takeovers"] + 2))
+
+    def pick(turns: Sequence[Turn], output: str) -> tuple[str, str | None]:
+        return choose(installed, turns, args.first, args.model or settings["takeover-model"],
+                      lambda: judge(home, task, installed, turns, output))
+
+    is_done, turns = work(
+        project, task, pick, check=args.check, turns=settings["takeovers"] + 1, seconds=settings["turn-seconds"],
+        is_alone=len(installed) == 1,
+        tell=lambda turn: print(_line(next(count), turn), file=sys.stderr, flush=True))
+    if args.json:
+        print(json.dumps({"is_done": is_done, "turns": [asdict(turn) for turn in turns]}, ensure_ascii=False))
+    else:
+        print(turns[-1].text or "(no report)")
+        print("\ndone" if is_done else "\nNOT done: every turn is used up. Look at the files, then start it again to go on.")
+    return 0 if is_done else FAILURE_EXIT_CODE

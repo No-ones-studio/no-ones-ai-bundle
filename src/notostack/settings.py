@@ -20,7 +20,8 @@ LOCK_FILENAME = "settings.json.lock"
 FREE_FIRST, LOCAL_FIRST, FREE_ONLY, LOCAL_ONLY = ORDERS = ("free-first", "local-first", "free-only", "local-only")
 CHOICE, ORDER, NUMBER, SWITCH, TEXT, NAMES, COMMAND = "choice", "order", "number", "switch", "text", "names", "command"
 MODEL_NAME = re.compile(r"[^\s\"'\\]+")
-MODELS, LOCAL, SESSIONS, LIMITS = "models", "local model", "Claude Code sessions", "time and other limits"
+MODELS, LOCAL, SESSIONS, TAKEOVER, LIMITS = (
+    "models", "local model", "Claude Code sessions", "when an agent fails (notostack work)", "time and other limits")
 
 
 class SettingsError(ValueError):
@@ -90,6 +91,14 @@ SETTINGS = (
             minimum=1, maximum=55),
     Setting("handoff-at", SESSIONS, NUMBER, 0, "Also hand off to a new session at this many tokens",
             "0: only after an idle break.", minimum=0, maximum=1_000_000),
+    Setting("takeovers", TAKEOVER, NUMBER, 3, "How often another agent or model goes on with a failed job",
+            "0: nobody takes over.", minimum=0, maximum=10),
+    Setting("takeover-model", TAKEOVER, CHOICE, "auto", "Claude model for `notostack work`",
+            "auto: a small model reads the job and chooses, and after a failure a stronger one goes on. A name: only that "
+            "model.", (("auto", "chosen by the job"), ("haiku", "the cheapest"), ("sonnet", "in between"),
+                       ("opus", "the strongest"))),
+    Setting("turn-seconds", TAKEOVER, NUMBER, 1_800, "Time for one agent before the other goes on",
+            "", minimum=60, maximum=86_400, is_advanced=True),
     Setting("patience-seconds", LIMITS, NUMBER, 45, "Wait for a free model to begin while another one is ready",
             "", minimum=5, maximum=600, is_advanced=True),
     Setting("answer-seconds", LIMITS, NUMBER, 180, "Wait for a model to begin when no other one is ready",

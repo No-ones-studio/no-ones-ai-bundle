@@ -228,6 +228,7 @@ notostack settings --json               # for other programs
 | `handoff-at` | 0 (off) | also hand off at this many tokens |
 | `spread`, `skip-models`, `check-days` | on, none, 7 | spreading over the providers, models never to use, how often `install` tests the free ones |
 | `local-server`, `local-port`, `gateway-port` | `auto`, 0, 4000 | which program serves the local models, and the ports |
+| `takeovers`, `takeover-model`, `turn-seconds` | 3, `auto`, 1800 | `notostack work`: how often another agent goes on, which Claude model it gets, and the time for one turn |
 | `patience-seconds`, `answer-seconds`, `whole-answer-seconds`, `rest-seconds`, `delegate-seconds`, `run-tiers` | 45, 180, 300, 300, 540, 3 | time limits and retries |
 
 - **A local model as leader** has to plan, use tools and check results. When you choose one, the screen offers a short test with five questions. A 4B model failed our test project as leader (23 of 64 checks), and did fine as helper. The test gives a hint; the choice stays yours.
@@ -295,6 +296,23 @@ Start in either one. `cooperate` puts a short note in both agents' instructions:
 - **Limits:** the task needs a git repository with a commit. A run is stopped after 540 seconds (`--timeout`). A handed-over agent cannot hand work on. When Claude Code's limit is reached, `delegate` fails and says so; the agents do not switch by themselves.
 - No saving has been measured.
 
+### One job that does not stop when one agent fails
+
+```
+notostack work --check "python3 -m unittest" "Build the app in SPEC.md"
+notostack work "Rename the config module and repair every import"
+```
+
+`notostack work` gives the job to one agent, checks the result, and lets another agent or a stronger model go on until it is right:
+
+1. **Who begins:** a small Claude model (Haiku) reads the job and chooses Hermes with free or local models, or Claude Code with Haiku, Sonnet or Opus. `--first hermes` or `--first claude-code` decides it yourself.
+2. **Is it done?** Your `--check` command decides, for example the tests. An agent that only says so is not believed. Without `--check`, another turn compares the job with the files and repairs what is missing.
+3. **If not:** when the agent failed, ran out of time or left the check failing, the next one starts from the files that are there and is told what went wrong. It is never the one that just failed: Claude Code repairs after Hermes, a stronger Claude model after a weaker one, and Hermes goes on when your Claude plan is used up. With Hermes alone, it starts a new session.
+
+- **Limits:** at most 3 takeovers (`takeovers`), 30 minutes for each turn (`turn-seconds`). `takeover-model` fixes the Claude model. The exit code is 0 only when the job is done.
+- **Unlike `delegate`, it works in your directory**, unattended. Hermes can run commands with your rights, as in any `hermes -z`. Claude Code may edit files and run your check. Commit your own work first.
+- Claude Code's turns and the choices count against your plan.
+
 ### Ponytail, Caveman and the handoff skill
 
 ```
@@ -355,7 +373,7 @@ The ledger is `<home>/ledger.json` (`schema_version` 2; a version 1 ledger is re
 
 Free models are remote. notostack sends nothing to one unless you said yes for the project. It asks once per project, names the providers and what they do with your data, and remembers both yes and no:
 
-- **When it asks:** in a terminal, during `install` and `keys`, at the first `run` or `delegate`, and when you start Hermes. Only if the gateway and a free model with a key are there. Enter means "not now", and it asks again next time.
+- **When it asks:** in a terminal, during `install` and `keys`, at the first `run`, `delegate` or `work`, and when you start Hermes. Only if the gateway and a free model with a key are there. Enter means "not now", and it asks again next time.
 - **What the answer covers:** the git repository you are in and all folders below it, or the folder itself when it is not in a repository. For your home folder it never asks, and the answer there is no.
 - **Agents are not asked.** Without a terminal, as for an agent or a script, the answer is no until you give one, and the message says how. The Hermes desktop app and Codex CLI do not show the question either.
 - **To give or change the answer:** `notostack free yes` or `notostack free no` in the project, in a terminal. `notostack free` shows it. This is a guard against mistakes, not against a program that sets out to get around it.

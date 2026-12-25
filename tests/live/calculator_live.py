@@ -377,6 +377,30 @@ def one_run(name, project, logs, is_free, lead):
     return result
 
 
+def work_run(project, logs, is_free):
+    """`notostack work`: Hermes begins, and whoever is chosen goes on until the visible check succeeds."""
+    make_project(project)
+    logs.mkdir(parents=True)
+    names = ["README.md", "calc/__main__.py", *(f"tests/test_{module}.py" for module in ("engine", "units", "history", "cli"))]
+    check = f"ls {' '.join(names)} && python3 -m unittest discover -s tests -t ."
+    with FreeModels(project, is_free):
+        found = run_agent(["notostack", "work", "--json", "--first", "hermes", "--check", check, "-"], project,
+                          "Build the app in SPEC.md in this directory. Every point of it counts.", logs / "work.log", 4 * RUN_SECONDS)
+    try:
+        said = json.loads(found["text"])
+    except ValueError:
+        said = {"is_done": False, "turns": []}
+    return {"run": "work", "free_models": is_free, "seconds": found["seconds"], **said, "score": score(project, CHECKS)}
+
+
+def show_work(result):
+    print(f"\n## work: {'done' if result['is_done'] else 'NOT done'} in {result['seconds']} s")
+    for turn in result["turns"]:
+        print({key: value for key, value in turn.items() if key != "text"})
+    print("score:", result["score"]["parts"], result["score"]["own_tests"])
+    print("\n".join(result["score"]["failed"]))
+
+
 def verdict(result):
     """What has to be true for a pass, by name."""
     found = {"every hidden check passes": not result["score"]["failed"],
@@ -414,7 +438,7 @@ def show(result):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--run", action="append", choices=tuple(PROMPTS))
+    parser.add_argument("--run", action="append", choices=(*PROMPTS, "work"))
     parser.add_argument("--free", action="store_true", help="list the project for free models while it runs")
     parser.add_argument("--hermes-model", metavar="MODEL", help="a gateway model for the lead (default: Hermes's own default)")
     args = parser.parse_args()
@@ -423,6 +447,12 @@ def main():
     for name in args.run or PROMPTS:
         stamp = f"{name}-{time.strftime('%Y%m%d-%H%M%S')}"
         # A folder of its own, so that an agent that lists the parent does not find the solution of another run.
+        if name == "work":
+            result = work_run(base / stamp / "calculator", base / f"{stamp}-logs", args.free)
+            (base / f"{stamp}.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            show_work(result)
+            is_passed = is_passed and result["is_done"] and not result["score"]["failed"]
+            continue
         result = one_run(name, base / stamp / "calculator", base / f"{stamp}-logs", args.free, args.hermes_model)
         result["verdict"] = verdict(result)
         (base / f"{stamp}.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
