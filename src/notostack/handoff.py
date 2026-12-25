@@ -6,9 +6,10 @@ notostack's own handoff-move. Also sets ``autoCompactWindow``. What the user alr
 """
 
 import shutil
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from notostack.claude_hooks import SETTINGS_FILENAME, missing_claude_message
 from notostack.consent import Ask, Clock, Write, grant_consent
@@ -17,6 +18,7 @@ from notostack.gateway import GatewayError, Run
 from notostack.jsonkey import parse_object, remove_json_key_in_file, set_json_key_in_file
 from notostack.manifest import JsonKey, Manifest, ToolEntry, read_manifest, update_manifest
 from notostack.registry import ToolSpec
+from notostack.settings import DEFAULTS, read
 
 TOOL = "auto-handoff"
 MOVE_PLUGIN = "handoff-move"
@@ -25,7 +27,10 @@ MARKETPLACE = "notostack"
 DIRNAME = "handoff"
 SHIPPED = Path(__file__).with_name("data") / DIRNAME
 WINDOW_KEY = "autoCompactWindow"
-WINDOW_TOKENS = 300_000
+WINDOW_TOKENS: int = DEFAULTS["compact-at"]
+WINDOW_SETTING = "compact-at"
+LEFT_ALONE = "not changed: "
+PLUGIN_SETTINGS = {"idle-minutes": (TOOL, "minutes"), "handoff-at": (MOVE_PLUGIN, "context_tokens")}
 
 
 class HandoffError(Exception):
@@ -90,7 +95,15 @@ def _remove_plugins(claude_command: str, run: Run) -> None:
     run([claude_command, "plugin", "marketplace", "remove", MARKETPLACE])  # also uninstalls its plugins
 
 
-def _install_plugins(target: Path, plugins: Sequence[str], run: Run, is_refresh: bool) -> None:
+def _options(name: str, settings: Mapping[str, Any], changed: Collection[str]) -> list[str]:
+    """What `claude plugin install` is told about the settings that belong to this plugin."""
+    return [part for setting, (plugin, option) in PLUGIN_SETTINGS.items() if plugin == name and setting in changed
+            for part in ("--config", f"{option}={settings[setting]}")]
+
+
+def _install_plugins(
+    target: Path, plugins: Sequence[str], run: Run, is_refresh: bool, settings: Mapping[str, Any] = DEFAULTS,
+) -> None:
     if not plugins:
         return
     command = _claude()
@@ -100,7 +113,8 @@ def _install_plugins(target: Path, plugins: Sequence[str], run: Run, is_refresh:
     try:
         run([command, "plugin", "marketplace", "add", str(target.resolve())])  # a relative a/b would be read as a GitHub repo
         for name in plugins:
-            run([command, "plugin", "install", f"{name}@{MARKETPLACE}"])
+            changed = [key for key in PLUGIN_SETTINGS if settings[key] != DEFAULTS[key]]
+            run([command, "plugin", "install", f"{name}@{MARKETPLACE}", *_options(name, settings, changed)])
     except BaseException:
         if is_refresh:
             raise  # the plugins from the earlier install still work: leave them
@@ -127,13 +141,13 @@ def install(
     with_consent, granted = grant_consent(manifest, spec, accepted=accepted, ask=ask, write=write, clock=clock)
     if not granted:
         return False
-    target, settings = home / DIRNAME, claude / SETTINGS_FILENAME
+    target, settings, chosen = home / DIRNAME, claude / SETTINGS_FILENAME, read(home)
     had_plugins = previous is not None and str(target) in previous.files_touched
-    _install_plugins(target, wanted.plugins, run, is_refresh=had_plugins)
+    _install_plugins(target, wanted.plugins, run, is_refresh=had_plugins, settings=chosen)
     owns_plugins = wanted.plugins or had_plugins
     owns_window = wanted.sets_window or bool(previous and previous.json_keys)
     if wanted.sets_window:
-        set_json_key_in_file(settings, WINDOW_KEY, WINDOW_TOKENS)
+        set_json_key_in_file(settings, WINDOW_KEY, chosen[WINDOW_SETTING])
     entry = replace(
         next(e for e in with_consent.tools if (e.tool, e.pinned_version) == (spec.tool, spec.pinned_version)),
         files_touched=(*((str(target),) if owns_plugins else ()), *((str(settings),) if owns_window else ())),
@@ -141,6 +155,33 @@ def install(
     )
     update_manifest(home, lambda m: replace(m, tools=(*(e for e in m.tools if e.tool != TOOL), entry)))
     return True
+
+
+def apply_settings(
+    home: Path, claude: Path, before: Mapping[str, Any], after: Mapping[str, Any], run: Run,
+) -> list[str]:
+    """Bring a changed setting into an installed handoff. Returns what was done, and with LEFT_ALONE in front what was
+    not: a window or a plugin that the user has set up without notostack."""
+    entry, done = _entry(read_manifest(home)), []
+    changed = [name for name in (WINDOW_SETTING, *PLUGIN_SETTINGS) if before[name] != after[name]]
+    if entry is None:
+        return [f"{LEFT_ALONE}{name} waits until you install the idle handoff: notostack install --only {DIRNAME}"
+                for name in changed]
+    if WINDOW_SETTING in changed:
+        path = claude / SETTINGS_FILENAME
+        if entry.json_keys and _settings(claude).get(WINDOW_KEY) == before[WINDOW_SETTING]:
+            set_json_key_in_file(path, WINDOW_KEY, after[WINDOW_SETTING])
+            done.append(f"{WINDOW_KEY} in {path}")
+        else:
+            done.append(f"{LEFT_ALONE}{WINDOW_KEY} in {path} is your own; change it there")
+    for name in PLUGINS:
+        options = _options(name, after, changed)
+        if options and str(home / DIRNAME) in entry.files_touched and not _is_elsewhere(name, _settings(claude), claude):
+            run([_claude(), "plugin", "install", f"{name}@{MARKETPLACE}", *options])
+            done.append(f"the options of {name} (restart open Claude Code sessions)")
+        elif options:
+            done.append(f"{LEFT_ALONE}{name} is your own copy; change it there: /plugin configure {name}")
+    return done
 
 
 def uninstall(home: Path, run: Run) -> list[str]:
@@ -158,7 +199,7 @@ def uninstall(home: Path, run: Run) -> list[str]:
                         f"claude plugin marketplace remove {MARKETPLACE}")
     for owned in entry.json_keys:
         path = Path(owned.path)
-        if path.exists() and parse_object(path.read_bytes().decode("utf-8")).get(owned.key) == WINDOW_TOKENS:
+        if path.exists() and parse_object(path.read_bytes().decode("utf-8")).get(owned.key) == read(home)[WINDOW_SETTING]:
             remove_json_key_in_file(path, owned.key)
     if target.exists():
         shutil.rmtree(target)

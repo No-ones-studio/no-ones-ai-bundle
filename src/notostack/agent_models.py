@@ -1,47 +1,76 @@
-"""Give Codex CLI and Hermes the gateway's models, as an extra choice beside the ones they have.
+"""Give Codex CLI and Hermes the gateway's models.
 
 Each gets files of its own, which only notostack writes: a Codex profile (`codex --profile notostack`) and a
-Hermes provider plugin (`hermes chat --provider notostack -m MODEL`). The user's config.toml and config.yaml are
-never opened, so uninstall is deleting the files. Both ask ``gateway_key`` for the key at each start, so no key
-is written into them.
+Hermes provider plugin (`hermes chat --provider notostack -m MODEL`). Both ask ``gateway_key`` for the key, so no key is
+written into them. The user's config.toml and config.yaml are never opened. A Hermes that has no provider of its own also
+gets ours as its default, through its own `hermes config` command; ``<home>/hermes-default.json`` keeps what was there.
 """
 
 import json
 import shutil
+import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from notostack.agents import AGENTS, CODEX, HERMES
-from notostack.catalog import LOCAL_TIER, Model
-from notostack.gateway import AGENT_CONTEXT_TOKENS, HOST, PORT, TOOL, is_agent_sized, rotating_model
+from notostack.catalog import FOUND_FILENAME, LOCAL_TIER, Model
+from notostack.fileio import atomic_write_text
+from notostack.gateway import (
+    AGENT_CONTEXT_TOKENS,
+    HELPER_MODEL,
+    HOST,
+    TOOL,
+    auto_model,
+    helper_model,
+    is_agent_sized,
+    rotating_model,
+)
+from notostack import free_cli
+from notostack.free_models import QUESTIONS
 from notostack.gateway_key import HOME_FLAG, MODULE
 from notostack.manifest import Manifest, OwnedBlock, update_manifest
 from notostack.markers import HASH_STYLE, upsert_block
 from notostack.router import FREE_TIER
+from notostack.settings import DEFAULTS, read
 from notostack.textfile import write_user_file
 
 BLOCK_ID = "gateway-models"
 PROVIDER = "notostack"
 KEY_ENV = "NOTOSTACK_GATEWAY_KEY"
-BASE_URL = f"http://{HOST}:{PORT}/v1"
-KEY_TIMEOUT_SECONDS = 10
+QUESTION_TIMEOUT_SECONDS = 120  # nobody at the terminal: go on without an answer
+KEY_TIMEOUT_SECONDS = 60  # the first call after a reboot starts the gateway
 CODEX_PROFILE = f"{PROVIDER}.config.toml"
 HERMES_PLUGIN = Path("plugins", "model-providers", PROVIDER)
+HERMES_CHOICE = Path("plugins", PROVIDER)  # lets the agent choose a model for each subagent
 SUPPORTED = (CODEX, HERMES)
+DEFAULT_FILENAME = "hermes-default.json"
+DEFAULT_KEYS = ("model.provider", "model.default", "model.base_url")
+BACKEND_KEY, NO_BACKEND = "delegation.backend", "default"  # Hermes 0.22.5 and newer has it, an older one prints nothing
+SUBAGENT_KEYS = ("delegation.provider", "delegation.model")  # unset: a subagent runs on the model of its parent
+SHORTENING_KEY = "compression.prepare_ahead"  # Hermes 1.1.1 ends its turn when a request outgrows the model meanwhile
+NO_PROVIDER = (None, "auto")  # what Hermes has until its user picks one
+HERMES_TIMEOUT_SECONDS = 120
 
 
 class AgentModelsError(Exception):
     pass
 
 
-def gateway_models(catalog: Sequence[Model]) -> list[Model]:
-    """The gateway's models that can hold an agent's work: the local ones, the rotating one, then each free one."""
+def _base_url(home: Path) -> str:
+    return f"http://{HOST}:{read(home)['gateway-port']}/v1"
+
+
+def gateway_models(catalog: Sequence[Model], settings: Mapping[str, Any] = DEFAULTS) -> list[Model]:
+    """The gateway's models that can hold an agent's work. The first is the default: the one that tries them all if there
+    is one, then the local ones, the rotating one, each free one and the one for subagents."""
     fitting = [m for m in catalog if m.provider == TOOL and is_agent_sized(m)]
-    rotating = rotating_model(catalog)
-    return [*(m for m in fitting if m.tier == LOCAL_TIER), *([rotating] if rotating else []),
-            *(m for m in fitting if m.tier == FREE_TIER)]
+    auto, rotating = auto_model(catalog, settings["lead"]), rotating_model(catalog)
+    helper = helper_model(catalog, settings["helpers"])
+    return [*([auto] if auto else []), *(m for m in fitting if m.tier == LOCAL_TIER), *([rotating] if rotating else []),
+            *(m for m in fitting if m.tier == FREE_TIER), *([helper] if helper else [])]
 
 
 def _text(value: str) -> str:
@@ -65,7 +94,7 @@ def codex_profile(home: Path, model: Model, python: str) -> str:
         "",
         f"[model_providers.{PROVIDER}]",
         'name = "notostack gateway"',
-        f"base_url = {_text(BASE_URL)}",
+        f"base_url = {_text(_base_url(home))}",
         'wire_api = "responses"',
         "",
         f"[model_providers.{PROVIDER}.auth]",
@@ -75,11 +104,16 @@ def codex_profile(home: Path, model: Model, python: str) -> str:
     ])
 
 
-def hermes_plugin(home: Path, model: Model, python: str) -> str:
+def hermes_plugin(home: Path, models: Sequence[Model], python: str) -> str:
+    model, names = models[0], "".join(f"{_text(m.id)}, " for m in models)
     command = ", ".join(map(_text, _key_command(home, python)))
+    question = ", ".join(map(_text, [python, "-I", "-m", free_cli.MODULE, HOME_FLAG, str(home)]))
+    windows = json.dumps({m.id: m.context_tokens for m in models if m.context_tokens}, ensure_ascii=False)
     return f'''# hermes chat --provider {PROVIDER} -m MODEL
 import os
 import subprocess
+import sys
+import threading
 from importlib.util import find_spec
 
 from providers import register_provider
@@ -96,6 +130,9 @@ def gateway_key(cwd):
         return ""
 
 
+WINDOWS = {windows}
+
+
 class Gateway(ProviderProfile):
     def resolve_api_key_secret(self):
         # Hermes 1.x serves every project from one process, so its own directory says nothing about the session.
@@ -106,7 +143,21 @@ class Gateway(ProviderProfile):
             cwd = ""
         return gateway_key(cwd or NO_PROJECT), "{PROVIDER}"
 
+    def get_model_context_length(self, model):
+        # Else Hermes takes the window of whatever the gateway lists: outside listed projects, a local model's.
+        return WINDOWS.get(model) or WINDOWS.get((model or "").partition(":")[0])  # notostack-helper:MODEL
 
+
+def ask_about_free_models():
+    """Hermes loads this before it draws its screen, so the user can be asked once per project here."""
+    try:
+        if sys.stdin.isatty() and sys.stdout.isatty() and threading.current_thread() is threading.main_thread():
+            subprocess.run([{question}], timeout={QUESTION_TIMEOUT_SECONDS})
+    except (AttributeError, OSError, ValueError, subprocess.SubprocessError):
+        pass
+
+
+ask_about_free_models()
 NO_PROJECT = os.path.abspath(os.sep)
 if not hasattr(ProviderProfile, "resolve_api_key_secret"):  # Hermes 0.x asks for no key: it reads the environment
     is_shared = find_spec("hermes_cli.gateway_chat_startup") is not None
@@ -119,10 +170,10 @@ if not hasattr(ProviderProfile, "resolve_api_key_secret"):  # Hermes 0.x asks fo
 register_provider(Gateway(
     name="{PROVIDER}",
     display_name="notostack gateway",
-    description="Local and free models (start it with: notostack gateway start)",
+    description="Local and free models (they need the gateway: notostack gateway start)",
     env_vars=("{KEY_ENV}",),
-    base_url="{BASE_URL}",
-    fallback_models=({_text(model.id)},),
+    base_url="{_base_url(home)}",
+    fallback_models=({names.rstrip()}),
     default_aux_model={_text(model.id)},
 ))'''
 
@@ -133,11 +184,107 @@ version: 1.0.0
 description: Local and free models through the notostack gateway"""
 
 
-def _contents(agent: str, root: Path, home: Path, model: Model, python: str) -> dict[Path, str]:
+FINAL_CHECK = """[notostack] Before you end, check your work once:
+1. Read the task again, and the file it points to (a SPEC, an issue). Look that every file it names exists in the project folder.
+2. In the project folder, run every command it names, and all tests.
+3. For each rule that refuses or limits something, try a normal, an edge and a wrong input.
+Repair what is missing or wrong. Then give your final answer again, in full."""
+OUTSIDE_PROJECT = """These files are outside the project folder {root}. Unless the user asked for that place, move them into it:
+{files}"""
+
+
+def hermes_choice(home: Path) -> str:
+    return f'''# Lets Hermes's agent choose a model for each subagent. The list is from: notostack models --check
+# It also asks a model of the gateway to check its work once before it ends (`notostack settings final-check`).
+import json
+import os
+
+from agent.delegation_provider import DelegationProvider
+
+FOUND = {_text(str(home / FOUND_FILENAME))}
+SHOWN = 10
+IS_CHECKED = {read(home)["final-check"]}
+CHECK = {_text(FINAL_CHECK)}
+OUTSIDE = {_text(OUTSIDE_PROJECT)}
+
+
+def found():
+    try:
+        with open(FOUND, encoding="utf-8") as handle:
+            models = [item for item in json.load(handle)["models"] if item["tools"]]
+        return {{item["model"]["id"]: item for item in models[:SHOWN]}}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {{}}
+
+
+class Choice(DelegationProvider):
+    @property
+    def name(self):
+        return "{PROVIDER}"
+
+    @property
+    def display_name(self):
+        return "notostack"
+
+    @property
+    def summary(self):
+        return "The agent picks a free or local model for each subagent (notostack gateway)."
+
+    def task_parameters(self, config):
+        return {{"run_on": {{"type": "string", "enum": ["any", *found()], "description": (
+            "The model for this subagent. Leave it out or say any for simple parts. For a hard part take one that is "
+            "strong in the test, and give parallel parts models of different providers.")}}}}
+
+    def description(self, config):
+        lines = [f"- {{name}}: {{item['score']}} of {len(QUESTIONS)} in the test, {{item['seconds']:.0f}} s, provider "
+                 f"{{item['model']['secret']}}" for name, item in found().items()]
+        return "\\n".join(["Models for run_on. All are free. When one is busy or not allowed in this project, another one "
+                          "takes over by itself.", "- any: a local model if it is not at work, else a free one", *lines])
+
+    def route_task(self, task, config):
+        chosen = task.get("run_on")
+        model = f"{HELPER_MODEL}:{{chosen}}" if chosen in found() else "{HELPER_MODEL}"
+        return {{"provider": "{PROVIDER}", "model": model, "label": chosen or "any"}}
+
+
+def project():
+    try:
+        from agent.runtime_cwd import scoped_session_cwd
+        return os.path.realpath(scoped_session_cwd() or "") if scoped_session_cwd() else ""
+    except Exception:
+        return ""
+
+
+def check(model="", attempt=0, changed_paths=(), **_):
+    if attempt or not (model or "").startswith("{PROVIDER}-"):
+        return None
+    root, text = project(), CHECK
+    outside = [path for path in changed_paths or () if root and os.path.isabs(path) and os.path.exists(path)
+               and not os.path.realpath(path).startswith(root + os.sep)]
+    if outside:
+        text += "\\n\\n" + OUTSIDE.format(root=root, files="\\n".join(f"- {{path}}" for path in outside))
+    return {{"action": "continue", "message": text}}
+
+
+def register(ctx):
+    ctx.register_delegation_provider(Choice())
+    if IS_CHECKED:
+        ctx.register_hook("pre_verify", check)'''
+
+
+HERMES_CHOICE_MANIFEST = f"""name: {PROVIDER}
+version: 1.0.0
+description: "The agent picks a free or local model of the notostack gateway for each subagent"
+kind: backend"""
+
+
+def _contents(agent: str, root: Path, home: Path, models: Sequence[Model], python: str) -> dict[Path, str]:
     if agent == CODEX:
-        return {root / CODEX_PROFILE: codex_profile(home, model, python)}
+        return {root / CODEX_PROFILE: codex_profile(home, models[0], python)}
     plugin = root / HERMES_PLUGIN
-    return {plugin / "__init__.py": hermes_plugin(home, model, python), plugin / "plugin.yaml": HERMES_MANIFEST}
+    choice = root / HERMES_CHOICE
+    return {plugin / "__init__.py": hermes_plugin(home, models, python), plugin / "plugin.yaml": HERMES_MANIFEST,
+            choice / "__init__.py": hermes_choice(home), choice / "plugin.yaml": HERMES_CHOICE_MANIFEST}
 
 
 def _owned(manifest: Manifest) -> set[str]:
@@ -148,13 +295,13 @@ def plan(
     home: Path, agent: str, root: Path, catalog: Sequence[Model], manifest: Manifest, python: str = sys.executable,
 ) -> list[tuple[Path, str, str]]:
     """Each file with its text before and after. Raises when a file of that name is not notostack's."""
-    models = gateway_models(catalog)
+    models = gateway_models(catalog, read(home))
     if not models:
         raise AgentModelsError(
             f"models.json has no gateway model with room for {AGENTS[agent].label} (a context window of at least "
             f"{AGENT_CONTEXT_TOKENS} tokens); add one, for example with `notostack keys`")
     planned = []
-    for path, body in _contents(agent, root, home, models[0], python).items():
+    for path, body in _contents(agent, root, home, models, python).items():
         before = path.read_bytes().decode("utf-8") if path.exists() else ""
         after = upsert_block("", BLOCK_ID, body, HASH_STYLE)
         if path.exists() and str(path) not in _owned(manifest) and before != after:
@@ -178,14 +325,135 @@ def install(home: Path, agent: str, root: Path, catalog: Sequence[Model], python
     update_manifest(home, change)
 
 
+def has_hermes_command() -> bool:
+    return shutil.which(AGENTS[HERMES].command) is not None
+
+
+def _hermes(*args: str) -> str | None:
+    """What `hermes config` prints, or None when it reports an error, such as a key that is not set."""
+    return _run_hermes("config", *args)
+
+
+def _run_hermes(*args: str) -> str | None:
+    command = shutil.which("hermes")
+    if command is None:
+        raise AgentModelsError("the hermes command is not on PATH")
+    try:
+        done = subprocess.run([command, *args], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=HERMES_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise AgentModelsError(f"cannot run hermes {args[0]}: {type(exc).__name__}") from None
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def reload_hermes() -> str:
+    """After its files or settings changed. Hermes 1.x serves all windows from one background process that keeps the old
+    ones for ten minutes after the last window; it is stopped when nobody uses it. Returns what was done, or what is left to do."""
+    try:
+        service = _run_hermes("gateway", "service-status")
+        if service is not None and json.loads(service).get("installed"):
+            return "run `hermes gateway restart`: until then Hermes works as before"
+        if service is not None and _run_hermes("gateway", "stop") is not None:  # refuses while a session works
+            return "Hermes loads the change at its next start; its idle background process was stopped if there was one"
+    except (AgentModelsError, ValueError, AttributeError):
+        pass
+    return "close every open Hermes window and start Hermes again: until then it may work as before"
+
+
+def _set(key: str, value: str | None) -> None:
+    done = _hermes("unset", key) if value is None else _hermes("set", key, value)
+    if done is None and value is not None:
+        raise AgentModelsError(f"hermes config did not accept {key}")
+
+
+def _current() -> dict[str, str | None]:
+    return {key: _hermes("get", key) or None for key in (*DEFAULT_KEYS, *SUBAGENT_KEYS, BACKEND_KEY, SHORTENING_KEY)}
+
+
+def _saved_default(home: Path) -> dict | None:
+    path = home / DEFAULT_FILENAME
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+def plan_default(home: Path, catalog: Sequence[Model]) -> tuple[dict[str, str | None], dict[str, str | None]] | None:
+    """Hermes's default model settings before and after, or None when its user has chosen a provider or a model."""
+    before, saved, settings = _current(), _saved_default(home), read(home)
+    wanted = {"model.provider": PROVIDER, "model.default": gateway_models(catalog, settings)[0].id, "model.base_url": None,
+              BACKEND_KEY: before[BACKEND_KEY], SHORTENING_KEY: before[SHORTENING_KEY]}
+    is_ours = saved is not None and before["model.provider"] == PROVIDER and before["model.default"] == saved["set"]
+    if before[SHORTENING_KEY] == "true" and not (is_ours and SHORTENING_KEY in saved["before"]):  # not switched on again
+        wanted[SHORTENING_KEY] = "false"
+    helper, subagents = helper_model(catalog, settings["helpers"]), [before[key] for key in SUBAGENT_KEYS]
+    if helper and subagents in ([None, None], [PROVIDER, HELPER_MODEL]):
+        wanted |= {"delegation.provider": PROVIDER, "delegation.model": helper.id}
+        if before[BACKEND_KEY] in (NO_BACKEND, PROVIDER):
+            wanted[BACKEND_KEY] = PROVIDER if settings["agent-picks-model"] else NO_BACKEND
+    else:
+        wanted |= dict.fromkeys(SUBAGENT_KEYS) if subagents == [PROVIDER, HELPER_MODEL] else dict(zip(SUBAGENT_KEYS, subagents))
+    wanted = {key: wanted[key] for key in before}  # the same order, so that no change shows as none
+    return (before, wanted) if is_ours or before["model.provider"] in NO_PROVIDER else None
+
+
+def set_default(home: Path, catalog: Sequence[Model]) -> None:
+    planned = plan_default(home, catalog)
+    if planned is None:
+        return
+    before, after = planned
+    saved = _saved_default(home)
+    kept = {**before, **saved["before"]} if saved and before["model.provider"] == PROVIDER else before
+    atomic_write_text(home / DEFAULT_FILENAME, json.dumps({"set": after["model.default"], "before": kept}, indent=2) + "\n")
+    for key in ("model.provider", "model.default", *SUBAGENT_KEYS, SHORTENING_KEY):
+        if before[key] != after[key]:
+            _set(key, after[key])
+    if after[BACKEND_KEY] != before[BACKEND_KEY]:
+        _set_choice(after[BACKEND_KEY] == PROVIDER)
+    if _hermes("get", "model.base_url"):  # the address of the provider before
+        _set("model.base_url", None)
+
+
+def _set_choice(is_on: bool) -> None:
+    """The plugin first when switching on, last when switching off: Hermes starts no subagent on a missing backend."""
+    steps = [("plugins", "enable", PROVIDER, "--no-allow-tool-override"), ("config", "set", BACKEND_KEY, PROVIDER)] if is_on else [
+        ("config", "unset", BACKEND_KEY), ("plugins", "disable", PROVIDER)]
+    for step in steps:
+        if _run_hermes(*step) is None:
+            if is_on:
+                _run_hermes("config", "unset", BACKEND_KEY)
+            raise AgentModelsError(f"hermes {' '.join(step)} failed")
+
+
+def restore_default(home: Path) -> list[str]:
+    """Put back what Hermes had; a provider that its user has chosen since stays. Returns warnings."""
+    saved = _saved_default(home)
+    if saved is None:
+        return []
+    try:
+        if _hermes("get", "model.provider") == PROVIDER:
+            for key in DEFAULT_KEYS:  # the provider first: setting it can clear the address
+                _set(key, saved["before"][key])
+        # These are undone in any case: Hermes starts no subagent on a provider or a backend that is gone.
+        if _hermes("get", BACKEND_KEY) == PROVIDER:
+            _set_choice(False)
+        if saved["before"].get(SHORTENING_KEY) == "true" and _hermes("get", SHORTENING_KEY) == "false":
+            _set(SHORTENING_KEY, None)
+        if [_hermes("get", key) for key in SUBAGENT_KEYS] == [PROVIDER, HELPER_MODEL]:
+            for key in SUBAGENT_KEYS:
+                _set(key, None)
+    except AgentModelsError as exc:
+        return [f"Hermes still has notostack as its provider ({exc}); choose another one with: hermes model"]
+    (home / DEFAULT_FILENAME).unlink()
+    return []
+
+
 def remove_leftovers(manifest: Manifest) -> None:
     """After the files are gone: Python's cache in the Hermes plugin directory, and directories left empty."""
     for block in manifest.blocks:
         directory = Path(block.path).parent
-        if block.block_id != BLOCK_ID or directory.parts[-3:] != HERMES_PLUGIN.parts:
+        plugin = next((p for p in (HERMES_PLUGIN, HERMES_CHOICE) if directory.parts[-len(p.parts):] == p.parts), None)
+        if block.block_id != BLOCK_ID or plugin is None:
             continue
         shutil.rmtree(directory / "__pycache__", ignore_errors=True)
-        for empty in (directory, *list(directory.parents)[:2]):
+        for empty in (directory, *list(directory.parents)[:len(plugin.parts) - 1]):
             try:
                 empty.rmdir()
             except OSError:

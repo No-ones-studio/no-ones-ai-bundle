@@ -4,20 +4,24 @@ import asyncio
 import io
 import json
 import os
+import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 from helpers_routing import model
-from notostack import gateway, gateway_key, gateway_launcher
+from notostack import gateway, gateway_key, gateway_launcher, gateway_resume
 from notostack.free_tier import allow_project
 from notostack.gateway import GatewayError, gateway_dir, render_config, served_models, status
 from notostack.gateway_launcher import Guard, Rotation
+from notostack.settings import save
 from test_gateway import POSIX_ONLY, LifecycleTests
 
 MASTER, LOCAL = "sk-master", "sk-local"
+AUTO, HELPER = gateway.AUTO_MODEL, gateway.HELPER_MODEL
 MODELS = [
     {"id": "qwen", "local": True, "context_tokens": 65536},
     {"id": "groq", "local": False, "context_tokens": None},
@@ -25,10 +29,12 @@ MODELS = [
 CHAT = "/v1/chat/completions"
 
 
-def guard(app, ids=("groq",), path=None, clock=lambda: 0, seconds=5):
+def guard(app, ids=("groq",), path=None, clock=lambda: 0, seconds=5, check=None):
     rotation = Rotation(list(ids), path or os.devnull + "/none", clock)
-    models = [*MODELS, *({"id": i, "local": False, "context_tokens": None} for i in ids if i != "groq")]
-    return Guard(app, MASTER, LOCAL, models, "notostack-free", rotation, seconds)
+    models = [*MODELS, *({"id": i, "local": False, "context_tokens": None} for i in ids if i != "groq"),
+              {"id": AUTO, "local": True, "context_tokens": 65536},
+              {"id": HELPER, "local": True, "context_tokens": 65536}]
+    return Guard(app, MASTER, LOCAL, models, "notostack-free", rotation, seconds, AUTO, ["home"], HELPER, check)
 
 
 class RotationTests(unittest.TestCase):
@@ -39,7 +45,7 @@ class RotationTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.home = Path(directory.name)
         gateway_dir(self.home).mkdir()
-        self.now, self.asked, self.replies = 1000.0, [], {}
+        self.now, self.asked, self.replies, self.delay, self.errors = 1000.0, [], {}, 0, {}
         self.guard = guard(self.app, ("a", "b", "c"), str(gateway_dir(self.home) / gateway.ROTATION_FILENAME),
                            lambda: self.now, 0.2)
 
@@ -51,16 +57,18 @@ class RotationTests(unittest.TestCase):
         status = self.replies.get(name, 200)
         if status is None:
             await asyncio.sleep(60)
+        await asyncio.sleep(self.delay if status == 200 else 0)
         if status == "crash":
             raise RuntimeError("upstream")
         headers = [(b"Retry-After", b"7")] if status == 429 else []
         await send({"type": "http.response.start", "status": status, "headers": headers})
-        await send({"type": "http.response.body", "body": f"{name} ".encode(), "more_body": True})
+        said = self.errors.get(name, f"{name} ") if status != 200 else f"{name} "
+        await send({"type": "http.response.body", "body": said.encode(), "more_body": True})
         await send({"type": "http.response.body", "body": b"end"})
 
-    def ask(self, model="notostack-free", key=MASTER):
+    def ask(self, model="notostack-free", key=MASTER, **more):
         self.asked, sent = [], []
-        body = json.dumps({"model": model}).encode()
+        body = json.dumps({"model": model, **more}).encode()
 
         async def receive():
             return {"type": "http.request", "body": body, "more_body": False}
@@ -113,7 +121,23 @@ class RotationTests(unittest.TestCase):
             self.assertEqual(self.ask(), (404, b"a end"))
             self.assertEqual(self.health()["b"].retry_at, 1007.0)
             self.ask()
-        self.assertEqual(self.asked, ["b", "a", "c"])
+        self.assertEqual(self.asked, ["b", "c", "a"])
+
+    def test_a_days_limit_rests_the_model_until_it_ends(self):
+        self.replies, self.errors = {"a": 429}, {"a": json.dumps({"error": {"message": '{"retryDelay": "52000s"}'}})}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(self.ask(), (200, b"b end"))
+        self.assertEqual({name: health.retry_at for name, health in self.health().items()}, {"a": 53000.0, "b": 0})
+
+    def test_a_limit_for_all_free_models_of_a_provider_rests_them_all(self):
+        self.guard._rotation._facts = {"a": {"provider": "one"}, "b": {"provider": "one"}, "c": {"provider": "two"}}
+        reset = str(int((time.time() + 7200) * 1000))
+        limit = {"message": "Rate limit exceeded: free-models-per-day", "metadata": {"headers": {"X-RateLimit-Reset": reset}}}
+        self.replies, self.errors = {"a": 429}, {"a": json.dumps({"error": {"message": json.dumps(limit)}})}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual((self.ask(), self.asked), ((200, b"c end"), ["a", "c"]))
+        for name in "ab":
+            self.assertAlmostEqual(self.health()[name].retry_at, self.now + 7200, delta=5)
 
     def test_a_bad_request_rests_nobody(self):
         self.replies = {"a": 400, "b": 400, "c": 400}
@@ -135,8 +159,238 @@ class RotationTests(unittest.TestCase):
     def test_the_local_key_cannot_use_the_rotating_model(self):
         self.assertEqual((self.ask(key=LOCAL)[0], self.asked), (403, []))
 
+    def test_the_automatic_model_tries_the_free_ones_and_then_the_local_ones(self):
+        self.assertEqual((self.ask(AUTO), self.asked), ((200, b"a end"), ["a"]))
+        self.replies = {"a": 500, "b": 404, "c": 429}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual((self.ask(AUTO), self.asked), ((200, b"home end"), ["a", "b", "c", "home"]))
+        self.assertEqual(self.health()["home"].served, 1)
+
+    def test_the_automatic_model_prefers_a_local_model_to_a_free_one_that_rests(self):
+        self.replies = {"a": 500, "b": 500}
+        with redirect_stderr(io.StringIO()):
+            self.ask()
+        self.replies = {"c": 500}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual((self.ask(AUTO), self.asked), ((200, b"home end"), ["c", "home"]))
+            self.assertEqual((self.ask(AUTO), self.asked), ((200, b"home end"), ["home"]))
+            self.replies = {"home": 500}
+            self.assertEqual((self.ask(AUTO), self.asked), ((200, b"a end"), ["home", "a"]))
+
+    def test_a_streamed_request_leaves_a_slow_model_while_another_is_ready(self):
+        self.guard._patience, self.guard._answer_seconds = 0.05, 1
+        self.replies = {"a": None}
+        started = time.monotonic()
+        self.assertEqual((self.ask(stream=True), self.asked), ((200, b"b end"), ["a", "b"]))
+        self.assertLess(time.monotonic() - started, 0.8)
+        self.assertEqual(self.health()["a"].retry_at, self.now + 300)
+
+    def test_the_last_ready_model_and_a_request_without_streaming_get_the_full_time(self):
+        self.guard._patience, self.guard._answer_seconds = 0.01, 5
+        self.delay = 0.2
+        self.replies = {"a": 404, "b": 404}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual((self.ask(stream=True), self.asked), ((200, b"c end"), ["a", "b", "c"]))
+        self.now += 10_000
+        self.replies = {}
+        self.assertEqual((self.ask(), self.asked), ((200, b"c end"), ["c"]))
+
+    def talk(self, name, model="notostack-free", key=MASTER):
+        self.ask(model, key, messages=[{"role": "system", "content": "s"}, {"role": "user", "content": name}])
+        return self.asked
+
+    def test_conversations_side_by_side_use_different_providers_and_keep_their_model(self):
+        self.guard._rotation._facts = {"a": {"provider": "one", "score": 5}, "b": {"provider": "one", "score": 4},
+                                       "c": {"provider": "two", "score": 4}}
+        self.assertEqual([self.talk(name) for name in ("lead", "first", "lead", "first")], [["a"], ["c"], ["a"], ["c"]])
+        self.now += 121
+        self.assertEqual(self.talk("later"), ["a"], "conversations that ended no longer count")
+        self.replies = {"a": 500}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(self.talk("lead"), ["a", "c"])
+        self.assertNotIn("a", self.talk("lead"), "it stays with the model that answered")
+
+    def test_the_better_and_then_the_faster_model_comes_first(self):
+        self.guard._rotation._facts = {"a": {"score": 3, "seconds": 1}, "b": {"score": 5, "seconds": 9}, "c": {"score": 5, "seconds": 2}}
+        self.assertEqual(self.guard._rotation.order(), ["c", "b", "a"])
+
+    def test_a_second_subagent_does_not_wait_for_the_busy_local_model(self):
+        self.assertEqual([self.talk(name, HELPER) for name in ("one", "two", "one", "two")], [["home"], ["a"], ["home"], ["a"]])
+        self.assertEqual(self.talk("three", HELPER, LOCAL), ["home"], "without free models it waits")
+
+    def test_a_subagents_chosen_model_comes_first_and_the_others_step_in(self):
+        self.assertEqual(self.talk("one", f"{HELPER}:b"), ["b"])
+        self.replies = {"b": 500}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(self.talk("one", f"{HELPER}:b"), ["b", "home"])
+        self.assertEqual(self.talk("two", f"{HELPER}:b", LOCAL), ["home"], "the local key opens no free model")
+        self.assertEqual(self.ask(f"{HELPER}:unknown", LOCAL)[0], 403)
+
+    def test_an_answer_without_end_is_cut_and_the_model_rests(self):
+        async def endless(scope, receive, send):
+            name = json.loads((await receive())["body"])["model"]
+            self.asked.append(name)
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            while name == "a":
+                await send({"type": "http.response.body", "body": b".", "more_body": True})
+                await asyncio.sleep(0.01)
+
+        self.guard._app, self.guard._whole = endless, 0.1
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(self.ask()[0], 200)
+            self.assertEqual(self.asked, ["a"])
+            self.ask()
+        self.assertEqual((self.asked, self.health()["a"].error), (["b"], "no answer in time"))
+
+    def order(self, model, key=MASTER, **rules):
+        """The models that are asked when each of them fails."""
+        self.guard._rules.update(rules)
+        self.guard._rotation = Rotation(["a", "b", "c"], os.devnull + "/none", lambda: self.now)
+        self.replies = {**dict.fromkeys("abc", 500), "home": 500}
+        with redirect_stderr(io.StringIO()):
+            status = self.ask(model, key)[0]
+        return "".join(name[0] for name in self.asked), status
+
+    def test_the_settings_say_who_leads_and_who_helps(self):
+        cases = {"free-first": "abch", "local-first": "habc", "free-only": "abc", "local-only": "h", "b": "bach", "home": "habc"}
+        for model in (AUTO, HELPER):
+            for rule, asked in cases.items():
+                with self.subTest(model=model, rule=rule):
+                    self.assertEqual(self.order(model, **{model: rule}), (asked, 500))
+        self.assertEqual(self.order(f"{HELPER}:c", **{HELPER: "local-first"}), ("chab", 500))
+        self.assertEqual(self.order(f"{HELPER}:c", **{HELPER: "local-only"}), ("h", 500), "the setting is stricter")
+
+    def test_a_rule_that_leaves_no_model_is_refused_with_the_reason(self):
+        self.assertEqual(self.order(AUTO, LOCAL, **{AUTO: "local-first"}), ("h", 500))
+        asked, status = self.order(AUTO, LOCAL, **{AUTO: "free-only"})
+        self.assertEqual((asked, status), ("", 503))
+        self.assertIn(b"notostack free yes", self.ask(AUTO, LOCAL)[1])
+
+    def test_without_spreading_every_conversation_gets_the_same_model(self):
+        for is_spread, expected in ((True, ["a", "b"]), (False, ["a", "a"])):
+            rotation = Rotation(["a", "b"], os.devnull + "/none", lambda: 0, is_spread=is_spread)
+            first = rotation.order("one")[0]
+            rotation.take("one", first)
+            self.assertEqual([first, rotation.order("two")[0]], expected)
+
+    def test_a_weak_model_leads_only_while_the_good_ones_rest(self):
+        facts = {"good": {"provider": "n", "score": 5}, "fine": {"provider": "n", "score": 5}, "weak": {"provider": "z", "score": 3}}
+        now = [0]
+        rotation = Rotation(["weak", "good", "fine"], os.devnull + "/none", lambda: now[0], facts)
+        rotation.take("helper", "good")
+        self.assertEqual(rotation.order("lead"), ["fine", "good", "weak"], "a busy provider is no reason for a weaker model")
+        with redirect_stderr(io.StringIO()):
+            rotation.note("good", 500), rotation.note("fine", 500)
+        self.assertEqual(rotation.order("lead")[0], "weak")
+        rotation.take("lead", "weak")
+        now[0] = 301
+        self.assertNotEqual(rotation.order("lead")[0], "weak")
+
+    def test_a_middle_sized_model_helps_and_leads_only_when_no_larger_one_is_ready(self):
+        self.guard._rotation._facts = {"a": {"score": 5, "seconds": 1, "billions": 30}, "b": {"score": 5, "seconds": 9, "billions": 120},
+                                       "c": {"score": 1, "seconds": 1, "billions": None}}
+        self.assertEqual((self.talk("work", AUTO), self.talk("task")), (["b"], ["b"]))
+        self.assertEqual(self.guard._rotation.order("part")[0], "a")
+        self.guard._patience, self.guard._answer_seconds, self.delay = 0.01, 5, 0.1
+        self.ask(AUTO, stream=True)
+        self.assertEqual(self.asked, ["b"], "a leader waits for the good model")
+        self.replies = {"b": 500}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(self.talk("work", AUTO), ["b", "a"])
+        self.replies = {}
+        self.assertEqual(self.talk("work", AUTO), ["a"])
+        self.now += 301
+        self.assertEqual(self.talk("work", AUTO), ["b"], "back to the larger one when it is ready")
+
+    def test_the_rest_after_a_failure_follows_the_setting(self):
+        rotation = Rotation(["a"], os.devnull + "/none", lambda: 0, rest_seconds=10)
+        with redirect_stderr(io.StringIO()):
+            rests = [rotation.note("a", 500) or rotation._retry_at("a") for _ in range(5)]
+            self.assertEqual(rests, [10, 60, 240, 720, 720])
+
+    def pause(self, *command):
+        self.guard._may_use_local = gateway_launcher.LocalCheck([sys.executable, "-c", *command], dict(os.environ))
+
+    def test_while_the_check_says_no_the_local_models_are_left_alone(self):
+        self.pause("raise SystemExit(1)")
+        self.assertEqual((self.ask(HELPER), self.asked), ((200, b"a end"), ["a"]))
+        self.replies = dict.fromkeys("abc", 500)
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual((self.ask(AUTO)[0], self.asked), (500, ["b", "c", "a"]))
+        for model_id in (AUTO, HELPER):
+            status, body = self.ask(model_id, LOCAL)
+            self.assertEqual((status, self.asked), (503, []))
+            self.assertIn(b"paused", body)
+
+    def test_a_check_that_says_yes_changes_nothing(self):
+        self.pause("raise SystemExit(0)")
+        self.assertEqual((self.ask(HELPER), self.asked), ((200, b"home end"), ["home"]))
+
+    def test_a_check_that_cannot_run_or_hangs_means_no(self):
+        with redirect_stderr(io.StringIO()):
+            self.guard._may_use_local = gateway_launcher.LocalCheck(["/nowhere/at/all"], {})
+            self.assertEqual(self.ask(HELPER, LOCAL)[0], 503)
+            with mock.patch.object(gateway_launcher, "CHECK_SECONDS", 0.2):
+                self.pause("import time; time.sleep(30)")
+                self.assertEqual(self.ask(HELPER, LOCAL)[0], 503)
+
+    def test_the_check_runs_once_for_requests_in_a_row(self):
+        now, runs = [0.0], []
+        check = gateway_launcher.LocalCheck(["x"], {}, lambda: now[0])
+
+        async def run():
+            runs.append(now[0])
+            return False
+
+        check._run = run
+        for now[0] in (0.0, 1.0, 2.5):
+            self.assertFalse(asyncio.run(check()))
+        self.assertEqual(runs, [0.0, 2.5])
+
+    def test_the_helper_model_tries_the_local_ones_and_then_the_free_ones(self):
+        self.assertEqual((self.ask(HELPER), self.asked), ((200, b"home end"), ["home"]))
+        self.replies = {"home": 500}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual((self.ask(HELPER), self.asked), ((200, b"a end"), ["home", "a"]))
+            self.assertEqual((self.ask(HELPER, LOCAL), self.asked), ((500, b"home end"), ["home"]))
+
+    def test_with_the_local_key_the_automatic_model_never_leaves_this_machine(self):
+        self.assertEqual((self.ask(AUTO, LOCAL), self.asked), ((200, b"home end"), ["home"]))
+        self.replies = {"home": 500}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual((self.ask(AUTO, LOCAL), self.asked), ((500, b"home end"), ["home"]))
+
 
 class GuardTests(unittest.TestCase):
+    def test_a_named_local_model_is_refused_while_the_check_says_no(self):
+        async def no():
+            return False
+
+        async def ask(model_id):
+            sent = []
+
+            async def send(message):
+                sent.append(message)
+
+            async def receive():
+                return {"type": "http.request", "body": json.dumps({"model": model_id}).encode(), "more_body": False}
+
+            async def app(scope, receive, send):
+                await send({"type": "http.response.start", "status": 200, "headers": []})
+
+            await guard(app, check=no)({"type": "http", "method": "POST", "path": CHAT, "headers": [
+                (b"authorization", b"Bearer " + MASTER.encode())]}, receive, send)
+            return sent[0]["status"]
+
+        self.assertEqual([asyncio.run(ask(model_id)) for model_id in ("qwen", "groq")], [503, 200])
+
+    def test_the_check_comes_from_the_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home, rendered = Path(directory), render_config((), "laptop", set())
+            self.assertEqual(gateway.guard_settings(home, (), rendered)["check"], [])
+            save(home, {"local-check": "busy 'status now'"})
+            self.assertEqual(gateway.guard_settings(home, (), rendered)["check"], ["busy", "status now"])
+
     def request(self, key, path=CHAT, method="POST", data=None, body=None, headers=None, kind="http"):
         """The status sent (None: the app got the request) and what the app or the client received."""
         passed, sent = [], []
@@ -204,8 +458,8 @@ class GuardTests(unittest.TestCase):
             self.assertEqual(code, 200)
             return {entry["id"]: entry.get("context_length") for entry in answer["data"]}
 
-        self.assertEqual(listed(MASTER), {"qwen": 65536, "groq": None})
-        self.assertEqual(listed(LOCAL), {"qwen": 65536})
+        self.assertEqual(listed(MASTER), {"qwen": 65536, "groq": None, AUTO: 65536, HELPER: 65536})
+        self.assertEqual(listed(LOCAL), {"qwen": 65536, AUTO: 65536, HELPER: 65536})
 
     def test_the_launcher_and_the_gateway_agree(self):
         self.assertEqual(gateway_launcher.GUARD_ENV, gateway.GUARD_ENV)
@@ -215,10 +469,12 @@ class GuardTests(unittest.TestCase):
             {"id": "qwen", "local": True, "context_tokens": 65536},
             {"id": "open", "local": False, "context_tokens": None},
             {"id": "notostack-free", "local": False, "context_tokens": None},
+            {"id": "notostack-auto", "local": True, "context_tokens": 65536},
+            {"id": "notostack-helper", "local": True, "context_tokens": 65536},
         ])
-        taken = model(gateway.ROTATING_MODEL, "free", provider="litellm")
-        with self.assertRaisesRegex(GatewayError, "rename"):
-            render_config((taken,), "laptop", set())
+        for name in gateway.OWN_MODELS:
+            with self.assertRaisesRegex(GatewayError, "rename"):
+                render_config((model(name, "free", provider="litellm"),), "laptop", set())
 
 
 @POSIX_ONLY
@@ -245,7 +501,8 @@ class AgentKeyTests(unittest.TestCase):
         gateway.stop(self.home)
         self.assertFalse((base / "local.key").exists())
 
-    def test_without_a_running_gateway_it_fails_and_prints_no_key(self):
+    def test_when_the_gateway_was_stopped_it_fails_and_prints_no_key(self):
+        gateway_resume.mark_stopped(self.home, True)
         code, out, err = self.run_module(self.home)
         self.assertEqual((code, out), (1, ""))
         self.assertIn("error:", err)

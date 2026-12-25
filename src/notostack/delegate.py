@@ -1,7 +1,7 @@
 """`notostack delegate`: one agent hands one task to the other, Claude Code or Hermes.
 
 The other agent works in a throwaway git worktree that holds the project's tracked files as they are now, uncommitted
-changes included. The caller gets its report and, with ``--write``, a patch file. Nothing in the project
+changes included, and the files new to git that the task names. The caller gets its report and, with ``--write``, a patch file. Nothing in the project
 changes: applying the patch is the caller's step. An agent that was itself started here cannot hand work on.
 """
 
@@ -32,12 +32,14 @@ from notostack.fileio import make_private_dir
 from notostack.free_tier import current_project, is_allowed
 from notostack.gateway import GatewayError
 from notostack.gateway_key import PROJECT_ENV
+from notostack.gateway_resume import resume
 from notostack.ledger import LEDGER_FILENAME, LedgerTooNew, load_ledger, record, remaining, warn_stderr
 from notostack.manifest import ManifestError, read_manifest
+from notostack.secretstore import SecretsError
+from notostack.settings import FREE_ONLY, LOCAL_FIRST, LOCAL_ONLY, SettingsError, read
 
 DIRNAME = "delegate"
 RUNNING_ENV = "NOTOSTACK_DELEGATED"
-DEFAULT_TIMEOUT_SECONDS = 540  # Claude Code stops a command after 10 minutes at most
 MAX_TASK_CHARS = 100_000  # Hermes takes the task as one argument, and Linux allows 128 KiB for one
 MAX_REPORT_CHARS = 12_000  # the report goes into the caller's context, which is what this should save
 CLAUDE_MODEL = "sonnet"
@@ -58,6 +60,8 @@ WRITE_RULE = (
     "scripts behind."
 )
 NO_SHELL_RULE = " You have no shell, so write no script to check your work."
+MISSING = "\n\nThese files of the project are new and not in your copy. If you need one, say so and do not look for it: {names}"
+MAX_MISSING_NAMES = 20
 NO_CHANGE = "no files were changed: the report may only describe the work, so do not take it as done"
 # Newer Hermes versions hand each run to a background process of their home, which keeps the environment that the first
 # run gave it. So the limits set here reach it only in a home of its own.
@@ -79,7 +83,7 @@ class DelegateError(Exception):
 class Snapshot:
     root: Path  # the project's repository
     commit: str
-    untracked: int
+    missing: tuple[str, ...]  # files new to git that are not in the commit
 
 
 @dataclass(frozen=True)
@@ -92,12 +96,13 @@ class Report:
     files: tuple[str, ...]
 
 
-def _git(cwd: Path, *args: str) -> bytes:
+def _git(cwd: Path, *args: str, index: Path | None = None) -> bytes:
     # No hooks: a checkout in the temporary copy must not start the project's own scripts.
     call = ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "user.name=notostack", "-c",
             "user.email=notostack@localhost", "-C", str(cwd), *args]
     try:
-        done = subprocess.run(call, capture_output=True, stdin=subprocess.DEVNULL)
+        done = subprocess.run(call, capture_output=True, stdin=subprocess.DEVNULL,
+                              env={**os.environ, "GIT_INDEX_FILE": str(index)} if index else None)
     except OSError as exc:
         raise DelegateError(f"cannot run git: {type(exc).__name__}") from None
     if done.returncode != 0:
@@ -105,8 +110,23 @@ def _git(cwd: Path, *args: str) -> bytes:
     return done.stdout
 
 
-def take_snapshot(project: Path) -> Snapshot:
-    """The tracked files as they are now, as a commit no branch points to. The project is not touched."""
+def _is_named(path: str, starts: Sequence[str], task: str) -> bool:
+    """Whether the task names this file, its folder (`src/` or in quotes), or a file beside it in a folder. A hidden
+    file such as .env has to be named itself: what goes into the copy can reach a provider."""
+    def has(name: str, end: str) -> bool:
+        return name in task and any(re.search(rf"(?<![\w/.-]){re.escape(start + name)}{end}", task) for start in starts)
+
+    if has(path, r"(?![\w/-]|\.\w)"):
+        return True
+    folders = path.split("/")[:-1]
+    if any(part.startswith(".") for part in path.split("/")):
+        return False
+    return any(has("/".join(folders[:depth]), r"(?:/[\w.+-]*(?![\w/.+-])|(?=[`'\"]))") for depth in range(1, len(folders) + 1))
+
+
+def take_snapshot(project: Path, task: str = "") -> Snapshot:
+    """The tracked files as they are now and the new ones that the task names, as a commit no branch points to. The
+    project is not touched."""
     try:
         root = Path(os.fsdecode(_git(project, "rev-parse", "--show-toplevel").rstrip(b"\n")))
         head = _git(root, "rev-parse", "--verify", "HEAD").decode().strip()
@@ -114,7 +134,26 @@ def take_snapshot(project: Path) -> Snapshot:
         raise DelegateError(f"this needs a git repository with at least one commit ({exc})") from None
     commit = _git(root, "stash", "create").decode().strip() or head
     untracked = [name for name in _git(root, "ls-files", "--others", "--exclude-standard", "-z").split(b"\0") if name]
-    return Snapshot(root, commit, len(untracked))
+    names = [os.fsdecode(name) for name in untracked]
+    files = [name for name in names if not name.endswith("/")]  # the others are repositories of their own
+    inside = project.resolve().relative_to(root.resolve()).as_posix()
+    starts = ["", "./", f"{root.as_posix()}/"]
+    named = [name for name in files if _is_named(name, starts, task) or inside != "." and name.startswith(f"{inside}/")
+             and _is_named(name[len(inside) + 1:], starts[:2], task)]
+    if named:
+        commit = _with_files(root, commit, named)
+    return Snapshot(root, commit, tuple(name for name in names if name not in named))
+
+
+def _with_files(root: Path, commit: str, names: Sequence[str]) -> str:
+    """The commit with these files added, made in an index of its own."""
+    with tempfile.TemporaryDirectory() as directory:
+        index = Path(directory, "index")
+        _git(root, "read-tree", commit, index=index)
+        for start in range(0, len(names), 200):
+            _git(root, "--literal-pathspecs", "add", "--", *names[start:start + 200], index=index)
+        tree = _git(root, "write-tree", index=index).decode().strip()
+    return _git(root, "commit-tree", tree, "-p", commit, "-m", "notostack: for one task").decode().strip()
 
 
 def _kill(process: subprocess.Popen) -> None:
@@ -136,10 +175,13 @@ def _run(command: Sequence[str], cwd: Path, env: Mapping[str, str], timeout: flo
     executable = shutil.which(command[0])
     if executable is None:
         raise AdapterError(f"{command[0]} not found on PATH")
-    process = subprocess.Popen(
-        [executable, *command[1:]], cwd=cwd, env=dict(env), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", start_new_session=os.name != "nt",
-    )
+    try:
+        process = subprocess.Popen(
+            [executable, *command[1:]], cwd=cwd, env=dict(env), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", start_new_session=os.name != "nt",
+        )
+    except (OSError, ValueError) as exc:  # such as a task too long for one argument: the limit counts bytes
+        raise AdapterError(f"{command[0]} cannot be started: {exc}") from None
     try:
         out, err = process.communicate(stdin, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -175,20 +217,23 @@ def ask_claude(task: str, cwd: Path, write: bool, model: str | None, timeout: fl
 
 
 def pick_gateway_model(home: Path, project: Path, now: float, wanted: str | None = None) -> Model | None:
-    """The first local gateway model with budget left, else the rotating free one where allowed; or the one ``wanted``.
+    """The rotating free model where allowed, else the first local gateway model with budget left; or the one ``wanted``.
     None: Hermes uses its own providers."""
     recorded = {block.path for block in read_manifest(home).blocks if block.block_id == GATEWAY_MODELS_BLOCK}
     plugin = AGENTS[HERMES].root() / HERMES_PLUGIN / "__init__.py"
-    if str(plugin) not in recorded or not gateway.is_supported() or not gateway.status(home).healthy:
+    if str(plugin) not in recorded or not gateway.is_supported() or not resume(home).healthy:
         return None
     if wanted:  # the gateway itself refuses a free model in a project that is not listed
-        return next((model for model in gateway_models(load_models(home)) if model.id == wanted), None)
+        return next((model for model in gateway_models(load_models(home), read(home)) if model.id == wanted), None)
     ledger = load_ledger(home / LEDGER_FILENAME)
     is_free_allowed = is_allowed(home, project, warn_stderr)
-    return next((
-        model for model in gateway_models(load_models(home))
-        if (model.tier == LOCAL_TIER or is_free_allowed) and remaining(ledger, model, now).usable
-    ), None)
+    models = [model for model in gateway_models(load_models(home)) if model.id not in (gateway.AUTO_MODEL, gateway.HELPER_MODEL)]
+    free = [model for model in models if model.tier != LOCAL_TIER] if is_free_allowed else []
+    local = [model for model in models if model.tier == LOCAL_TIER]
+    lead = read(home)["lead"]
+    order = {LOCAL_FIRST: (*local, *free), LOCAL_ONLY: local, FREE_ONLY: free}.get(lead, (*free, *local))
+    return next((model for model in sorted(order, key=lambda model: model.id != lead)
+                 if remaining(ledger, model, now).usable), None)
 
 
 def _hermes_usage(path: Path) -> tuple[str, int, int, bool]:
@@ -359,9 +404,11 @@ def delegate(
     home: Path, project: Path, peer: str, task: str, *, write: bool, shell: bool, model: str | None, timeout: float,
     clock: Callable[[], float],
 ) -> Report:
-    snapshot = take_snapshot(project)
-    if snapshot.untracked:
-        warn_stderr(f"{snapshot.untracked} untracked files are not in the copy the other agent sees (git add them)")
+    snapshot = take_snapshot(project, task)
+    missing = ", ".join([*snapshot.missing[:MAX_MISSING_NAMES], *(["..."] if len(snapshot.missing) > MAX_MISSING_NAMES else [])])
+    if missing:
+        warn_stderr(f"{len(snapshot.missing)} untracked files are not in the copy the other agent sees: {missing}. "
+                    "To include one, name it or its folder in the task")
     catalog = load_models(home)
     name = f"{int(clock())}-{secrets.token_hex(3)}"
     base = home / DIRNAME
@@ -369,6 +416,7 @@ def delegate(
     make_private_dir(base)
     worktree, usage = base / name, base / f"{name}.usage.json"
     asked = task + REPORT_REQUEST.format(rule=(WRITE_RULE if write else READ_RULE) + ("" if shell else NO_SHELL_RULE))
+    asked += MISSING.format(names=missing) if missing else ""
     try:
         _git(snapshot.root, "worktree", "add", "--detach", "--quiet", str(worktree), snapshot.commit)
         pointer = (worktree / ".git").read_bytes()
@@ -390,7 +438,7 @@ def delegate(
                 text = ask_hermes(asked, cwd, project, usage, tools, model, routed, timeout)
             finally:
                 ran, tokens, requests, _ = _hermes_usage(usage)
-                if routed and routed.id == gateway.ROTATING_MODEL:
+                if routed and routed.id in gateway.OWN_MODELS:
                     answered = _count_rotated(home, catalog, before, tokens, clock) or answered
                 elif routed and requests:
                     _count(home, catalog, routed.id, requests, Completion("", ran, tokens), clock)
@@ -426,7 +474,7 @@ def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser
     )
     parser.add_argument("--model", help=f"the model to use (default: {CLAUDE_MODEL}; for Hermes, a gateway model "
                                         "with budget left, else Hermes's own default)")
-    parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS, metavar="SECONDS")
+    parser.add_argument("--timeout", type=float, metavar="SECONDS", help="default: the setting delegate-seconds")
     parser.add_argument("--json", action="store_true", help="print machine-readable output")
     parser.add_argument("task", help="the task text, or - to read it from stdin")
 
@@ -438,7 +486,7 @@ def run(args: argparse.Namespace, home: Path, clock: Callable[[], float]) -> int
         else "the task is empty" if not task.strip()
         else f"the task is longer than {MAX_TASK_CHARS} characters; name files instead" if len(task) > MAX_TASK_CHARS
         else "--shell is for Hermes only" if args.shell and args.to != HERMES
-        else "--timeout must be more than 0" if not args.timeout > 0
+        else "--timeout must be more than 0" if args.timeout is not None and not args.timeout > 0
         else None
     )
     if problem:
@@ -449,8 +497,9 @@ def run(args: argparse.Namespace, home: Path, clock: Callable[[], float]) -> int
         if project is None:
             raise DelegateError("the working directory no longer exists")
         report = delegate(home, project, args.to, task, write=args.write, shell=args.shell, model=args.model,
-                          timeout=args.timeout, clock=clock)
-    except (DelegateError, AdapterError, CatalogError, GatewayError, LedgerTooNew, ManifestError, OSError) as exc:
+                          timeout=args.timeout or read(home)["delegate-seconds"], clock=clock)
+    except (DelegateError, AdapterError, CatalogError, GatewayError, LedgerTooNew, ManifestError, SecretsError, SettingsError,
+            OSError) as exc:
         if args.json:
             print(json.dumps({"error": str(exc)}))
         print(f"error: {exc}", file=sys.stderr)

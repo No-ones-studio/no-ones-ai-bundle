@@ -17,6 +17,11 @@ from notostack.delegate import add_parsers as add_delegate_parsers
 from notostack.delegate import run as run_delegate
 from notostack.doctor import DoctorInputs, exit_code, real_inputs, render_json, render_text, run_checks
 from notostack.gateway import Run, run_command
+from notostack.models_cli import add_parsers as add_models_parsers
+from notostack.models_cli import run as run_models
+from notostack.free_cli import add_parsers as add_free_parsers
+from notostack.free_cli import ask_once
+from notostack.free_cli import run as run_free
 from notostack.gateway_cli import add_parsers as add_gateway_parsers
 from notostack.gateway_cli import run as run_gateway
 from notostack.keys_cli import add_parsers as add_keys_parsers
@@ -34,6 +39,10 @@ from notostack.secrets_cli import run as run_secrets
 from notostack.secretstore import SecretStore, default_passphrase, open_store
 from notostack.setup_cli import add_parsers as add_setup_parsers
 from notostack.setup_cli import run_install, run_uninstall
+from notostack.settings_cli import add_parsers as add_settings_parsers
+from notostack.settings_cli import run as run_settings
+from notostack.work import add_parsers as add_work_parsers
+from notostack.work import run as run_work
 
 FAILURE_EXIT_CODE = 1
 
@@ -80,8 +89,12 @@ def build_parser() -> argparse.ArgumentParser:
     add_report_parsers(subcommands)
     add_secret_parsers(subcommands)
     add_keys_parsers(subcommands)
+    add_free_parsers(subcommands)
+    add_models_parsers(subcommands)
     add_gateway_parsers(subcommands)
     add_delegate_parsers(subcommands)
+    add_work_parsers(subcommands)
+    add_settings_parsers(subcommands)
     add_setup_parsers(subcommands)
     return parser
 
@@ -134,8 +147,18 @@ def main(argv: list[str] | None = None, context: Context | None = None) -> int:
         return run_secrets(args, active.home(), active.secret_store, active.is_tty, active.read_secret)
     if args.command == "keys":
         return run_keys(args, active)
+    if args.command == "models":
+        return run_models(args, active)
+    if args.command == "settings":
+        return run_settings(args, active)
+    if args.command == "free":
+        return run_free(args, active.home(), active.is_tty)
+    if args.command in ("run", "delegate", "work") and active.is_tty() and sys.stdout.isatty():
+        ask_once(active.home(), active.ask)
     if args.command == "delegate":
         return run_delegate(args, active.home(), active.epoch)
+    if args.command == "work":
+        return run_work(args, active.home())
     if args.command == "run":
         return run_task_command(args, active.home(), active.epoch, active.adapters)
     if args.command == "report":

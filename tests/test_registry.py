@@ -24,7 +24,8 @@ class RegistryParseTests(unittest.TestCase):
         )
 
     def test_shipped_registry_has_only_verified_tools(self):
-        self.assertEqual([(s.tool, s.pinned_version) for s in load_bundled_registry()], [("litellm", "1.110.1"), ("auto-handoff", "0.1.0"), ("ccusage", "20.1.3")])
+        self.assertEqual([(s.tool, s.pinned_version) for s in load_bundled_registry()], [("litellm", "1.110.1"), ("auto-handoff", "0.1.0"), ("ccusage", "20.1.3"),
+                          ("ponytail", "5.4.0"), ("caveman", "5.1.0")])
 
     def test_find_tool_returns_spec_or_none(self):
         specs = load_registry(json.dumps(_entry()))

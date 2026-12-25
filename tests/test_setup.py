@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
+from notostack.agent_models import AgentModelsError
 from notostack.cli import Context, main
 from notostack.claude_hooks import hook_group
 from notostack.doctor import DoctorInputs
@@ -71,6 +72,8 @@ def stub_environment(tools):
 
 
 class Sandbox(unittest.TestCase):
+    uses_settings = False
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -95,6 +98,14 @@ class Sandbox(unittest.TestCase):
         no_claude = mock.patch("notostack.handoff.has_claude_command", lambda: False)
         no_claude.start()
         self.addCleanup(no_claude.stop)
+        no_server = mock.patch("notostack.settings_cli.local_models", lambda port: [])
+        no_server.start()
+        self.addCleanup(no_server.stop)
+        no_hermes = mock.patch("notostack.agent_models._hermes", side_effect=AgentModelsError("not on PATH"))
+        for patch in (no_hermes, mock.patch("notostack.agent_models._run_hermes", side_effect=AgentModelsError("not on PATH")),
+                      mock.patch("notostack.agent_models.has_hermes_command", lambda: False)):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     @property
     def settings(self):
@@ -115,6 +126,8 @@ class Sandbox(unittest.TestCase):
         self.asked = []
 
         def ask(prompt):
+            if prompt.startswith("Number to change") and not self.uses_settings:
+                return ""  # the settings screen, which only test_settings.py is about
             self.asked.append(prompt)
             return next(replies)
 
@@ -724,6 +737,7 @@ class OnlyTests(Sandbox):
         named = self.run_cli(
             "install", "--dry-run", "--accept-license", "litellm",
             "--only", "hook", "--only", "rules", "--only", "gateway", "--only", "handoff",
+            "--only", "ponytail", "--only", "caveman",
         )
         self.assertEqual(named, plain)
 

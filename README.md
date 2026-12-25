@@ -4,7 +4,7 @@ A command-line tool for people who use coding agents, Claude Code first: a deter
 
 **notostack is plumbing, not a promised saving:** fixed routing rules, a local quota ledger, a hook that sets subagent model tiers, and an optional gateway to local and free models. **No saving on a whole bill has been measured, and none is claimed.** One part, the idle handoff, has one measured result ([below](#idle-handoff)). Your main Claude Code session is not routed.
 
-**Status: public beta (0.11.1).** The commands work, interfaces and defaults may still change, and there is no v1.0.0 yet. Why it works this way, and what was decided, built and left out: [docs/PROJECT_RECORD.md](docs/PROJECT_RECORD.md).
+**Status: public beta (0.12.0).** The commands work, interfaces and defaults may still change, and there is no v1.0.0 yet. Why it works this way, and what was decided, built and left out: [docs/PROJECT_RECORD.md](docs/PROJECT_RECORD.md).
 
 - **Proven** by hand on one Linux x86_64 machine with Claude Code 2.1.339 (2026-12-09, on 0.9.1; 0.9.2 and 0.9.3 change documents, what is printed and one install message only): the install script, `install` and `uninstall` against a real `~/.claude` (the files came back byte-identical), `route` and the ledger, the subagent hook in a live call, one Claude tier call, the gateway with a local Ollama model (`laptop` profile), its refusal of another program on port 4000, and secrets in Linux Secret Service and in the encrypted file. On 2026-12-15 the install, `notostack install` and undo commands of this README were also run from a fresh clone of `main` in a throwaway home. On 2026-12-18 v0.9.5 was installed over 0.9.3 on that machine with Claude Code 2.1.352: `settings.json` and the manifest were byte-identical before and after, `doctor` passed, and a live subagent call fired the hook, which wrote its first decision to the log.
 - **CI only:** the test suite on Linux, Windows and macOS (Python 3.10, 3.12, 3.14); the install scripts on Linux, macOS, Windows PowerShell 5.1 and pwsh; the gateway tests on macOS, with a stand-in proxy instead of LiteLLM.
@@ -14,6 +14,7 @@ A command-line tool for people who use coding agents, Claude Code first: a deter
 - **Run once for real on 2026-12-24 on Linux x86_64 with the free Z.ai GLM-4.7-Flash:** Codex CLI 0.142.0 fixed a small bug through the gateway (4.5 minutes, 80,000 input tokens), and `notostack delegate --to hermes --write` returned a patch that worked (3.4 minutes, 50,000 tokens). Hermes used directly made the fix but had not ended after 5 minutes. NVIDIA and OpenRouter both answered 404 for Nemotron 3 Ultra.
 - **The rotation, run once for real on 2026-12-24 on Linux x86_64:** with NVIDIA, OpenRouter and Gemini failing, Codex CLI fixed a bug through `notostack-free` on Z.ai in 2 minutes, and Hermes got past the same three models within its first request. `notostack delegate --to hermes --write` through it returned a patch with only the fix in 2 of 2 runs (49 and 29 seconds, 12,000 and 16,000 tokens), on a one-line bug.
 - **Also on 2026-12-24 on Linux:** `notostack delegate --to claude-code --write` with Claude Sonnet returned a correct patch for a one-line bug in 8 seconds. The idle handoff with the real 50-minute timer and real Claude passed in the terminal (left open, and quit and resumed) and in the desktop app (before and after the app stopped the idle session), once each. The whole sequence also passes on macOS and Windows on GitHub runners, with a stand-in API.
+- **Run for real on 2026-12-25 on Linux x86_64:** Claude Code and Hermes 1.1.1 with free models built a small app together, without help, and passed all 64 hidden checks. Hermes alone did not pass in 8 runs; the best that ended by itself had 63 of 64 checks. With `notostack work`, Claude Code finished a project that Hermes had failed, 64 of 64. The numbers and what went wrong: [docs/COOPERATION_TEST.md](docs/COOPERATION_TEST.md).
 - **Not verified:** Claude Code on Windows or macOS; a real model behind the gateway on macOS; Gemini and SambaNova with a real key (both were tried and did not answer); `notostack keys` with a real key; escalation into the Claude tiers (tested with stubs); macOS Keychain and Windows Credential Manager; the chat pack inside claude.ai.
 - **No saving on a whole bill has been measured, and none is claimed.** The only measured saving is for one situation: coming back to a large session after more than an hour ("Idle handoff"). `notostack report` shows your own usage and hook decisions.
 
@@ -99,8 +100,9 @@ This prints every change as a diff and writes nothing. These are the only things
 | the gateway, only if you choose it and accept its license, or pass `--accept-license litellm` (not on Windows) | `~/.notostack/gateway` (about 600 to 700 MB) |
 | ccusage, only if you choose it and accept its license, or pass `--accept-license ccusage` | `~/.notostack/ccusage` (about 7 MB) |
 | the idle handoff, preselected in the menu but only installed once you accept its license, or pass `--accept-license auto-handoff`: two Claude Code plugins and `autoCompactWindow` | `~/.notostack/handoff`, `~/.claude/plugins` and `~/.claude/settings.json` |
-| only when you choose it: the gateway's models as an extra choice in Codex CLI and Hermes, in files of their own | `~/.codex/notostack.config.toml`, `~/.hermes/plugins/model-providers/notostack/` |
-| only when you choose it: a marked block that tells Claude Code and Hermes how to hand each other work | `~/.claude/CLAUDE.md`, `~/.hermes/SOUL.md` |
+| the gateway's models in Codex CLI and Hermes, in files of their own (preselected in the menu when the gateway is set up); a Hermes that has no provider yet gets them as its default | `~/.codex/notostack.config.toml`, `~/.hermes/plugins/model-providers/notostack/`; the default through `hermes config` |
+| Ponytail and Caveman (shorter code, shorter answers) and, for Hermes, the handoff skill: preselected in the menu, installed once you accept each license | plugins in Claude Code; `~/.hermes/plugins/ponytail`, `~/.hermes/skills` and a block in `~/.hermes/SOUL.md` |
+| preselected in the menu when you set up both: a marked block that tells Claude Code and Hermes how to hand each other work | `~/.claude/CLAUDE.md`, `~/.hermes/SOUL.md` |
 | a record of the above | `~/.notostack/manifest.json` |
 
 ### Step 5. Set up your agents
@@ -109,11 +111,11 @@ Pick one:
 
 ```
 notostack install                      # recommended: menus, one plan, one question, then the licenses
-notostack install --yes --accept-license auto-handoff   # the same setup without questions
+notostack install --yes --accept-license auto-handoff   # the hook, the rules block and the idle handoff, without questions
 notostack install --yes --only hook    # the hook only
 ```
 
-The first form lists the agents it found (when there is more than one) and the parts it can set up. Answer with numbers, or press Enter for the recommended setup: the hook, the rules block and the idle handoff (left out of the preselection when the `claude` command is not on PATH, because its plugins are installed through it). It then shows every change in one plan and asks once. The gateway, the idle handoff and ccusage contain third-party software, so each also shows its license and asks; if you decline one, the rest is still set up. At the end it prints the `notostack doctor` checks.
+The first form lists the agents it found (when there is more than one) and the parts it can set up. Answer with numbers, or press Enter for the recommended setup: the hook, the rules block, the idle handoff, Ponytail and Caveman, with Hermes also the handoff skill and the cooperation notes, and with the gateway its models in Codex CLI and Hermes. Parts that need the `claude` or `hermes` command are not preselected when it is not on PATH. It then shows every change in one plan and asks once. The gateway, the idle handoff, Ponytail, Caveman and ccusage contain third-party software, so each also shows its license and asks; if you decline one, the rest is still set up. At the end it prints the `notostack doctor` checks.
 
 Then start a new Claude Code session, so it loads the hook. `notostack doctor` now shows `OK hook: installed in .../settings.json`.
 
@@ -189,24 +191,59 @@ Replace `TAG` with the release, the newest one on the releases page. The questio
 ```
 notostack install --dry-run                 # show every change as a diff, write nothing
 notostack install                           # menus for agents and parts, one plan, one question
-notostack install --yes --accept-license auto-handoff   # the recommended setup, no questions; --yes never accepts a license
+notostack install --yes --accept-license auto-handoff   # hook, rules block and idle handoff, no questions; --yes never accepts a license
 notostack install --yes --accept-license litellm   # hook, rules block and gateway
 notostack install --yes --only hook         # only the hook; --only is repeatable
 notostack install --yes --only handoff --accept-license auto-handoff
+notostack install --yes --agent hermes --only ponytail --only caveman --only handoff-skill --accept-license ponytail --accept-license caveman --accept-license auto-handoff
 notostack install --agent codex             # only this agent; repeatable: claude-code, codex, hermes
 notostack uninstall --dry-run
 notostack uninstall [--purge-secrets]
 ```
 
-`install` changes only these, all recorded in `<home>/manifest.json` (which it creates, with a `manifest.json.lock` beside it): one hook group in `~/.claude/settings.json`, one marked `routing` block in `~/.claude/CLAUDE.md`, and with `--accept-license litellm` the gateway under `<home>/gateway` (Linux and macOS; it uses the network and takes about 600 to 700 MB of disk), and with `--accept-license auto-handoff` the idle handoff (below). It never edits shell profiles, `settings.local.json`, project settings or the ledger, and it does not reinstall notostack (use `--secrets` on the install script for the extra). Without a terminal and without `--yes` it changes nothing and exits 1. `--only ITEM` (repeatable: `hook`, `rules`, `gateway`, `handoff`, `ccusage`, `agent-models`, `cooperate`) limits every mode, `--dry-run`, `--yes` and the questions, to those items. A plain `--yes` never adds `agent-models` or `cooperate`; once you chose them, it keeps them up to date. A dry run that would install a third-party part also prints its license text, and records no consent. `uninstall` removes what the manifest records in reverse order, keeps your ledger and other files in `<home>`, keeps stored secrets unless you pass `--purge-secrets`, and removes `manifest.json` and an empty `<home>`. Exit codes: 0 done, up to date or dry run; 1 refused or failed; 2 unknown tool name or `--only` item. Run `uninstall` before removing the tool: the hook command points into the tool's own Python.
+`install` changes only these, all recorded in `<home>/manifest.json` (which it creates, with a `manifest.json.lock` beside it): one hook group in `~/.claude/settings.json`, one marked `routing` block in `~/.claude/CLAUDE.md`, and with `--accept-license litellm` the gateway under `<home>/gateway` (Linux and macOS; it uses the network and takes about 600 to 700 MB of disk), and with `--accept-license auto-handoff` the idle handoff (below). It never edits shell profiles, `settings.local.json`, project settings or the ledger, and it does not reinstall notostack (use `--secrets` on the install script for the extra). Without a terminal and without `--yes` it changes nothing and exits 1. `--only ITEM` (repeatable: `hook`, `rules`, `gateway`, `handoff`, `ccusage`, `agent-models`, `cooperate`, `ponytail`, `caveman`, `handoff-skill`) limits every mode, `--dry-run`, `--yes` and the questions, to those items. A plain `--yes` never adds `agent-models`, `cooperate`, `ponytail`, `caveman` or `handoff-skill`; name them with `--only`. Blocks and files of ours that you chose before are kept up to date. A dry run that would install a third-party part also prints its license text, and records no consent. `uninstall` removes what the manifest records in reverse order, keeps your ledger and other files in `<home>`, keeps stored secrets unless you pass `--purge-secrets`, and removes `manifest.json` and an empty `<home>`. Exit codes: 0 done, up to date or dry run; 1 refused or failed; 2 unknown tool name or `--only` item. Run `uninstall` before removing the tool: the hook command points into the tool's own Python.
+
+### Settings
+
+`notostack install` shows the settings after its first menu, and `notostack settings` shows them at any time. Pick a number to change one, or press Enter to keep them all.
+
+```
+notostack settings                      # the screen (without a terminal: the list)
+notostack settings lead local-first     # change one
+notostack settings lead                 # what it does and what it can be
+notostack settings lead --reset         # back to the default; without a name: all of them
+notostack install --yes --set lead=local-first --set idle-minutes=40    # in a script
+notostack settings --json               # for other programs
+```
+
+| Setting | Default | What it decides |
+|---|---|---|
+| `lead` | `free-first` | who leads the work in Hermes and Codex CLI (`notostack-auto`): `free-first`, `local-first`, `free-only`, `local-only`, or the name of one model, which then comes first |
+| `helpers` | `local-first` | the same for the tasks Hermes hands to its subagents (`notostack-helper`) |
+| `agent-picks-model` | on | Hermes picks a model for each subagent |
+| `final-check` | on | before it ends, Hermes reads the task again, runs its commands and tests, and moves files it saved outside the project (one more step; needs `agent-picks-model`) |
+| `local-model`, `local-context` | none, 65536 | a local model from Ollama or llama-swap, without writing `models.json`, and its context window |
+| `local-check` | none | a command that says whether local models may run now |
+| `compact-at` | 300000 | when Claude Code compacts a session (`autoCompactWindow`) |
+| `idle-minutes` | 50 | when an idle session writes its handoff note |
+| `handoff-at` | 0 (off) | also hand off at this many tokens |
+| `spread`, `skip-models`, `check-days` | on, none, 7 | spreading over the providers, models never to use, how often `install` tests the free ones |
+| `local-server`, `local-port`, `gateway-port` | `auto`, 0, 4000 | which program serves the local models, and the ports |
+| `takeovers`, `takeover-model`, `turn-seconds` | 3, `auto`, 1800 | `notostack work`: how often another agent goes on, which Claude model it gets, and the time for one turn |
+| `patience-seconds`, `answer-seconds`, `whole-answer-seconds`, `rest-seconds`, `delegate-seconds`, `run-tiers` | 45, 180, 300, 300, 540, 3 | time limits and retries |
+
+- **A local model as leader** has to plan, use tools and check results. When you choose one, the screen offers a short test with five questions. A 4B model failed our test project as leader (23 of 64 checks), and did fine as helper. The test gives a hint; the choice stays yours.
+- A change takes effect at once: the gateway restarts, and the agents' files and the plugin options follow. Restart open Claude Code and Hermes sessions.
+- Your choices are in `<home>/settings.json`, which holds only what differs from the defaults. A later install keeps them, and so does `uninstall`.
+- **Set elsewhere:** the agents and parts to install (the menu of `install`), the projects where free models are allowed (`notostack free`), keys (`notostack keys`), and which tier gets which kind of task (`<home>/rules.json`, see "Routing and quota ledger").
 
 ### Agents
 
 | Agent | What `install` can add | Its directory |
 |---|---|---|
-| Claude Code (`claude-code`) | the hook, the `CLAUDE.md` block, the idle handoff | `~/.claude` |
+| Claude Code (`claude-code`) | the hook, the `CLAUDE.md` block, the idle handoff, Ponytail, Caveman | `~/.claude` |
 | Codex CLI (`codex`) | a marked block in the global `AGENTS.md` | `$CODEX_HOME`, or `~/.codex` |
-| Hermes (`hermes`) | a marked block in `SOUL.md` | `$HERMES_HOME`, or `~/.hermes` (`%LOCALAPPDATA%\hermes` on Windows) |
+| Hermes (`hermes`) | marked blocks in `SOUL.md`, the gateway's models, Ponytail, Caveman, the handoff skill | `$HERMES_HOME`, or `~/.hermes` (`%LOCALAPPDATA%\hermes` on Windows) |
 
 An agent counts as found when its directory exists; notostack never creates one, so start a new agent once first. In a terminal, `install` asks which of the agents it found to set up. With `--yes` or `--dry-run` it does not ask: it takes Claude Code when it is there, plus any agent you set up before, and names the others it found. Without Claude Code it takes every agent it found. `--agent NAME` (repeatable) decides it for every mode. The gateway does not depend on an agent. None of this needs Claude Code to be installed.
 
@@ -222,17 +259,22 @@ The block for Codex and Hermes offers the code graph and, only when your catalog
 notostack install --only agent-models
 ```
 
-adds the gateway's `local` and `free` models to Codex CLI and Hermes as an extra choice. What they use now stays their default, and their own `config.toml` and `config.yaml` are not opened: notostack writes files of its own beside them, and `uninstall` deletes those. Start the gateway, then:
+adds the gateway's `local` and `free` models to Codex CLI and Hermes, in files of its own that `uninstall` deletes, and starts the gateway (or restarts one that runs older code or other models). Codex keeps its default, and its `config.toml` is not opened. A Hermes that has no provider yet, as after its own install, gets these models as its default: notostack sets `model.provider` and `model.default` with `hermes config`, and `uninstall` puts back what was there, unless you changed it since. A provider you chose stays.
 
 | Agent | Command |
 |---|---|
 | Codex CLI | `codex --profile notostack` (another model: add `-m MODEL`, for example `-m notostack-free`) |
-| Hermes | `hermes chat --provider notostack -m MODEL` |
+| Hermes | `hermes` when these are its default, else `hermes chat --provider notostack -m MODEL` |
 
-- **Which models:** those with provider `litellm` and a `context_tokens` of at least 64,000 or none given. Hermes refuses a smaller window. The default is a local one if there is one, else `notostack-free`.
+- **Which models:** those with provider `litellm` and a `context_tokens` of at least 64,000 or none given. Hermes refuses a smaller window. The default is `notostack-auto` when you have both kinds, else the local or the rotating free one.
+- **`notostack-auto` tries them all:** in a project listed for free models the free ones first, then the local ones, and last the free ones that failed a short while ago; everywhere else only the local ones, so Hermes works in any folder.
+- **Hermes hands work to a smaller model by itself.** With both kinds of models, its own subagents (`delegate_task`) get `notostack-helper`: a local model that is not at work for another conversation, else a free one where that is allowed. From Hermes 0.22.5 on, its agent can also pick a model for each subagent from the list of `notostack models`. A short note in `SOUL.md` tells Hermes when to use them. This needs no Claude Code. Subagent settings (`delegation.provider`, `delegation.model`) that you made yourself stay. `hermes -z` starts at most two subagents, a Hermes default (`delegation.oneshot_max_children`).
+- **Keep the GPU free while you play.** The setting `local-check` takes a command, for example `notostack settings local-check /home/me/bin/gpu-is-free`. The gateway runs it before it uses a local model (the answer counts for 2 seconds). Exit code 0 means the local models may be used. Any other code, or no answer within 5 seconds, means they may not: `notostack-auto` and `notostack-helper` then use only free models, and a local model named directly is refused. In a project that is not listed for free models nothing is left to use, and the agent is told so. A request that has already started is not stopped, and programs that call your local server directly are not affected.
+- **You decide who leads and who helps.** The orders above are defaults. With a strong local model, `notostack settings lead local-first` lets it lead (see "Settings").
 - **`notostack-free` stands for whichever free model works** (see "Rotation"). Naming one model with `-m` uses that model only.
 - Run the command again after you change `models.json`.
-- **Free models stay limited to the projects you listed** in `free_tier.json`. The agents hold no key. They ask notostack for it at each start, and in a project that is not listed they get a key that opens only the local models. The gateway enforces this. It is a guard against mistakes, not against a program that sets out to read the main key's file as your user.
+- **Free models stay limited to the projects you allowed** (see "Free models and your code"). The agents hold no key. They ask notostack for it at each start, and in a project that is not listed they get a key that opens only the local models. The gateway enforces this. It is a guard against mistakes, not against a program that sets out to read the main key's file as your user.
+- **After a reboot** the first Codex CLI or Hermes session, or handed-over task, starts the gateway, with the profile and port of the last start (about 10 seconds). After `notostack gateway stop` it stays stopped, also by `install`, until `notostack gateway start`.
 - **After a gateway restart** the keys are new: restart an open Hermes 0.19 session; Hermes 1.x asks again for a new session. Codex asks again by itself when a key is refused, by its docs; that was not tested.
 - **Usage** of these sessions is not in the ledger, so the limits in `models.json` do not hold them back. The provider's own limits do.
 - An agent sends far more than `notostack run`: about 10,000 tokens with its first message, and a request for every step. Small free tiers run out fast.
@@ -248,12 +290,48 @@ notostack delegate --to claude-code "review the uncommitted changes for bugs"
 
 Start in either one. `cooperate` puts a short note in both agents' instructions: Claude Code hands Hermes bulky, self-contained work and keeps planning, hard bugs and reviews; Hermes asks Claude Code for a plan, a review or help when stuck. You can also run `delegate` yourself.
 
-- **The other agent works in a copy** of your repository, at its present state including uncommitted changes (untracked files are left out). Your files are not touched. With `--write`, its changes are saved as a patch in `<home>/delegate`, and nothing applies it by itself: read it, then `git apply` it. If nothing was changed, it says so (`warning` with `--json`). If the agent fails or runs out of time, the command fails, and names the patch with the changes made so far.
+- **The other agent works in a copy** of your repository, at its present state including uncommitted changes (a file that is new to git comes along when the task names it, its folder or a file in the same folder; hidden files such as `.env` only by their own name). Your files are not touched. With `--write`, its changes are saved as a patch in `<home>/delegate`, and nothing applies it by itself: read it, then `git apply` it. If nothing was changed, it says so (`warning` with `--json`). If the agent fails or runs out of time, the command fails, and names the patch with the changes made so far.
 - **What it may do:** read files, and with `--write` edit files in the copy. `--shell` (Hermes only) also lets it run any command, unattended, with your rights; the copy does not contain that.
 - **Hermes 1.x** (and anything newer than 0.19) keeps one background process for all its sessions. A handed-over task gets one of its own, in a temporary home without your Hermes settings, memory or accounts, so it works only through the gateway (`agent-models`). It is stopped and removed when the task ends.
-- **Quotas:** Hermes takes the first gateway model that has budget left in the ledger, local ones only, and else `notostack-free` in listed projects. If there is none, or `agent-models` is not set up, it uses the provider you gave it, which may cost money. Claude Code runs `sonnet` unless you pass `--model`, and draws on your plan. Both are recorded in the ledger when the model is in the catalog.
+- **Quotas:** Hermes takes `notostack-free` in listed projects, else the first local gateway model that has budget left in the ledger. If there is none, or `agent-models` is not set up, it uses the provider you gave it, which may cost money. Claude Code runs `sonnet` unless you pass `--model`, and draws on your plan. Both are recorded in the ledger when the model is in the catalog.
 - **Limits:** the task needs a git repository with a commit. A run is stopped after 540 seconds (`--timeout`). A handed-over agent cannot hand work on. When Claude Code's limit is reached, `delegate` fails and says so; the agents do not switch by themselves.
-- No saving has been measured.
+- No saving has been measured. One test with tokens and times: [docs/COOPERATION_TEST.md](docs/COOPERATION_TEST.md).
+
+### One job that does not stop when one agent fails
+
+```
+notostack work --check "python3 -m unittest" "Build the app in SPEC.md"
+notostack work "Rename the config module and repair every import"
+```
+
+`notostack work` gives the job to one agent, checks the result, and lets another agent or a stronger model go on until it is right:
+
+1. **Who begins:** a small Claude model (Haiku) reads the job and chooses Hermes with free or local models, or Claude Code with Haiku, Sonnet or Opus. `--first hermes` or `--first claude-code` decides it yourself.
+2. **Is it done?** Your `--check` command decides, for example the tests. An agent that only says so is not believed. Without `--check`, another turn compares the job with the files and repairs what is missing. The same happens when the agents wrote or changed the tests themselves: such a check only shows that they agree with themselves. Tests that you wrote are the best check.
+3. **If not:** when the agent failed, ran out of time or left the check failing, the next one starts from the files that are there and is told what went wrong. It is never the one that just failed: Claude Code repairs after Hermes, a stronger Claude model after a weaker one, and Hermes goes on when your Claude plan is used up. When only one agent is installed, it goes on in a new session.
+
+- **The handoff note:** the agents pass each other one note in `docs/handoffs/`, the folder the idle handoff uses too. It holds the job, and the agents keep their progress in it while they work, because an agent that is stopped cannot write it any more. After each turn, notostack adds how it ended, the changed files and the end of a failing check. Read it before you commit it. The notes are plain Markdown: to browse them in Obsidian, open the folder as a vault.
+- **Limits:** one `notostack work` at a time in a project, at most 3 takeovers (`takeovers`), 30 minutes for each turn (`turn-seconds`). `takeover-model` fixes the Claude model. The exit code is 0 only when the job is done.
+- **Unlike `delegate`, it works in your directory**, unattended. Hermes can run commands with your rights, as in any `hermes -z`. Claude Code may edit files and run your check. Commit your own work first.
+- Claude Code's turns and the choices count against your plan.
+
+### Ponytail, Caveman and the handoff skill
+
+```
+notostack install --only ponytail --only caveman --only handoff-skill
+```
+
+| Item | What it does | Claude Code | Hermes |
+|---|---|---|---|
+| `ponytail` | [Ponytail](https://github.com/DietrichGebert/ponytail) 5.4.0 (MIT): the smallest change that works | its plugin | its own Hermes plugin |
+| `caveman` | [Caveman](https://github.com/JuliusBrussee/caveman) 5.1.0 (Apache-2.0): short answers | its plugin | its skills, and a block in `SOUL.md` that makes it the default voice |
+| `handoff-skill` | the `handoff` skill of [auto-handoff](https://github.com/obie/auto-handoff) (MIT): a note for the next session | in the item `handoff` | the skill; it runs when you ask for it |
+
+- Each is pinned to one commit. A plugin you already have is kept; if it is switched off, `install` switches it on, and `uninstall` switches it off again.
+- A file of that name that Hermes already has, and that notostack did not put there, is left alone.
+- "stop caveman" or "normal mode" ends the short answers for a session. Restart open sessions after the install.
+- In a test of 64 Claude Code sessions on one machine (2026-12-23) neither Ponytail nor Caveman changed the cost by more than the noise. They change how the agent writes, not the bill.
+- What the review, security-review, simplify and Office skills of Claude do, Hermes ships itself (`requesting-code-review`, `simplify-code`, `pdf`, `microsoft-office`).
 
 A `<home>` that notostack creates is owner-only (mode 0700); an existing one keeps its mode. `manifest.json` and `ledger.json` are written owner-only (0600). `manifest.json.lock` and `ledger.json.lock` in `<home>` are lock files that stop two notostack processes writing the same file at once. They are empty and safe to leave. `uninstall` removes `manifest.json.lock` with the manifest and keeps `ledger.json.lock` with the ledger.
 
@@ -295,10 +373,17 @@ The ledger is `<home>/ledger.json` (`schema_version` 2; a version 1 ledger is re
 
 ## Free models and your code
 
-Free models are remote. `run` sends nothing to one unless you have listed the project in `<home>/free_tier.json` (`~/.notostack/free_tier.json` by default):
+Free models are remote. notostack sends nothing to one unless you said yes for the project. It asks once per project, names the providers and what they do with your data, and remembers both yes and no:
+
+- **When it asks:** in a terminal, during `install` and `keys`, at the first `run`, `delegate` or `work`, and when you start Hermes. Only if the gateway and a free model with a key are there. Enter means "not now", and it asks again next time.
+- **What the answer covers:** the git repository you are in and all folders below it, or the folder itself when it is not in a repository. For your home folder it never asks, and the answer there is no.
+- **Agents are not asked.** Without a terminal, as for an agent or a script, the answer is no until you give one, and the message says how. The Hermes desktop app and Codex CLI do not show the question either.
+- **To give or change the answer:** `notostack free yes` or `notostack free no` in the project, in a terminal. `notostack free` shows it. This is a guard against mistakes, not against a program that sets out to get around it.
+
+The answers are in `<home>/free_tier.json` (`~/.notostack/free_tier.json` by default), which you can also edit. The nearest folder above counts:
 
 ```
-{"allowed_projects": ["~/code/my-public-project"]}
+{"allowed_projects": ["~/code/my-public-project"], "denied_projects": ["~/code/my-public-project/private"]}
 ```
 
 - The list starts empty. A project counts as listed when you run `notostack run` in that directory or below it, after following symlinks. Anywhere else the free tier is skipped: `run` uses a local model where the task's rule allows one, or the next paid tier, and says so on stderr. It is not an error. `route` gives the same answer.
@@ -409,17 +494,32 @@ notostack keys              # the guided setup
 notostack keys --test       # try every free model now, one short request each
 ```
 
-For each provider you pick (Z.ai, NVIDIA, OpenRouter, Google Gemini, Groq) it shows the page that makes a key, takes the key at a hidden prompt, stores it (see Secrets) and adds one model to `<home>/models.json`; entries you have stay. Then it asks two things, each with No as the default: whether free models may be used in the present project, and whether to start the gateway and send each new model one short test request. It needs `notostack[secrets]`; the test needs the gateway.
+For each provider you pick (Z.ai, NVIDIA, OpenRouter, Google Gemini, Groq) it shows the page that makes a key, takes the key at a hidden prompt, stores it (see Secrets) and adds the provider's models that suit an agent to `<home>/models.json`; entries you have stay. Then it asks two things, each with No as the default: whether free models may be used in the present project, and whether to start the gateway and send each new model one short test request. It needs `notostack[secrets]`; the test needs the gateway.
 
 The list is from the providers' own pages on 2026-12-24. Free offers change, so check the page. `<home>/free_providers.json` replaces the list.
+
+### Finding and testing models: `notostack models`
+
+```
+notostack models            # the models your agents can use, with the results of the last test
+notostack models --check    # look for free models again, and test them
+```
+
+The check reads the model list of each provider you have a key for, keeps what is free there and takes tools, and sends each model one request: five questions of rising difficulty, to be answered through a tool. It takes one to three minutes and uses one request per model of your free limits. No text of yours is sent, and each key goes only to its own provider. The result is `<home>/found_models.json`; your `models.json` is not changed, and an entry of yours for the same model wins.
+
+- **What is free:** OpenRouter's list has prices, so every `:free` model at price 0 counts. NVIDIA's whole catalog is free to try within its limits. For Z.ai and Gemini the free models are named in notostack, from their price pages on 2026-12-25. Gemini is free only while your Google project has no billing. Groq is not checked: its limit is too small for agents.
+- **When it runs:** when you ask, and during `install` when a key is new or the last check is more than a week old. The gateway restarts to load the result.
+- **Who uses it:** the gateway sends new conversations to the best models first. Hermes 0.22.5 and newer shows its agent the list, and the agent picks a model for each subagent. `notostack delegate --to hermes --model ID` picks one for a task you hand over.
+- The test is short. It sorts out models that cannot do the job; it does not measure how good they are at your work.
 
 ### Rotation
 
 Free models come and go, so a model that fails is passed over, not removed:
 
-- **Codex CLI, Hermes and handed-over tasks** use the gateway's own model `notostack-free`. It passes each request on to the free model that answered last. If that one refuses, or has not begun to answer after 3 minutes, the next one is tried within the same request, so the session goes on.
+- **Codex CLI, Hermes and handed-over tasks** use the gateway's own model `notostack-free`. A conversation keeps its model. A new one gets a model with the best result of the last check, and among equally good ones it goes to the provider with the fewest conversations at that moment, so tasks that run side by side share the limits of several providers. To lead a whole piece of work, models of 70 billion parameters or more come first (as far as the name says): in our test, smaller ones lost the thread. A conversation that had to start on a weaker model moves on when a clearly better one is available again. If that one refuses, or has not begun to answer after 45 seconds (3 minutes for the last one left, and for a request that is not streamed), the next one is tried within the same request, so the session goes on.
 - **`notostack run`** has rules of its own: see "Free models take turns".
-- **A failed model rests** for 5 minutes, then 30 minutes, 2 hours and at most 6 hours while it keeps failing (after "too many requests": as long as the provider says, else 1 minute). Then it may be tried again. When all of them rest, they are tried anyway. A request that a model calls invalid tries the next model but rests none.
+- **A failed model rests** for 5 minutes, then 30 minutes, 2 hours and at most 6 hours while it keeps failing (after "too many requests": until the time the provider gives, at most a day, else 1 minute at first; OpenRouter's daily limit rests all its free models). Then it may be tried again. When all of them rest, they are tried anyway. A request that a model calls invalid tries the next model but rests none.
+- An answer that is still coming after 5 minutes is cut, and the model rests: some free models never stop writing.
 - `notostack gateway status` lists what each model did since the gateway started; a restart forgets it. A model with a window under 64,000 tokens is left out of `notostack-free`.
 - A project that uses `notostack-free` may send its text to any of your free providers, not to one only.
 
@@ -449,9 +549,9 @@ In Claude Code's main session the prompt cache lasts one hour. Coming back later
 echo '{"context_tokens": "100000"}' | claude plugin configure handoff-move@notostack --values-stdin
 ```
 
-Think before you turn it on: it clears a session you are using. It starts only when a turn has finished and at most once per session, waits for a later turn while you have a half-typed message or a background agent is running, and stays in the session if you send a message while the note is being written. `claude -p` runs are left alone. Values under 50,000 are refused, and Claude Code compacts at about 270,000 with the window below, so a higher value never triggers. We suggest no value, because our cost data does not support one.
+Think before you turn it on: it clears a session you are using. It starts only when a turn has finished and at most once per session, waits for a later turn while you have a half-typed message or a background agent is running, and stays in the session if you send a message while the note is being written. `claude -p` runs are left alone. `notostack settings handoff-at 200000` does the same and takes 50,000 or more; 0 turns it off. Claude Code compacts at about 270,000 with the window below, so a higher value never triggers. We suggest no value, because our cost data does not support one.
 
-It also sets `autoCompactWindow` to 300000 in `~/.claude/settings.json`, unless you already have a value. A plugin you already have from another source is not installed a second time. Restart open Claude Code sessions afterwards.
+It also sets `autoCompactWindow` to 300000 (the setting `compact-at`) in `~/.claude/settings.json`, unless you already have a value. A plugin you already have from another source is not installed a second time. Restart open Claude Code sessions afterwards.
 
 Claude Code has to stay open for the note to be written, and the notes appear as untracked files in your repository. To turn off only the automatic move: `claude plugin disable handoff-move@notostack`. `notostack uninstall` removes both plugins, and the setting if it still has the value notostack set.
 
@@ -488,7 +588,7 @@ Costs in the other sections use `data/prices.json` (Anthropic's list prices, wit
 ## Gateway (LiteLLM)
 
 ```
-notostack gateway start --profile laptop   # or: --profile pc
+notostack gateway start [--profile laptop|pc] [--local-port PORT]
 notostack gateway status [--json]          # exit 0 when running and healthy
 notostack gateway stop
 ```
@@ -504,16 +604,16 @@ The gateway is LiteLLM 1.110.1 in its own venv at `<home>/gateway/venv`. The lib
 ]
 ```
 
-- Local models go to Ollama at `127.0.0.1:11434` (`laptop`) or to llama-swap at `127.0.0.1:8080` (`pc`). If yours listens elsewhere on this machine, pass its port at each start: `notostack gateway start --profile pc --local-port 9292`. `upstream` is the model name there; it defaults to `id`.
+- Local models go to Ollama at `127.0.0.1:11434` (`laptop`) or to llama-swap at `127.0.0.1:8080` (`pc`). If yours listens elsewhere on this machine, pass its port once: `notostack gateway start --profile pc --local-port 9292`. Without `--profile`, `start` uses the profile and port of the last start; the first time, the one whose program answers, else `laptop`. `upstream` is the model name there; it defaults to `id`.
 - Free models are used only in projects you name (see Free models and your code).
 - Free-API models use `upstream` as LiteLLM's model name. Their key is the secret named in `secret` (`notostack secret set groq`). A model whose secret is not stored is skipped with a warning. The config holds only an environment-variable reference, never the key.
 - Claude tiers are refused: subscription OAuth never goes through the gateway.
 
-The proxy listens on `127.0.0.1:4000` only. It runs with a scrubbed environment: `PATH`, `LANG`, `HOME` set to `<home>/gateway`, `CONFIG_FILE_PATH`, a master key and the secrets the config needs. Each start writes a new random master key to `<home>/gateway/master.key` (mode 0600), which `run` sends to the gateway, and a second key to `local.key`, with which the gateway answers only for local models (see "Codex CLI and Hermes on gateway models"). `stop` ends the whole process group and deletes both keys.
+The proxy listens on `127.0.0.1:4000` only (the port is the setting `gateway-port`). It runs with a scrubbed environment: `PATH`, `LANG`, `HOME` set to `<home>/gateway`, `CONFIG_FILE_PATH`, a master key and the secrets the config needs. Each start writes a new random master key to `<home>/gateway/master.key` (mode 0600), which `run` sends to the gateway, and a second key to `local.key`, with which the gateway answers only for local models (see "Codex CLI and Hermes on gateway models"). `stop` ends the whole process group and deletes both keys.
 
 How the port and the key are protected:
 
-- `start` refuses, with exit 1, if anything already answers on port 4000 (`127.0.0.1` or `::1`). It never moves to another port.
+- `start` refuses, with exit 1, if anything already answers on its port (`127.0.0.1` or `::1`). It never moves to another port.
 - notostack binds the port itself before a key exists and hands the open socket to the proxy, which holds it until it ends. LiteLLM's app is served by a small notostack launcher, not by LiteLLM's command line.
 - Before sending the key, `run` connects and then checks that the same process (pid and start time) is still running. The key is never sent to another address, even if `providers.json` says so.
 - The key and state files of a proxy that died are removed by the next `run`, `gateway status`, `gateway start` or `gateway stop`.
@@ -555,14 +655,14 @@ uv run python -m unittest discover -s tests
 - The hook command records the absolute path of the Python that ran the install. If notostack moves, install again. A hook that fails to launch never exits 2 (Claude Code's block code): a missing module exits 1, and a missing Python has no exit status at all (tested). Claude Code's docs say such failures do not block unless the hook sets `onFailure: "block"`, which notostack never does. A launch failure inside a live Claude Code session was not tested.
 - `uninstall` never deletes the ledger, a catalog override or the `claude/` working directory in `<home>`, so `<home>` stays when they exist. An older notostack than the one that wrote a manifest is not supported. If the manifest is lost, `install` finds notostack's group and block already in the files, adds nothing and adopts them into a new manifest; a later `uninstall` then removes them but cannot know whether it created the `hooks` containers or `CLAUDE.md`, so it leaves an empty `"PreToolUse": []` and an empty `CLAUDE.md` behind.
 - For Claude Code only `~/.claude` is used. A Claude Code config directory set elsewhere is not detected.
-- The Codex and Hermes parts were run on Linux only (2026-12-24), in throwaway homes: Codex CLI 0.180.0 and 0.142.0 and Hermes 0.19.0 with a stand-in model server, and Codex CLI 0.142.0 and Hermes 0.19.0 with one real free model. Hermes 1.1.1 was run on 2026-12-25 with the stand-in server only. Changing an agent's directory variable after `install` leaves the old block where the manifest says it is; `uninstall` still removes it.
+- The Codex and Hermes parts were run on Linux only (2026-12-24), in throwaway homes: Codex CLI 0.180.0 and 0.142.0 and Hermes 0.19.0 with a stand-in model server, and Codex CLI 0.142.0 and Hermes 0.19.0 with one real free model. Hermes 1.1.1 was run on 2026-12-25 with the stand-in server and, for one question each way with Claude Code, for real. Setting Hermes's default, Ponytail, Caveman and the handoff skill were run with Hermes 1.1.1 and 0.19.0 and Claude Code 2.1.358 in throwaway homes. After `uninstall`, Hermes keeps `ponytail` in its list of disabled plugins, and `hermes config` may have moved a line of its `config.yaml`. `tests/live/calculator_live.py` lets the real agents build a small app without help, checks it and counts the tokens of each. Changing an agent's directory variable after `install` leaves the old block where the manifest says it is; `uninstall` still removes it.
 - The hook was seen live on Linux only: lowering a `sonnet` subagent to `haiku` on Claude Code 2.1.339 (stream-json call; earlier proofs on 2.1.337 and 2.1.335), and on 2.1.352 (2026-12-18) setting `haiku` on subagent calls that named no model, lowering a `sonnet` request to `haiku`, and logging its decisions. The Claude tier adapter was last run for real on 2.1.339. notostack checks behaviour, not the version (see "Claude tiers"). If a Claude Code update changed the hook's input or output format, the hook would stop routing (it fails open: Claude Code runs the subagent unchanged); `notostack doctor` cannot see that, so recheck the hook after a large Claude Code update. Claude Code itself was not run on macOS or Windows; the hook and the adapter are tested there with a stub `claude` only.
 - Marked text blocks (CLAUDE.md and env files) are for text files only. Their content must not contain its own begin or end marker line.
 - Consent: `notostack consent <tool>` shows the license and asks; only `yes` or `y` (any case, surrounding spaces ignored) accepts. `--accept-license` accepts without prompting; the license text is still printed. Without a TTY and without the flag, it declines and exits 1. Consent is recorded per tool and version, and a version change needs a new prompt.
-- Consent accepted by `notostack consent` alone is not persisted. The gateway, handoff and ccusage installs, through `notostack install`, record consent in their manifest entries.
-- `notostack install --accept-license TOOL` is repeatable (`litellm`, `auto-handoff`, `ccusage`). `notostack consent` still does not persist anything on its own.
+- Consent accepted by `notostack consent` alone is not persisted. The gateway, handoff, ccusage, Ponytail and Caveman installs, through `notostack install`, record consent in their manifest entries.
+- `notostack install --accept-license TOOL` is repeatable (`litellm`, `auto-handoff`, `ccusage`, `ponytail`, `caveman`). `notostack consent` still does not persist anything on its own.
 - The idle handoff was proven with Claude Code 2.1.357 in the terminal only, on Linux and, with a stand-in API, on Windows. It uses Claude Code's early-access plugin hooks, so an update can break it. After `uninstall`, Claude Code leaves empty `enabledPlugins` and `extraKnownMarketplaces` keys in `settings.json` and its own `plugins` folder.
-- The tool registry lists three tools, `litellm` 1.110.1, `auto-handoff` 0.1.0 and `ccusage` 20.1.3. ccusage was run for real on Linux x86_64 only, on made-up Codex and Hermes logs; its other builds are pinned by checksum and were not run. The CI wheel job checks that `tools.json`, `models.json`, `rules.json` and `providers.json` are in the installed wheel. It also checks `shared_rules.md`, `agent_rules.md` and both gateway lock files.
+- The tool registry lists five tools, `litellm` 1.110.1, `auto-handoff` 0.1.0, `ccusage` 20.1.3, `ponytail` 5.4.0 and `caveman` 5.1.0. ccusage was run for real on Linux x86_64 only, on made-up Codex and Hermes logs; its other builds are pinned by checksum and were not run. The CI wheel job checks that `tools.json`, `models.json`, `rules.json` and `providers.json` are in the installed wheel. It also checks `shared_rules.md`, `agent_rules.md` and both gateway lock files.
 - `notostack doctor` reads the environment only. Its one kind of request goes to Ollama on localhost, and only when `models.json` has a local model of the provider `ollama` (see Local models). Its probes are `uv --version`, `claude --version`, `claude --help`, and `node --version` only when a registered tool needs Node. It also checks that the recorded hook is still in `settings.json` and that its Python exists, and, when the gateway is installed, whether it runs. The only write: like `gateway status`, it removes the leftover key and state files of a gateway that has died. A missing `claude` is a warning, never a failure.
 - The manifest path is `$NOTOSTACK_HOME/manifest.json`, or `~/.notostack/manifest.json` when `NOTOSTACK_HOME` is unset. `secret set` and `secret delete` write the `secrets` list. The gateway install and uninstall functions write the `litellm` tool entry.
 - `install.sh` and `install.ps1` install notostack without the `secrets` extra unless you pass `--secrets` (`-Secrets`). With it, a source path containing `%`, `#` or `?` is refused. `install.ps1 -Secrets` and the PowerShell plan were not run on Linux; CI runs them.
@@ -572,7 +672,7 @@ uv run python -m unittest discover -s tests
 
 - The gateway runs on Linux x86_64 and macOS arm64 only. It is not supported on Windows, a deliberate exception to "works on Windows, macOS and Linux": LiteLLM needs `pywin32` there, which installs a `.pth` file, and the install refuses `.pth` files. This will be revisited only if a Windows lock can be built and tested in CI, and then only `pywin32.pth` would be allowed, matched by its exact hash. Linux arm64 and Intel macOS have no lock. `gateway start`, `stop` and `status` are POSIX-only.
 - The gateway was run against real local models on Linux only: Ollama (`laptop` profile) and llama-swap (`pc` profile, one run). On macOS, real LiteLLM ran once, with a stub model server. The automatic tests use a stand-in proxy. CI runs the full suite on Ubuntu, macOS and Windows, and the install round trip on all three.
-- The gateway port is fixed at 4000. `--local-port` is not remembered: without it, `start` uses the profile's default. It is not checked that the program on that port is Ollama or llama-swap.
+- The gateway uses one port, 4000 unless you change `gateway-port`. The profile and local port are remembered through `config.yaml`, so not when the last start had no local model. It is not checked that the program on that port is Ollama or llama-swap.
 - The gateway venv uses Python 3.12, which uv downloads if it is missing. The install needs network access to PyPI. Every wheel is checked against its pinned hash.
 - `config.yaml` is JSON, which YAML readers accept. It is regenerated on every start, so edits to it are lost.
 - LiteLLM loads a `.env` file from its working directory, `<home>/gateway`. notostack never writes one there.

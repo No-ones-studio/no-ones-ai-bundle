@@ -1,0 +1,25 @@
+{
+  "name": "notostack-skills",
+  "owner": { "name": "No One's Studio" },
+  "metadata": { "description": "Third-party plugins notostack installs, each pinned to one commit" },
+  "plugins": [
+    {
+      "name": "ponytail",
+      "description": "Lazy senior developer: the simplest solution that works.",
+      "source": {
+        "source": "github",
+        "repo": "DietrichGebert/ponytail",
+        "sha": "4b36f09c2754e7663f93afe1ee8b79b684e59356"
+      }
+    },
+    {
+      "name": "caveman",
+      "description": "Terse replies that keep every technical fact.",
+      "source": {
+        "source": "github",
+        "repo": "JuliusBrussee/caveman",
+        "sha": "35c0b3066f039a5e49f07faec2585270da15e37f"
+      }
+    }
+  ]
+}

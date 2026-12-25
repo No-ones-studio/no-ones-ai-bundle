@@ -8,6 +8,7 @@ process (pid and start time) is still alive. Subscription OAuth never goes throu
 Claude tiers are refused in the config.
 """
 
+import hashlib
 import json
 import os
 import platform
@@ -24,14 +25,16 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from importlib.resources import files
 from pathlib import Path
+from typing import Any
 
 from notostack.adapters import local_opener
-from notostack.catalog import CLAUDE_TIERS, LOCAL_TIER, Model
+from notostack.catalog import CLAUDE_TIERS, LOCAL_TIER, Model, billions, is_small, read_found
 from notostack.consent import Ask, Clock, Write, grant_consent
 from notostack.fileio import atomic_write_text, make_private_dir
 from notostack.manifest import Manifest, read_manifest, update_manifest
 from notostack.registry import ToolSpec
 from notostack.router import FREE_TIER
+from notostack.settings import DEFAULTS, FREE_FIRST, FREE_ONLY, LOCAL_FIRST, LOCAL_ONLY, read
 
 TOOL = "litellm"
 GATEWAY_DIRNAME = "gateway"
@@ -43,7 +46,7 @@ LOCAL_KEY_FILENAME = "local.key"  # opens the local models only: for an agent in
 PID_FILENAME = "proxy.pid"
 LOG_FILENAME = "proxy.log"
 HOST = "127.0.0.1"
-PORT = 4000
+PORT: int = DEFAULTS["gateway-port"]
 GATEWAY_PYTHON = "3.12"
 LOCAL_PORTS = {"laptop": 11434, "pc": 8080}  # profile to its local server's default port: Ollama, llama-swap
 PROFILES = tuple(LOCAL_PORTS)
@@ -54,6 +57,10 @@ SECRET_ENV_PREFIX = "NOTOSTACK_SECRET_"
 GUARD_ENV = "NOTOSTACK_GUARD"  # read by gateway_launcher.py
 ROTATION_FILENAME = "rotation.json"  # which free models work, written by gateway_launcher.Rotation
 ROTATING_MODEL = "notostack-free"  # the gateway's own model: whichever free model works
+AUTO_MODEL = "notostack-auto"  # the same, and the local models after it: the one that works in every project
+HELPER_MODEL = "notostack-helper"  # the local models first, then the free ones: for an agent's own subagents
+CHECK_ENV = ("HOME", "PATH", "USER", "LANG", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME")  # for that command
+OWN_MODELS = (ROTATING_MODEL, AUTO_MODEL, HELPER_MODEL)
 AGENT_CONTEXT_TOKENS = 64_000  # Hermes refuses a smaller window, and Codex's own prompt is about 10,000 tokens
 START_TIMEOUT_SECONDS = 120.0
 STOP_TIMEOUT_SECONDS = 10.0
@@ -232,32 +239,35 @@ def secret_env_name(name: str) -> str:
     return SECRET_ENV_PREFIX + name.upper().replace(".", "_").replace("-", "_")
 
 
-def _local_base(profile: str, local_port: int | None) -> str:
+def _local_base(profile: str, local_port: int | None, own_port: int) -> str:
     if profile not in PROFILES:
         raise GatewayError(f"unknown profile {profile!r}; expected one of {list(PROFILES)}")
     port = LOCAL_PORTS[profile] if local_port is None else local_port
-    if not 1 <= port <= MAX_PORT or port == PORT:
-        raise GatewayError(f"local port {port} must be 1 to {MAX_PORT} and not {PORT}, the gateway's own port")
+    if not 1 <= port <= MAX_PORT or port == own_port:
+        raise GatewayError(f"local port {port} must be 1 to {MAX_PORT} and not {own_port}, the gateway's own port")
     return f"http://{HOST}:{port}"
 
 
 def render_config(
-    catalog: Sequence[Model], profile: str, secret_names: Collection[str], local_port: int | None = None
+    catalog: Sequence[Model], profile: str, secret_names: Collection[str], local_port: int | None = None,
+    own_port: int = PORT,
 ) -> GatewayConfig:
     """LiteLLM config for every catalog model with provider "litellm". ``local_port`` is where Ollama or
     llama-swap listens, when it is not that program's default."""
-    local_base = _local_base(profile, local_port)
+    local_base = _local_base(profile, local_port, own_port)
     entries, needed, skipped = [], [], []
     for model in catalog:
         if model.provider != TOOL:
             continue
-        if model.id == ROTATING_MODEL:
+        if model.id in OWN_MODELS:
             raise GatewayError(f"model {model.id!r}: this id is the gateway's own; rename the entry in models.json")
         if model.tier in CLAUDE_TIERS:
             raise GatewayError(f"model {model.id!r}: Claude tiers never go through the gateway (subscription OAuth)")
         upstream = model.upstream or model.id
         if model.tier == "local" and profile == "laptop":
             params = {"model": f"ollama_chat/{upstream}", "api_base": local_base}
+            if model.context_tokens:  # else Ollama takes a window of its own choice and cuts a longer prompt
+                params["num_ctx"] = model.context_tokens
         elif model.tier == "local":
             params = {"model": f"openai/{upstream}", "api_base": f"{local_base}/v1", "api_key": "none"}
         elif model.secret is None:
@@ -271,21 +281,48 @@ def render_config(
         # Codex CLI speaks only the Responses API. LiteLLM answers it from Chat Completions, which every upstream has.
         params["use_chat_completions_api"] = True
         entries.append({"model_name": model.id, "litellm_params": params})
-    return GatewayConfig({"model_list": entries}, tuple(dict.fromkeys(needed)), tuple(skipped))
+    # Without retries of LiteLLM's own, a busy model fails at once and the rotation goes on to the next one.
+    settings = {"router_settings": {"num_retries": 0}}
+    return GatewayConfig({"model_list": entries, **settings}, tuple(dict.fromkeys(needed)), tuple(skipped))
 
 
 def is_agent_sized(model: Model) -> bool:
     return model.context_tokens is None or model.context_tokens >= AGENT_CONTEXT_TOKENS
 
 
+def _agent_sized(catalog: Sequence[Model], *tiers: str) -> list[Model]:
+    return [m for m in catalog if m.provider == TOOL and m.tier in tiers and is_agent_sized(m)]
+
+
+def _smallest_window(models: Sequence[Model]) -> int | None:
+    return min((model.context_tokens for model in models if model.context_tokens), default=None)
+
+
 def rotating_model(catalog: Sequence[Model]) -> Model | None:
     """The model that stands for every free one with room for an agent, or None when there is none."""
-    free = [m for m in catalog if m.provider == TOOL and m.tier == FREE_TIER and is_agent_sized(m)]
+    free = _agent_sized(catalog, FREE_TIER)
     if not free:
         return None
-    windows = [model.context_tokens for model in free if model.context_tokens]
-    return Model(id=ROTATING_MODEL, tier=FREE_TIER, provider=TOOL, limits=None,
-                 context_tokens=min(windows) if windows else None)
+    return Model(id=ROTATING_MODEL, tier=FREE_TIER, provider=TOOL, limits=None, context_tokens=_smallest_window(free))
+
+
+def auto_model(catalog: Sequence[Model], rule: str = FREE_FIRST) -> Model | None:
+    """The model that stands for all of them, in the order the setting ``lead`` gives. None unless there are two to
+    choose from. It counts as local when a local one is among them, because it then answers without the free ones."""
+    if len(_agent_sized(catalog, FREE_TIER, LOCAL_TIER)) < 2:
+        return None
+    tiers = {FREE_ONLY: (FREE_TIER,), LOCAL_ONLY: (LOCAL_TIER,)}.get(rule, (FREE_TIER, LOCAL_TIER))
+    able = _agent_sized(catalog, *tiers)
+    if not able:
+        return None
+    return Model(id=AUTO_MODEL, tier=LOCAL_TIER if any(m.tier == LOCAL_TIER for m in able) else FREE_TIER, provider=TOOL,
+                 limits=None, context_tokens=_smallest_window(able))
+
+
+def helper_model(catalog: Sequence[Model], rule: str = LOCAL_FIRST) -> Model | None:
+    """The same for an agent's own subagents, with an order of its own: the setting ``helpers``."""
+    auto = auto_model(catalog, rule)
+    return replace(auto, id=HELPER_MODEL) if auto else None
 
 
 @dataclass(frozen=True)
@@ -307,14 +344,58 @@ def model_health(home: Path) -> dict[str, Health]:
         return {}
 
 
-def served_models(catalog: Sequence[Model], rendered: GatewayConfig) -> list[dict]:
+def served_models(
+    catalog: Sequence[Model], rendered: GatewayConfig, settings: Mapping[str, Any] = DEFAULTS,
+) -> list[dict]:
     """What the launcher needs to list the models and to keep the local key to the local ones."""
     names = {entry["model_name"] for entry in rendered.config["model_list"]}
-    rotating = rotating_model([model for model in catalog if model.id in names])
+    served = [model for model in catalog if model.id in names]
+    own = [model for model in (rotating_model(served), auto_model(served, settings["lead"]),
+                               helper_model(served, settings["helpers"])) if model]
     return [
         {"id": model.id, "local": model.tier == LOCAL_TIER, "context_tokens": model.context_tokens}
-        for model in (*catalog, *([rotating] if rotating else [])) if model.id in names or model is rotating
+        for model in (*served, *own)
     ]
+
+
+def free_facts(home: Path, catalog: Sequence[Model]) -> dict[str, dict]:
+    """Per free model: its provider, and how it did in the last check (free_models.py)."""
+    tested = {item["model"]["upstream"]: item for item in read_found(home).get("models", ())}
+    return {model.id: {"provider": model.secret,
+                       "score": 0 if is_small(model.upstream or model.id) else tested.get(model.upstream, {}).get("score", 0),
+                       "seconds": tested.get(model.upstream, {}).get("seconds", 99), "billions": billions(model.upstream or model.id)}
+            for model in catalog if model.tier == FREE_TIER}
+
+
+def guard_settings(home: Path, catalog: Sequence[Model], rendered: GatewayConfig) -> dict:
+    """What gateway_launcher.Guard is told, except the local key."""
+    settings = read(home)
+    models = served_models(catalog, rendered, settings)
+    served = {model["id"] for model in models}
+    return {
+        "models": models, "rotating": ROTATING_MODEL, "state": str(gateway_dir(home) / ROTATION_FILENAME),
+        "rotate": [m.id for m in _agent_sized(catalog, FREE_TIER) if m.id in served],
+        "facts": free_facts(home, catalog), "auto": AUTO_MODEL, "helper": HELPER_MODEL,
+        "auto_local": [m.id for m in _agent_sized(catalog, LOCAL_TIER) if m.id in served],
+        "lead": settings["lead"], "helpers": settings["helpers"], "is_spread": settings["spread"],
+        "check": list(settings["local-check"]), "port": settings["gateway-port"],
+        "limits": {"patience": settings["patience-seconds"], "answer": settings["answer-seconds"],
+                   "whole": settings["whole-answer-seconds"], "rest": settings["rest-seconds"]},
+    }
+
+
+def fingerprint(home: Path, catalog: Sequence[Model], rendered: GatewayConfig) -> str:
+    """Changes when a gateway started now would behave differently: its code, its models or its settings."""
+    settings = json.dumps([rendered.config, guard_settings(home, catalog, rendered)], sort_keys=True)
+    return hashlib.sha256(LAUNCHER.read_bytes() + settings.encode("utf-8")).hexdigest()
+
+
+def running_fingerprint(home: Path) -> str | None:
+    """The fingerprint of the gateway that was started last; None for one started before v0.12.0."""
+    try:
+        return json.loads((gateway_dir(home) / PID_FILENAME).read_text(encoding="utf-8")).get("fingerprint")
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def scrubbed_env(home: Path, master_key: str, secret_values: Mapping[str, str]) -> dict[str, str]:
@@ -515,23 +596,24 @@ def start(
     profile: str,
     get_secret: GetSecret,
     *,
-    port: int = PORT,
+    port: int | None = None,
     local_port: int | None = None,
     timeout: float = START_TIMEOUT_SECONDS,
     healthy: Callable[[int], bool] = _healthy,
 ) -> tuple[Status, GatewayConfig]:
-    """Claim the port, write the config and a fresh master key, start the proxy, wait until healthy."""
+    """Claim the port (default: the setting), write the config and a fresh master key, start the proxy, wait until healthy."""
     _require_posix()
     if not (_bin_dir(_venv(home)) / "litellm").exists():
         raise GatewayError("the gateway is not installed")
     if status(home, healthy).running:
         raise GatewayError("the gateway is already running")
+    port = read(home)["gateway-port"] if port is None else port
     base = gateway_dir(home)
     base.chmod(PRIVATE_DIR_MODE)
     with _claim_port(port) as listener:
         _clear_run_files(home)  # only with the port in hand: a start that lost it must not touch the winner's files
         manifest = read_manifest(home)
-        rendered = render_config(catalog, profile, {entry.name for entry in manifest.secrets}, local_port)
+        rendered = render_config(catalog, profile, {entry.name for entry in manifest.secrets}, local_port, port)
         values = {}
         for name in rendered.secrets:
             value = get_secret(name)
@@ -541,18 +623,15 @@ def start(
         atomic_write_text(base / CONFIG_FILENAME, json.dumps(rendered.config, indent=2) + "\n")
         key = "sk-" + secrets.token_hex(32)
         local_key = "sk-" + secrets.token_hex(32)
-        models = served_models(catalog, rendered)
-        served = {model["id"] for model in models}
-        guard = {
-            "local_key": local_key, "models": models, "rotating": ROTATING_MODEL, "state": str(base / ROTATION_FILENAME),
-            "rotate": [m.id for m in catalog if m.id in served and m.tier == FREE_TIER and is_agent_sized(m)],
-        }
+        guard = {"local_key": local_key, "check_env": {name: os.environ[name] for name in CHECK_ENV if name in os.environ},
+                 **guard_settings(home, catalog, rendered)}
         process = _spawn(home, listener, {**scrubbed_env(home, key, values), GUARD_ENV: json.dumps(guard)})
     # Our copy of the socket is closed now: only the launcher holds the port.
     _CHILDREN[process.pid] = process
     record = _Record(process.pid, port, process_start(process.pid))
     with _open_private(base / PID_FILENAME) as handle:  # state before key: a key never exists without it
-        json.dump({"pid": record.pid, "port": record.port, "started": record.started}, handle)
+        json.dump({"pid": record.pid, "port": record.port, "started": record.started,
+                   "fingerprint": fingerprint(home, catalog, rendered)}, handle)
     for name, value in ((LOCAL_KEY_FILENAME, local_key), (KEY_FILENAME, key)):
         with _open_private(base / name) as handle:
             handle.write(value)

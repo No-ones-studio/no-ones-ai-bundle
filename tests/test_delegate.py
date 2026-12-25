@@ -17,6 +17,7 @@ from notostack.free_tier import allow_project
 from notostack.gateway import Status
 from notostack.ledger import load_ledger
 from notostack.manifest import OwnedBlock, update_manifest
+from notostack.secretstore import SecretsError
 from test_setup import Sandbox
 
 SEPARATE_HERMES = delegate._separate_hermes
@@ -86,6 +87,62 @@ class CopyTests(DelegateSandbox):
         self.assertIn("1 untracked", err)
         self.assertEqual((self.repo / "a.txt").read_bytes(), b"two\n")
         self.assertEqual(self.left_over(), [])
+
+    def seen(self, task, directory=None):
+        """The files of the copy that the project does not track."""
+        found = []
+        self.act = lambda cwd: found.extend(path.relative_to(cwd).as_posix() for path in cwd.rglob("*")
+                                            if path.is_file() and path.name not in (".git", "a.txt"))
+        with mock.patch("notostack.delegate.current_project", lambda: directory or self.repo):
+            code, _, err = self.delegate(task)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.left_over(), [])
+        return sorted(found), err
+
+    def test_new_files_come_along_when_the_task_names_them_or_their_folder(self):
+        for name in ("calc/engine.py", "calc/errors.py", "calc/.env", "calc/deep/x.py", "other/y.py", "top.py", ".env", "it's [odd].py"):
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name, encoding="utf-8")
+        status = self.git("status", "--porcelain", "-uall")
+        calc = ["calc/deep/x.py", "calc/engine.py", "calc/errors.py"]
+        cases = {
+            "review calc/engine.py.": calc, "review calc/": calc, "review the `calc` folder": calc,
+            f"look at {self.repo.as_posix()}/calc/engine.py": calc, "look at calc/deep/x.py": ["calc/deep/x.py"],
+            "check top.py, please": ["top.py"], "what does ./top.py do?": ["top.py"], "read it's [odd].py": ["it's [odd].py"],
+            "the calc app": [], "stop.py or top.pyc": [], "read calc/.env": ["calc/.env", *calc], "see .env": [".env"],
+        }
+        for task, expected in cases.items():
+            with self.subTest(task=task):
+                self.assertEqual(self.seen(task)[0], expected)
+        self.assertEqual(self.seen("review engine.py", self.repo / "calc")[0], ["engine.py"])
+        self.assertEqual(self.git("status", "--porcelain", "-uall"), status)
+
+    def test_a_repository_inside_the_project_is_named_as_missing(self):
+        (self.repo / "other").mkdir()
+        subprocess.run(["git", "init", "-q", str(self.repo / "other")], check=True)
+        (self.repo / "other" / "b.txt").write_bytes(b"x")
+        code, _, err = self.delegate("read `other/`")
+        self.assertEqual(code, 0, err)
+        self.assertIn("other/", err)
+
+    def test_many_new_files_do_not_hold_up_the_task(self):
+        names, started = [f"web/modules/p{i}/lib/f.js" for i in range(20_000)], time.monotonic()
+        self.assertFalse(any(delegate._is_named(name, ["", "./"], "fix the bug " * 500) for name in names))
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_both_agents_are_told_which_new_files_are_missing(self):
+        (self.repo / "new.txt").write_bytes(b"x")
+        self.assertIn("new.txt", self.seen("look")[1])
+        self.assertIn("not in your copy", self.calls[-1][0][-1])
+        self.assertNotIn("not in your copy", (self.seen("look at new.txt"), self.calls[-1][0][-1])[1])
+
+    def test_a_patch_to_a_new_file_applies(self):
+        (self.repo / "new.txt").write_bytes(b"one\n")
+        self.act = lambda cwd: (cwd / "new.txt").write_bytes(b"one\ntwo\n")
+        data = json.loads(self.delegate("--write", "--json", "add a line to new.txt")[1])
+        self.git("apply", data["patch"])
+        self.assertEqual(((self.repo / "new.txt").read_bytes(), data["files"]), (b"one\ntwo\n", ["new.txt"]))
 
     def test_write_saves_a_patch_that_applies_to_the_project_as_it_was(self):
         (self.repo / "a.txt").write_bytes(b"two\n")
@@ -164,8 +221,8 @@ class AgentTests(DelegateSandbox):
         plugin = self.root / "h" / HERMES_PLUGIN / "__init__.py"
         os.environ["HERMES_HOME"] = str(self.root / "h")
         update_manifest(self.home, lambda m: delegate_replace(m, OwnedBlock(str(plugin), BLOCK_ID, True)))
-        for name, value in {"is_supported": lambda: True, "status": lambda home: Status(True, True, 1, 4000)}.items():
-            patch = mock.patch(f"notostack.delegate.gateway.{name}", value)
+        for name, value in {"gateway.is_supported": lambda: True, "resume": lambda home: Status(True, True, 1, 4000)}.items():
+            patch = mock.patch(f"notostack.delegate.{name}", value)
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -237,6 +294,12 @@ class AgentTests(DelegateSandbox):
         models = load_ledger(self.home / "ledger.json").models
         self.assertEqual({name: (use.requests, use.tokens) for name, use in models.items()},
                          {"fre": (1, 0), "other": (3, 9)})
+
+    def test_a_key_that_cannot_be_read_is_an_error_message(self):
+        with mock.patch("notostack.delegate.pick_gateway_model", side_effect=SecretsError("no passphrase")):
+            code, _, err = self.delegate("task")
+        self.assertEqual(code, 1)
+        self.assertIn("no passphrase", err)
 
     def test_a_named_gateway_model_goes_through_the_gateway(self):
         self.use_gateway(FREE, LOCAL)
@@ -350,6 +413,10 @@ class SeparateHermesTests(DelegateSandbox):
 
 
 class RunTests(unittest.TestCase):
+    def test_a_task_too_long_for_an_argument_is_a_failed_attempt(self):
+        with self.assertRaisesRegex(AdapterError, "git cannot be started"):
+            delegate._run(["git", "\u0633" * 2_000_000], Path("."), os.environ, 10)
+
     def test_a_missing_program_is_named(self):
         with self.assertRaisesRegex(AdapterError, "not found on PATH"):
             delegate._run(["notostack-no-such-program"], Path.cwd(), os.environ, 5)

@@ -28,11 +28,15 @@ class KeysTests(Sandbox):
             "gateway.is_supported": lambda: True, "gateway.is_installed": lambda home: True,
             "gateway.status": lambda home: Status(self.running, self.running, None, None),
             "gateway.start": self.start, "gateway.stop": lambda home: self.sent.append("stop"),
-            "current_project": lambda: self.project,
+            "run_check": lambda ctx, home: self.sent.append("check"),
+            "choose_options": lambda home, profile, port: (profile or "laptop", port),
         }.items():
             patch = mock.patch(f"notostack.keys_cli.{name}", value)
             patch.start()
             self.addCleanup(patch.stop)
+        patch = mock.patch("notostack.free_cli.current_project", lambda: self.project)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def start(self, home, catalog, profile, read, local_port=None):
         self.sent.append((profile, local_port, read("zai")))
@@ -65,19 +69,19 @@ class KeysTests(Sandbox):
 
     def test_a_key_a_model_a_project_and_a_test(self):
         self.typed = [f" {KEY}\n"]
-        code, out, err = self.keys("1", "y", "y", args=("--profile", "pc", "--local-port", "8234"))
+        code, out, err = self.keys("1", "y", "y", "y", args=("--profile", "pc", "--local-port", "8234"))
         self.assertEqual(code, 0, err)
         self.assertNotIn(KEY, out + err)
         self.assertEqual([secret.name for secret in read_manifest(self.home).secrets], ["zai"])
         self.assertIn("zai-glm-4.7-flash", [model.id for model in load_models(self.home)])
         self.assertTrue(is_allowed(self.home, self.project, self.fail))
-        self.assertEqual(self.sent, [("pc", 8234, KEY), "zai-glm-4.7-flash"])
+        self.assertEqual(self.sent, ["check", ("pc", 8234, KEY), "zai-glm-4.7-flash"])
         self.assertIn("works (7 tokens)", out)
         self.assertNotIn(KEY.encode(), b"".join(p.read_bytes() for p in self.home.rglob("*") if p.is_file()))
 
     def test_every_no_is_respected(self):
         self.typed = [KEY]
-        code, out, _ = self.keys("1", "", "")
+        code, out, _ = self.keys("1", "", "", "")
         self.assertEqual((code, self.sent), (0, []))
         self.assertFalse(is_allowed(self.home, self.project, self.fail))
         self.assertIn("gateway start --profile laptop", out)
@@ -88,19 +92,19 @@ class KeysTests(Sandbox):
         self.assertEqual((code, self.home.joinpath("models.json").exists()), (0, False))
         self.assertIn("nothing was added", out)
         self.typed = [KEY]
-        self.keys("1", "y", "")
+        self.keys("1", "y", "", "")
         self.typed = [""]
-        self.assertEqual(self.keys("1", "y")[0], 0)
+        self.assertEqual(self.keys("1", "", "y")[0], 0)
         self.assertEqual(self.sent, [("laptop", None, KEY), "zai-glm-4.7-flash"])
 
     def test_a_running_gateway_is_restarted_to_get_the_new_key(self):
         self.running, self.typed = True, [KEY]
-        self.assertIn("restarts", self.keys("1", "", "y")[1])
+        self.assertIn("restarts", self.keys("1", "", "", "y")[1])
         self.assertEqual(self.sent[0], "stop")
 
     def test_a_failed_test_is_a_failure_that_says_where_to_look(self):
         self.failing, self.typed = {"zai-glm-4.7-flash"}, [KEY]
-        code, out, _ = self.keys("1", "", "y")
+        code, out, _ = self.keys("1", "", "", "y")
         self.assertEqual(code, 1)
         self.assertIn("zai-glm-4.7-flash: failed: HTTP 401", out)
         self.assertIn("proxy.log", out)
@@ -108,7 +112,7 @@ class KeysTests(Sandbox):
     def test_the_test_flag_tries_every_free_model_and_asks_nothing(self):
         self.assertIn("no free model", self.run_cli("keys", "--test")[2])
         for provider in load_free_providers(self.home)[:2]:
-            add_model(self.home, provider.model)
+            add_model(self.home, provider.models[0])
         self.assertIn("does not run", self.run_cli("keys", "--test")[2])
         self.running, self.failing = True, {"zai-glm-4.7-flash"}
         code, out, _ = self.run_cli("keys", "--test")
@@ -117,7 +121,7 @@ class KeysTests(Sandbox):
 
     def test_end_of_input_keeps_what_was_added(self):
         self.typed = [KEY]
-        with mock.patch("notostack.keys_cli._offer_project", side_effect=EOFError):
+        with mock.patch("notostack.keys_cli.ask_once", side_effect=EOFError):
             self.assertEqual(self.keys("1")[0], 1)
         self.assertEqual([secret.name for secret in read_manifest(self.home).secrets], ["zai"])
 
@@ -125,15 +129,16 @@ class KeysTests(Sandbox):
 class CatalogTests(Sandbox):
     def test_every_shipped_provider_fits_an_empty_catalog(self):
         providers = load_free_providers(self.home)
-        self.assertEqual([add_model(self.home, p.model) for p in providers], [True] * len(providers))
-        self.assertEqual(add_model(self.home, providers[0].model), False)
-        self.assertTrue({p.model["id"] for p in providers} <= {m.id for m in load_models(self.home)})
+        models = [model for provider in providers for model in provider.models]
+        self.assertEqual([add_model(self.home, model) for model in models], [True] * len(models))
+        self.assertEqual(add_model(self.home, models[0]), False)
+        self.assertTrue({model["id"] for model in models} <= {m.id for m in load_models(self.home)})
 
     def test_the_users_own_entries_stay(self):
         self.home.mkdir()
         mine = {"id": "mine", "tier": "local", "provider": "ollama", "context_tokens": 9}
         (self.home / "models.json").write_text(json.dumps([mine]), encoding="utf-8")
-        add_model(self.home, load_free_providers(self.home)[0].model)
+        add_model(self.home, load_free_providers(self.home)[0].models[0])
         entries = json.loads((self.home / "models.json").read_text(encoding="utf-8"))
         self.assertEqual((entries[0], len(entries)), (mine, 2))
 
@@ -141,10 +146,17 @@ class CatalogTests(Sandbox):
         good = load_free_providers(self.home)[0]
         self.home.mkdir()
         for change in ({"tier": "local"}, {"secret": "other"}, {"provider": "ollama", "secret": None}):
-            entry = {**good.__dict__, "model": {**good.model, **change}}
+            entry = {**good.__dict__, "models": [good.models[0], {**good.models[0], "id": "second", **change}]}
             (self.home / "free_providers.json").write_text(json.dumps([entry]), encoding="utf-8")
             with self.subTest(change=change), self.assertRaises(CatalogError):
                 load_free_providers(self.home)
+
+    def test_a_list_with_one_model_per_provider_still_works(self):
+        good = load_free_providers(self.home)[0]
+        self.home.mkdir()
+        entry = {**{k: v for k, v in good.__dict__.items() if k != "models"}, "model": good.models[0]}
+        (self.home / "free_providers.json").write_text(json.dumps([entry]), encoding="utf-8")
+        self.assertEqual(load_free_providers(self.home)[0].models, (good.models[0],))
 
 
 class AllowProjectTests(Sandbox):

@@ -9,25 +9,31 @@ import argparse
 import difflib
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from notostack import agent_models, ccusage, claude_hooks, gateway, handoff, shared_rules
+from notostack import agent_models, ccusage, claude_hooks, gateway, handoff, shared_rules, skills
 from notostack.agents import AGENTS, CLAUDE_CODE, CODEX, CODEX_OVERRIDE, HERMES, Agent, agent_root, found_agents, missing_message
-from notostack.catalog import load_models
+from notostack.catalog import Model, load_models
 from notostack.consent import has_consent, is_accepted_answer, license_lines
 from notostack.delegate import DIRNAME as DELEGATE_DIRNAME
 from notostack.doctor import render_text, run_checks
-from notostack.gateway import GatewayError
+from notostack.free_cli import ask_once
+from notostack.gateway import HELPER_MODEL, GatewayError
+from notostack.gateway_resume import bring_up, is_outdated
 from notostack.hook_log import LOCK_FILENAME, LOG_FILENAME, ROTATED_FILENAME
 from notostack.ledger import LEDGER_FILENAME
+from notostack.models_cli import check_when_due
 from notostack.manifest import LOCK_SUFFIX, Manifest, ManifestError, read_manifest
 from notostack.jsonkey import parse_object, serialize_like
 from notostack.menu import choose
 from notostack.paths import MANIFEST_FILENAME
 from notostack.registry import ToolSpec, find_tool
+from notostack.settings import LIMITS, LOCAL, MODELS, SESSIONS, read, restore, save, stored_text
+from notostack.settings_cli import apply as apply_settings
+from notostack.settings_cli import differences, edit, offer_local_model, parse_pairs, shown, warnings
 from notostack.secretstore import SecretsError, delete_secret
 
 if TYPE_CHECKING:
@@ -46,25 +52,33 @@ HANDOFF_ITEM = "handoff"
 CCUSAGE_ITEM = "ccusage"
 MODELS_ITEM = "agent-models"
 COOPERATE_ITEM = "cooperate"
+PONYTAIL_ITEM = "ponytail"
+CAVEMAN_ITEM = "caveman"
+HANDOFF_SKILL_ITEM = "handoff-skill"
 COMPONENTS = {  # every item, in the order of the menu, with what the menu says about it
     HOOK_ITEM: "routing hook: sets the model of some Claude Code subagents",
     RULES_ITEM: "rules block: advice in each agent's own instructions file",
     GATEWAY_ITEM: "gateway to local and free models (third party: LiteLLM; about 700 MB)",
     HANDOFF_ITEM: "idle handoff: two Claude Code plugins (one is third party)",
     CCUSAGE_ITEM: "ccusage: Codex CLI and Hermes usage in `notostack report` (third party)",
-    MODELS_ITEM: "gateway models for Codex CLI and Hermes, as an extra choice (`--profile` or `--provider notostack`)",
+    MODELS_ITEM: "gateway models for Codex CLI (`--profile notostack`) and Hermes (its default, if it has no provider yet)",
     COOPERATE_ITEM: "cooperation: Claude Code and Hermes may hand tasks to each other (`notostack delegate`)",
+    PONYTAIL_ITEM: "Ponytail: the simplest solution that works, in Claude Code and Hermes (third party)",
+    CAVEMAN_ITEM: "Caveman: terse replies, in Claude Code and Hermes (third party)",
+    HANDOFF_SKILL_ITEM: "handoff skill for Hermes: a note to continue from in a new session (third party)",
 }
 ONLY_CHOICES = tuple(COMPONENTS)
-DEFAULT_ITEMS = (HOOK_ITEM, RULES_ITEM, HANDOFF_ITEM)  # Enter at the menu; a license is still asked
-LICENSED_ITEMS = {GATEWAY_ITEM: GATEWAY_TOOL, HANDOFF_ITEM: handoff.TOOL, CCUSAGE_ITEM: ccusage.TOOL}
+DEFAULT_ITEMS = (  # Enter at the menu; a license is still asked
+    HOOK_ITEM, RULES_ITEM, HANDOFF_ITEM, MODELS_ITEM, COOPERATE_ITEM, PONYTAIL_ITEM, CAVEMAN_ITEM, HANDOFF_SKILL_ITEM)
+LICENSED_ITEMS = {GATEWAY_ITEM: GATEWAY_TOOL, HANDOFF_ITEM: handoff.TOOL, CCUSAGE_ITEM: ccusage.TOOL,
+                  **{item: found.tool for item, found in skills.SETS.items()}}
 OPT_IN_BLOCKS = {  # never part of a plain --yes; once chosen, later installs keep it up to date
     MODELS_ITEM: agent_models.BLOCK_ID, COOPERATE_ITEM: shared_rules.COOPERATION_BLOCK_ID,
 }
 CLAUDE_ONLY_ITEMS = frozenset({HOOK_ITEM, HANDOFF_ITEM})
 HANDLED_ERRORS = (
     claude_hooks.HooksError, shared_rules.SharedRulesError, GatewayError, handoff.HandoffError,
-    ccusage.CcusageError, agent_models.AgentModelsError, SecretsError, ValueError, OSError,
+    ccusage.CcusageError, agent_models.AgentModelsError, skills.SkillsError, SecretsError, ValueError, OSError,
 )
 
 
@@ -95,11 +109,15 @@ def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser
     )
     install.add_argument(
         "--accept-license", action="append", default=[], metavar="TOOL",
-        help="accept a tool's license and install it (repeatable; today: litellm, auto-handoff, ccusage)",
+        help="accept a tool's license and install it (repeatable; today: litellm, auto-handoff, ccusage, ponytail, caveman)",
     )
     install.add_argument(
         "--only", action="append", default=[], choices=ONLY_CHOICES, metavar="ITEM",
         help=f"plan only this item (repeatable; one of: {', '.join(ONLY_CHOICES)}; default: ask, or all of them)",
+    )
+    install.add_argument(
+        "--set", action="append", default=[], metavar="NAME=VALUE",
+        help="choose a setting, for example lead=local-first (repeatable; `notostack settings --list` shows them all)",
     )
     uninstall = subcommands.add_parser("uninstall", help="remove everything the manifest records, in reverse order")
     uninstall.add_argument("--dry-run", action="store_true", help="show what would be removed, with diffs, and write nothing")
@@ -177,7 +195,39 @@ def _plan_agent_models(home: Path, claude: Path, agents: tuple[Agent, ...], mani
                  adopts=path not in recorded and before == after)
             for path, before, after in agent_models.plan(home, agent.name, root, catalog, manifest)
         ]
+        if agent.name == HERMES:
+            planned += _plan_hermes_default(home, root, catalog)
     return planned
+
+
+def _plan_hermes_default(home: Path, root: Path, catalog: Sequence[Model]) -> list[Item]:
+    try:
+        change = agent_models.plan_default(home, catalog)
+    except agent_models.AgentModelsError as exc:
+        print(f"note: Hermes's default model was not looked at: {exc}")
+        return []
+    if change is None:
+        print(f"note: Hermes has a provider of its own, which stays its default; ours is `hermes --provider "
+              f"{agent_models.PROVIDER}`")
+        return []
+    before, after = ("".join(f"{key}: {value}\n" for key, value in side.items() if value) for side in change)
+    return [Item(f"{MODELS_ITEM} (Hermes's default, set with `hermes config`)", root / "config.yaml", before, after,
+                 lambda: agent_models.set_default(home, catalog)),
+            *_plan_helpers(home, root, change[1])]
+
+
+def _plan_helpers(home: Path, root: Path, settings: Mapping[str, str | None]) -> list[Item]:
+    """The note that makes Hermes use its subagents on its own, once they have the smaller model."""
+    if settings["delegation.model"] != HELPER_MODEL:
+        return []
+    block_id = shared_rules.HELPERS_BLOCK_ID
+    try:
+        path, before, after = shared_rules.plan(home, AGENTS[HERMES], root, block_id=block_id)
+    except shared_rules.SharedRulesError as exc:
+        print(f"note: Hermes gets no note about its subagents: {exc}")
+        return []
+    return [Item(f"{MODELS_ITEM} (Hermes's subagents)", path, before, after,
+                 lambda: shared_rules.install(home, {HERMES: root}, block_id))]
 
 
 def _plan_items(home: Path, claude: Path, wanted: frozenset[str], agents: tuple[Agent, ...]) -> list[Item]:
@@ -289,6 +339,8 @@ def _choose_items(ctx: "Context", args: argparse.Namespace, agents: tuple[Agent,
         return frozenset(args.only)
     has_claude = AGENTS[CLAUDE_CODE] in agents
     left_out = frozenset() if has_claude else CLAUDE_ONLY_ITEMS
+    if asks and GATEWAY_SUPPORTED and {agent.name for agent in agents} & set(agent_models.SUPPORTED):
+        offer_local_model(ctx.home(), ctx.ask)
     if agents == (AGENTS[CLAUDE_CODE],) and ccusage.TOOL not in args.accept_license:
         left_out |= {CCUSAGE_ITEM}  # the report reads Claude Code itself
     blocks = {block.block_id for block in read_manifest(ctx.home()).blocks}
@@ -301,11 +353,19 @@ def _choose_items(ctx: "Context", args: argparse.Namespace, agents: tuple[Agent,
     if not GATEWAY_SUPPORTED or not connectable or not (
             agent_models.gateway_models(load_models(ctx.home()))):
         left_out |= {MODELS_ITEM}
+    if HERMES not in names:
+        left_out |= {HANDOFF_SKILL_ITEM}
+    if not names & {CLAUDE_CODE, HERMES}:
+        left_out |= {PONYTAIL_ITEM, CAVEMAN_ITEM}
     offered = [item for item in ONLY_CHOICES if item not in left_out]
     if not asks:
         return frozenset(item for item in offered if item not in OPT_IN_BLOCKS or item in chosen_before)
     offered = [item for item in offered if item != GATEWAY_ITEM or GATEWAY_SUPPORTED]
-    usual = [item for item in DEFAULT_ITEMS if item != HANDOFF_ITEM or handoff.has_claude_command()]
+    commands = {CLAUDE_CODE: handoff.has_claude_command(), HERMES: agent_models.has_hermes_command()}
+    needs = {HANDOFF_ITEM: (CLAUDE_CODE,), **dict.fromkeys(skills.SETS, tuple(names & {CLAUDE_CODE, HERMES}))}
+    usual = [item for item in DEFAULT_ITEMS if all(commands.get(name) for name in needs.get(item, ()))]
+    if MODELS_ITEM in offered or gateway.is_installed(ctx.home()):
+        usual.append(GATEWAY_ITEM)
     default = [index for index, item in enumerate(offered)
                if item in usual or item in chosen_before or LICENSED_ITEMS.get(item) in args.accept_license]
     picked = choose(ctx.ask, "What to set up:", [COMPONENTS[item] for item in offered], default)
@@ -315,6 +375,8 @@ def _choose_items(ctx: "Context", args: argparse.Namespace, agents: tuple[Agent,
 def _asks_for_claude_only(args: argparse.Namespace) -> list[str]:
     """The things named in the flags that only Claude Code can have."""
     named = [f"--only {item}" for item in args.only if item in CLAUDE_ONLY_ITEMS]
+    if HANDOFF_SKILL_ITEM in args.only or HERMES in args.agent:
+        return named  # Hermes can have the skill of the same tool
     return named + [f"--accept-license {tool}" for tool in args.accept_license if tool == handoff.TOOL]
 
 
@@ -337,7 +399,7 @@ def _report_handoff(ctx: "Context", chosen: bool, home: Path) -> bool:
     if not planned.plugins and not planned.sets_window:
         print("handoff: already set up outside notostack; left alone")
         return False
-    window = (f"set {handoff.WINDOW_KEY} to {handoff.WINDOW_TOKENS}" if planned.sets_window
+    window = (f"set {handoff.WINDOW_KEY} to {read(home)[handoff.WINDOW_SETTING]}" if planned.sets_window
               else f"keep your {handoff.WINDOW_KEY}")
     how = "will" if chosen else f"pass --accept-license {handoff.TOOL} to"
     print(f"handoff: not installed; {how} copy its catalog to {home / handoff.DIRNAME}, install these plugins with "
@@ -377,26 +439,124 @@ def _install_ccusage(ctx: "Context", accepted: frozenset[str], interactive: bool
     return done
 
 
-def _report_optional(ctx: "Context", chosen: frozenset[str], wanted: frozenset[str]) -> list[str]:
+def _skill_roots(ctx: "Context", item: str, agents: tuple[Agent, ...]) -> dict[str, Path]:
+    """Where an item of ``skills`` goes: the chosen agents that can have it."""
+    able = {HERMES, *((CLAUDE_CODE,) if skills.SETS[item].has_claude_plugin else ())}
+    return {agent.name: agent_root(agent, ctx.claude_dir()) for agent in agents if agent.name in able}
+
+
+def _caveman_style(ctx: "Context", roots: dict[str, Path]) -> Item | None:
+    """The block that turns Caveman on in every Hermes session, when it is not there yet."""
+    if HERMES not in roots:
+        return None
+    path, before, after = shared_rules.plan(
+        ctx.home(), AGENTS[HERMES], roots[HERMES], block_id=shared_rules.CAVEMAN_BLOCK_ID)
+    return Item(CAVEMAN_ITEM, path, before, after, lambda: None) if before != after else None
+
+
+def _report_skills(ctx: "Context", item: str, chosen: bool, agents: tuple[Agent, ...]) -> bool:
+    roots = _skill_roots(ctx, item, agents)
+    planned = skills.plan(ctx.home(), item, roots)
+    lines = skills.describe(item, planned)
+    style = _caveman_style(ctx, roots) if item == CAVEMAN_ITEM else None
+    if not (planned.claude or planned.copies or style):
+        print("\n".join([f"{item}: already set up", *(f"  {line}" for line in lines)]))
+        return False
+    tool = skills.SETS[item].tool
+    print("\n".join([f"{item}: {'will' if chosen else f'pass --accept-license {tool} to'} (uses the network)",
+                     *(f"  {line}" for line in lines), *([_diff(style)] if style else [])]))
+    return chosen
+
+
+def _install_skills(
+    ctx: "Context", item: str, agents: tuple[Agent, ...], accepted: frozenset[str], interactive: bool,
+) -> bool:
+    roots = _skill_roots(ctx, item, agents)
+    done = skills.install(
+        ctx.home(), item, roots, _spec(ctx, skills.SETS[item].tool), accepted=accepted,
+        ask=ctx.ask if interactive else None, write=print, clock=ctx.clock, run=ctx.claude_run,
+    )
+    if done and item == CAVEMAN_ITEM and HERMES in roots:
+        shared_rules.install(ctx.home(), {HERMES: roots[HERMES]}, shared_rules.CAVEMAN_BLOCK_ID)
+    if done:
+        print(f"applied: {item} (restart open Claude Code and Hermes sessions to load it)")
+    return done
+
+
+def _report_optional(
+    ctx: "Context", chosen: frozenset[str], wanted: frozenset[str], agents: tuple[Agent, ...],
+) -> list[str]:
     """Print a status line for each wanted third-party item, and return those to install."""
     home = ctx.home()
     reports = {
         GATEWAY_ITEM: lambda: _report_gateway(GATEWAY_ITEM in chosen, home),
         HANDOFF_ITEM: lambda: _report_handoff(ctx, HANDOFF_ITEM in chosen, home),
         CCUSAGE_ITEM: lambda: _report_ccusage(ctx, CCUSAGE_ITEM in chosen, home),
+        **{item: lambda item=item: _report_skills(ctx, item, item in chosen, agents) for item in skills.SETS},
     }
     return [item for item, report in reports.items() if item in wanted and report()]
 
 
 def _apply(
     ctx: "Context", items: list[Item], optional: list[str], accepted: frozenset[str], interactive: bool,
+    agents: tuple[Agent, ...],
 ) -> bool:
     """Apply the plan. Each third-party part asks for its license. True when anything was applied."""
     for item in items:
         item.apply()
         print(f"applied: {item.label}")
-    installers = {GATEWAY_ITEM: _install_gateway, HANDOFF_ITEM: _install_handoff, CCUSAGE_ITEM: _install_ccusage}
+    if _changes_hermes(items):
+        print(agent_models.reload_hermes())
+    installers = {GATEWAY_ITEM: _install_gateway, HANDOFF_ITEM: _install_handoff, CCUSAGE_ITEM: _install_ccusage, **{
+        item: lambda ctx, accepted, interactive, item=item: _install_skills(ctx, item, agents, accepted, interactive)
+        for item in skills.SETS}}
     return any([bool(items), *[installers[name](ctx, accepted, interactive) for name in optional]])
+
+
+def _changes_hermes(items: Sequence[Item]) -> bool:
+    return any(item.label.startswith(f"{MODELS_ITEM} ({AGENTS[HERMES].label}") for item in items)
+
+
+def refresh_agent_models(ctx: "Context") -> list[str]:
+    """After a changed setting: write the agents' files again where `agent-models` is installed."""
+    home, manifest = ctx.home(), read_manifest(ctx.home())
+    if not shared_rules.recorded_paths(manifest, agent_models.BLOCK_ID):
+        return []
+    items = [item for item in _plan_agent_models(home, ctx.claude_dir(), (), manifest) if item.before != item.after]
+    for item in items:
+        item.apply()
+    return [*(item.label for item in items), *([agent_models.reload_hermes()] if _changes_hermes(items) else [])]
+
+
+def _choose_settings(ctx: "Context", args: argparse.Namespace, wanted: frozenset[str], asks: bool) -> None:
+    """Save the settings of --set, and after the menu show the screen with the ones that matter for the chosen items."""
+    save(ctx.home(), parse_pairs(args.set))
+    groups = ((MODELS, LOCAL) if wanted & {MODELS_ITEM, GATEWAY_ITEM} else ()) + ((SESSIONS,) if HANDOFF_ITEM in wanted else ())
+    if asks and groups and not args.only:
+        edit(ctx.home(), ctx.ask, (*groups, LIMITS))
+
+
+def _starts_gateway(home: Path, wanted: frozenset[str], optional: list[str]) -> bool:
+    return gateway.is_supported() and bool(wanted & {GATEWAY_ITEM, MODELS_ITEM}) and (
+        GATEWAY_ITEM in optional or is_outdated(home))
+
+
+def _bring_up_gateway(ctx: "Context") -> None:
+    """The items work only with a gateway that runs and knows the models. A failure leaves them installed."""
+    try:
+        done = bring_up(ctx.home(), ctx.secret_store)
+    except HANDLED_ERRORS as exc:
+        print(f"warning: the gateway was not started: {exc}\nStart it with `notostack gateway start`", file=sys.stderr)
+    else:
+        print(f"applied: {done}" if done else "gateway: runs with the current models, or has none to serve")
+
+
+def _apply_settings(ctx: "Context", before: Mapping[str, Any]) -> None:
+    try:
+        for line in apply_settings(ctx, before):
+            print(shown(line))
+    except HANDLED_ERRORS as exc:
+        print(f"warning: the settings are saved, but not all of them took effect: {exc}", file=sys.stderr)
 
 
 def _print_doctor(ctx: "Context") -> None:
@@ -416,8 +576,10 @@ def run_install(args: argparse.Namespace, ctx: "Context") -> int:
         return FAILURE_EXIT_CODE
     home = ctx.home()
     asks = interactive and not args.dry_run
+    is_kept, before, changed = False, None, []
     try:
-        agents = _choose_agents(ctx, args.agent, asks, matters=not args.only or RULES_ITEM in args.only)
+        before, before_text = read(home), stored_text(home)
+        agents = _choose_agents(ctx, args.agent, asks, matters=not args.only or bool({RULES_ITEM, *skills.SETS} & set(args.only)))
         has_claude = AGENTS[CLAUDE_CODE] in agents
         claude_only = _asks_for_claude_only(args)
         if agents and claude_only and not has_claude:
@@ -427,11 +589,21 @@ def run_install(args: argparse.Namespace, ctx: "Context") -> int:
         if not agents and (not args.only or set(args.only) & {HOOK_ITEM, RULES_ITEM}):
             raise claude_hooks.HooksError(_none_found_message(ctx.claude_dir()))
         wanted = _choose_items(ctx, args, agents, asks)
+        _choose_settings(ctx, args, wanted, asks)
+        changed = differences(before, read(home))
+        if not args.dry_run and MODELS_ITEM in wanted:
+            check_when_due(ctx, home)  # first, because the agents' files name the models
         planned = _plan_items(home, ctx.claude_dir(), wanted, agents)
         items = [item for item in planned if item.before != item.after or item.adopts]
         _show_items(planned, items)
+        print("".join(f"setting {line}\n" for line in changed), end="")
+        for warning in warnings(home):
+            print(f"warning: {warning}", file=sys.stderr)
         licensed = frozenset(item for item, tool in LICENSED_ITEMS.items() if asks or tool in accepted)
-        optional = _report_optional(ctx, licensed, wanted)
+        optional = _report_optional(ctx, licensed, wanted, agents)
+        starts_gateway = _starts_gateway(home, wanted, optional)
+        if starts_gateway:
+            print("gateway: will be started, or restarted to load new code or models")
         if items or optional:
             print(f"manifest: {home / MANIFEST_FILENAME} records these changes (used by uninstall)")
         if args.dry_run:
@@ -439,18 +611,31 @@ def run_install(args: argparse.Namespace, ctx: "Context") -> int:
                 _preview_license(ctx, home, LICENSED_ITEMS[item])
             print("dry run: nothing was written")
             return 0
-        if not items and not optional:
+        if not (items or optional or starts_gateway or changed):
             print("nothing to change")
+            if asks:
+                ask_once(home, ctx.ask)
             return 0
-        is_applied = (args.yes or _approved(ctx, APPLY_PROMPT)) and _apply(ctx, items, optional, accepted, interactive)
+        is_applied = (args.yes or _approved(ctx, APPLY_PROMPT)) and (
+            _apply(ctx, items, optional, accepted, interactive, agents) or starts_gateway or bool(changed))
+        is_kept = is_applied
     except EOFError:
         is_applied = False
     except HANDLED_ERRORS as exc:
         print(f"error: {exc}", file=sys.stderr)
         return FAILURE_EXIT_CODE
+    finally:
+        if before is not None and not is_kept:
+            restore(home, before_text)
     if not is_applied:
         print("nothing was applied", file=sys.stderr)
         return FAILURE_EXIT_CODE
+    if starts_gateway:
+        _bring_up_gateway(ctx)
+    if changed:
+        _apply_settings(ctx, before)
+    if asks:
+        ask_once(home, ctx.ask)
     _print_doctor(ctx)
     return 0
 
@@ -509,6 +694,8 @@ def _kept_lines(home: Path) -> list[str]:
 
 def _uninstall_all(ctx: "Context", manifest: Manifest, purge: bool) -> None:
     home = ctx.home()
+    for warning in (*agent_models.restore_default(home), *skills.uninstall(home, ctx.claude_run)):
+        print(f"warning: {warning}", file=sys.stderr)
     if manifest.tools:
         gateway.uninstall(home)
         ccusage.uninstall(home)
@@ -536,7 +723,9 @@ def run_uninstall(args: argparse.Namespace, ctx: "Context") -> int:
         return FAILURE_EXIT_CODE
     try:
         manifest = read_manifest(home)
-        lines = _uninstall_lines(manifest, args.purge_secrets)
+        lines = [*_uninstall_lines(manifest, args.purge_secrets), *skills.uninstall_lines(home)]
+        if (home / agent_models.DEFAULT_FILENAME).exists():
+            lines.append("give Hermes back the default model it had")
         print("\n".join(lines) if lines else "the manifest records nothing to remove")
         if args.dry_run:
             print("\n".join([*_removal_diffs(manifest), "dry run: nothing was written"]))

@@ -1,9 +1,12 @@
 import json
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
+
+from notostack.settings import SettingsError, read
 
 TIERS = ("local", "free", "haiku", "sonnet", "opus")
 TASK_TYPES = ("trivial", "explain", "edit", "debug", "review", "refactor", "design")
@@ -17,6 +20,7 @@ RULES_SECTIONS = frozenset({"rules", "subagents"})
 # Catch-all key that rules.json files before v0.9.7 had to have. Accepted and ignored: an unnamed type is not routed.
 OTHER_SUBAGENTS = "*"
 MODELS_FILENAME = "models.json"
+FOUND_FILENAME = "found_models.json"  # what `notostack models --check` found (free_models.py)
 RULES_FILENAME = "rules.json"
 MODEL_FIELDS = frozenset({"id", "tier", "provider", "context_tokens", "limits", "upstream", "secret", "timeout_seconds"})
 MODEL_REQUIRED = frozenset({"id", "tier", "provider"})
@@ -233,8 +237,56 @@ def read_data(home: Path, filename: str) -> tuple[str, str]:
 
 
 def load_models(home: Path) -> tuple[Model, ...]:
+    """The user's models, after them the local one of the settings and the free ones that the last check found usable,
+    without the ones the user wants to skip."""
     text, source = read_data(home, MODELS_FILENAME)
-    return parse_models(text, source)
+    models = parse_models(text, source)
+    try:
+        settings = read(home)
+    except SettingsError as exc:
+        raise CatalogError(str(exc)) from None
+    ids, upstreams = {model.id for model in models}, {model.upstream or model.id for model in models}
+    more = (*_local_model(settings), *_found_models(home))
+    return tuple(m for m in (*models, *(m for m in more if m.id not in ids and m.upstream not in upstreams))
+                 if m.id not in settings["skip-models"])
+
+
+def _local_model(settings: Mapping[str, Any]) -> tuple[Model, ...]:
+    name = settings["local-model"]
+    return (Model(id=name, tier=LOCAL_TIER, provider="litellm", context_tokens=settings["local-context"], limits=None,
+                  upstream=name),) if name else ()
+
+
+def billions(name: str) -> float | None:
+    """How many billion parameters the model has, if its name says so (`70b`; the largest of several)."""
+    sizes = [float(size) for size in re.findall(r"(?<![\w.])e?(\d+(?:\.\d+)?)b(?![a-z0-9])", name.lower())]
+    return max(sizes, default=None)
+
+
+def is_small(name: str) -> bool:
+    """Under 8 billion parameters, as far as the name says so. Such a model can pass a short test and still not lead."""
+    size = billions(name)
+    return size is not None and size < 8
+
+
+def _found_models(home: Path) -> tuple[Model, ...]:
+    usable = [entry["model"] for entry in read_found(home).get("models", ()) if entry["is_usable"]]
+    try:
+        return parse_models(json.dumps(usable), FOUND_FILENAME) if usable else ()
+    except CatalogError:  # notostack's own file; the next check writes it again
+        return ()
+
+
+def read_found(home: Path) -> dict[str, Any]:
+    """The last check: {"checked_at": time, "providers": [...], "models": [{"model", "is_usable", "tools", "score", "seconds", "status"}]};
+    empty without one."""
+    try:
+        data = json.loads((home / FOUND_FILENAME).read_text(encoding="utf-8"))
+        is_whole = all(entry["model"].keys() >= MODEL_REQUIRED and "is_usable" in entry for entry in data["models"])
+        is_whole = is_whole and isinstance(data["checked_at"], (int, float)) and isinstance(data["providers"], list)
+        return data if is_whole else {}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
 
 
 def load_rules(home: Path, warn: Warn) -> tuple[Rule, ...]:

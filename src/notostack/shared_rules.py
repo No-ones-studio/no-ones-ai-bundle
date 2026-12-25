@@ -25,6 +25,10 @@ AGENT_TEMPLATE_FILENAME = "agent_rules.md"
 BLOCK_ID = "routing"
 COOPERATION_BLOCK_ID = "cooperation"  # how Claude Code and Hermes hand work to each other
 COOPERATION_TEMPLATES = {CLAUDE_CODE: "cooperation_claude.md", HERMES: "cooperation_hermes.md"}
+CAVEMAN_BLOCK_ID = "caveman"  # Hermes has no start hook that would load the skill
+HELPERS_BLOCK_ID = "helpers"  # which work Hermes gives to subagents on its own, on a smaller model
+BLOCK_TEMPLATES = {COOPERATION_BLOCK_ID: COOPERATION_TEMPLATES, CAVEMAN_BLOCK_ID: {HERMES: "caveman_hermes.md"},
+                   HELPERS_BLOCK_ID: {HERMES: "helpers_hermes.md"}}
 CHEAP_TIERS = ("local", "free")
 NO_MODEL = "no model"  # shown for a rule no tier at or above its minimum can serve; names no tier
 
@@ -118,7 +122,7 @@ def render(home: Path, agent: str = CLAUDE_CODE) -> str:
 
 
 def _body(home: Path, agent: str, block_id: str) -> str:
-    return _fill(home, COOPERATION_TEMPLATES[agent], {}) if block_id == COOPERATION_BLOCK_ID else render(home, agent)
+    return _fill(home, BLOCK_TEMPLATES[block_id][agent], {}) if block_id in BLOCK_TEMPLATES else render(home, agent)
 
 
 def _install_block(path: Path, block_id: str, body: str, recorded: Sequence[OwnedBlock]) -> OwnedBlock:
@@ -165,7 +169,7 @@ def plan(
                                "name that agent with --agent, or uninstall first to change it")
     before = path.read_bytes().decode("utf-8") if path.exists() else ""
     own = before
-    for known in (BLOCK_ID, COOPERATION_BLOCK_ID):
+    for known in (BLOCK_ID, *BLOCK_TEMPLATES):
         own = remove_block(own, known, HTML_STYLE)
     if agent.name == HERMES and not own.strip():
         raise SharedRulesError(f"{path} is missing or empty. It holds Hermes's identity, which notostack's notes would "

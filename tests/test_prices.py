@@ -32,8 +32,8 @@ class ResolveTests(unittest.TestCase):
         self.assertIsNone(resolve_model(TABLE, "unknown"))
 
     def test_aliases_resolve_to_current_models(self):
-        self.assertEqual(resolve_model(TABLE, "opus").id, OPUS_5_5)
-        self.assertEqual(resolve_model(TABLE, "sonnet").id, "claude-sonnet-5-5")
+        self.assertEqual(resolve_model(TABLE, "opus").id, "claude-opus-5-6")
+        self.assertEqual(resolve_model(TABLE, "sonnet").id, "claude-sonnet-5-6")
         self.assertEqual(resolve_model(TABLE, "haiku").id, HAIKU_5_5)
 
 
@@ -77,7 +77,7 @@ class CostTests(unittest.TestCase):
 class ParsePricesTests(unittest.TestCase):
     def test_bundled_file_carries_source_and_date(self):
         self.assertEqual(TABLE.source, "https://platform.claude.com/docs/en/about-claude/pricing")
-        self.assertEqual(TABLE.as_of, "2026-12-18")
+        self.assertEqual(TABLE.as_of, "2026-12-25")
 
     def test_malformed_file_is_rejected(self):
         bad = {"source": "x", "as_of": "y", "aliases": {}, "models": {"m": {"input": 1}}}

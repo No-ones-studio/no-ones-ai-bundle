@@ -19,5 +19,19 @@
     "license": "MIT",
     "license_url": "https://github.com/ccusage/ccusage/blob/v20.1.3/LICENSE",
     "needs_node": false
+  },
+  {
+    "tool": "ponytail",
+    "pinned_version": "5.4.0",
+    "license": "MIT",
+    "license_url": "https://github.com/DietrichGebert/ponytail/blob/4b36f09c2754e7663f93afe1ee8b79b684e59356/LICENSE",
+    "needs_node": false
+  },
+  {
+    "tool": "caveman",
+    "pinned_version": "5.1.0",
+    "license": "Apache-2.0",
+    "license_url": "https://github.com/JuliusBrussee/caveman/blob/35c0b3066f039a5e49f07faec2585270da15e37f/LICENSE",
+    "needs_node": true
   }
 ]

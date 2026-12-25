@@ -11,16 +11,21 @@ these and rerunning the live handoff check.
 Around the app sits ``Guard``. The gateway has two keys: the master key, and a local key that opens
 the local models only. An agent working in a project that is not listed for free models gets the
 local key, so its code cannot reach a free API. It also serves one model of its own, which stands for
-whichever free model works (``Rotation``).
+whichever free model works (``Rotation``), and one that tries the local models after those. With the local key the
+second one is the local models alone. ``LocalCheck`` keeps every request away from the local models while a
+command of the user says so, for example during a game.
 """
 
 import asyncio
+import hashlib
 import hmac
 import json
 import os
+import re
 import socket
 import sys
 import time
+from collections import Counter, OrderedDict
 from importlib import import_module, metadata
 
 LITELLM_VERSION = "1.110.1"
@@ -31,40 +36,118 @@ GUARD_ENV = "NOTOSTACK_GUARD"
 MODEL_PATHS = frozenset({"/v1/models", "/models"})
 CHAT_PATHS = frozenset({"/v1/chat/completions", "/chat/completions", "/v1/responses", "/responses"})
 BEARER = b"bearer "
+PAUSED = "the local models are paused (`notostack settings local-check`)"
+NO_FREE = "this project is not listed for free models (`notostack free yes` there allows them; only the user may decide that)"
+# The values of the settings `lead` and `helpers` (settings.ORDERS); any other value is the name of a model.
+FREE_FIRST, LOCAL_FIRST, FREE_ONLY, LOCAL_ONLY = ORDERS = ("free-first", "local-first", "free-only", "local-only")
 
 
 # What a failed model does before it is tried again, longer after each failure in a row.
 REST_SECONDS = (300, 1800, 7200, 21600)
 RATE_LIMIT_REST_SECONDS = 60
 RATE_LIMITED = 429
+LONGEST_LIMIT_SECONDS = 86400
+# Where providers say in the text of an error when a day's limit ends: Gemini in seconds, OpenRouter as a time in ms.
+RETRY_DELAY = re.compile(r"retryDelay\W+(\d+)")
+RESET_TIME = re.compile(r"X-RateLimit-Reset\W+(\d{13})\b")
+SHARED_LIMIT = "free-models-per-day"  # OpenRouter: one limit for all its free models
 # The request itself may be at fault (too long, a field this model does not know): try the next model, rest none.
 REQUEST_FAULTS = frozenset({400, 413, 422})
 CLIENT_GONE = 499  # LiteLLM's status when the agent closed the connection: no model is at fault
+CHECK_SECONDS = 5  # a check of the local models that takes longer counts as no
+CHECK_KEPT_SECONDS = 2
+# An overloaded free model often starts to answer only after a minute or two. While another model is ready, a streamed
+# request does not wait for that.
+PATIENCE_SECONDS = 45
+WHOLE_ANSWER_SECONDS = 300  # some free models never stop writing
+TALK_SECONDS = 120  # a conversation without a request for that long does not count as running
+MAX_TALKS = 500
+# The questions of the check do not tell a good helper from a good leader. In our test projects, models of about 30
+# billion parameters answered all of them and lost the thread as leaders; one with 120 billion did not.
+LEADER_BILLIONS = 70
+MIDDLE_SIZE_MALUS = 2
 ANSWER_SECONDS = 180  # a rotating model that has not begun to answer by then has failed
 
 
 class Rotation:
-    """Which free models work. The one that answered last stays in use until it fails."""
+    """Which free models work, and which one a conversation gets.
 
-    def __init__(self, ids, path, clock=time.time):
+    A conversation keeps its model until that fails, so the provider's prompt cache helps and the style stays, or until
+    a clearly better one is there. ``facts`` says for each model who provides it and how it did in the last check
+    (free_models.py). A new conversation gets one of the best (at most one point behind), and among those the provider with the fewest
+    conversations at the moment, so tasks that run side by side use different providers and their limits."""
+
+    def __init__(self, ids, path, clock=time.time, facts=None, rest_seconds=REST_SECONDS[0], is_spread=True):
+        self._rests = [rest_seconds * seconds // REST_SECONDS[0] for seconds in REST_SECONDS]
+        self._is_spread = is_spread
+        self._facts = facts or {}
+        self._talks = OrderedDict()  # conversation: (model, time of its last request)
         self._ids = ids
         self._path = path
         self._clock = clock
         self._current = None
         self._models = {}
 
-    def order(self):
-        """Every model, the working one first; those that rest come last, the first to wake up first."""
+    def _provider(self, model_id):
+        return self._facts.get(model_id, {}).get("provider") or model_id
+
+    def _score(self, model_id, is_lead=False):
+        facts = self._facts.get(model_id, {})
+        is_middle = is_lead and (facts.get("billions") or LEADER_BILLIONS) < LEADER_BILLIONS
+        return facts.get("score", 0) - (MIDDLE_SIZE_MALUS if is_middle else 0)
+
+    def _good(self, is_lead):
+        return max((self._score(i, is_lead) for i in self._ids if not self.rests(i)), default=0) - 1
+
+    def is_as_good(self, model_id, is_lead):
+        """Ready now, and no clearly worse than the best one that is."""
+        return model_id in self._ids and not self.rests(model_id) and self._score(model_id, is_lead) >= self._good(is_lead)
+
+    def order(self, talk=None, is_lead=False):
+        """Every model in the order to try; those that rest come last, the first to wake up first. ``is_lead``: for a
+        whole piece of work, not for one task of it."""
         now = self._clock()
+        used = [model_id for other, (model_id, last) in self._talks.items()
+                if self._is_spread and other != talk and now - last < TALK_SECONDS]
+        busy, taken = Counter(map(self._provider, used)), Counter(used)
+        mine = self._talks.get(talk, (None, 0))[0]
+        good = self._good(is_lead)
+        if self._score(mine, is_lead) < good:
+            mine = None  # it got a weak model while the good ones rested
 
         def place(model_id):
-            retry_at = self._models.get(model_id, {}).get("retry_at", 0)
-            return (retry_at if retry_at > now else 0, model_id != self._current)
+            facts = self._facts.get(model_id, {})
+            return (self._retry_at(model_id) if self.rests(model_id) else 0, model_id != mine,
+                    self._score(model_id, is_lead) < good, busy[self._provider(model_id)], taken[model_id],
+                    -self._score(model_id, is_lead), facts.get("seconds", 0), model_id != self._current)
 
         return sorted(self._ids, key=place)
 
-    def note(self, model_id, status, retry_after=None):
-        """Remember how a model answered. ``status`` None: it did not answer in time."""
+    def take(self, talk, model_id):
+        """This conversation uses the model from now on."""
+        self._talks[talk] = (model_id, self._clock())
+        self._talks.move_to_end(talk)
+        while len(self._talks) > MAX_TALKS:
+            self._talks.popitem(last=False)
+
+    def model_of(self, talk):
+        return self._talks.get(talk, (None, 0))[0]
+
+    def is_busy(self, model_id, talk):
+        """True when another conversation used the model just now."""
+        now = self._clock()
+        return any(used == model_id and other != talk and now - last < TALK_SECONDS
+                   for other, (used, last) in self._talks.items())
+
+    def _retry_at(self, model_id):
+        return self._models.get(model_id, {}).get("retry_at", 0)
+
+    def rests(self, model_id):
+        return self._retry_at(model_id) > self._clock()
+
+    def note(self, model_id, status, retry_after=None, is_shared=False):
+        """Remember how a model answered. ``status`` None: it did not answer in time. ``is_shared``: the limit it
+        reached is one for all free models of its provider."""
         entry = self._models.setdefault(model_id, {"served": 0, "failures": 0, "retry_at": 0, "error": None})
         if status is not None and status < 400:
             entry.update(served=entry["served"] + 1, failures=0, retry_at=0, error=None)
@@ -73,11 +156,18 @@ class Rotation:
         elif status in REQUEST_FAULTS or status == CLIENT_GONE:
             return
         else:
-            rest = REST_SECONDS[min(entry["failures"], len(REST_SECONDS) - 1)]
+            rest = self._rests[min(entry["failures"], len(self._rests) - 1)] if status else self._rests[0]
             if status == RATE_LIMITED:
-                rest = min(retry_after or RATE_LIMIT_REST_SECONDS, REST_SECONDS[-1])
+                # Without a hint: a minute, and then as long as after other failures, since it may be the day's limit.
+                hint = retry_after or (self._rests[min(entry["failures"], len(self._rests)) - 1] if entry["failures"]
+                                       else RATE_LIMIT_REST_SECONDS)
+                rest = min(hint, LONGEST_LIMIT_SECONDS)
             entry.update(failures=entry["failures"] + 1, retry_at=self._clock() + rest,
                          error=f"HTTP {status}" if status else "no answer in time")
+            for other in self._ids if is_shared else ():
+                if other != model_id and self._provider(other) == self._provider(model_id):
+                    same = self._models.setdefault(other, {"served": 0, "failures": 0, "retry_at": 0, "error": None})
+                    same.update(retry_at=max(same["retry_at"], entry["retry_at"]), error=entry["error"])
         self._save()
 
     def _save(self):
@@ -90,11 +180,48 @@ class Rotation:
             print(f"cannot save which free models work: {type(exc).__name__}", file=sys.stderr)
 
 
+class LocalCheck:
+    """Whether the local models may be used now: a command of the user decides, exit 0 means yes."""
+
+    def __init__(self, command, env, clock=time.monotonic):
+        self._command = command
+        self._env = env
+        self._clock = clock
+        self._until = None
+        self._is_free = True
+
+    async def __call__(self):
+        if not self._command:
+            return True
+        if self._until is None or self._clock() >= self._until:
+            self._is_free = await self._run()
+            self._until = self._clock() + CHECK_KEPT_SECONDS
+        return self._is_free
+
+    async def _run(self):
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *self._command, env=self._env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL)
+        except OSError as exc:
+            print(f"cannot run the check for the local models: {type(exc).__name__}", file=sys.stderr)
+            return False
+        try:
+            return await asyncio.wait_for(process.wait(), CHECK_SECONDS) == 0
+        except asyncio.TimeoutError:
+            process.kill()
+            await process.wait()
+            print("the check for the local models took too long", file=sys.stderr)
+            return False
+
+
 class Guard:
     """ASGI wrapper: lists the models with their context windows, holds the local key to the local models, and
     passes a request for the rotating model on to the first free model that answers."""
 
-    def __init__(self, app, master_key, local_key, models, rotating, rotation, answer_seconds=ANSWER_SECONDS):
+    def __init__(self, app, master_key, local_key, models, rotating, rotation, answer_seconds=ANSWER_SECONDS,
+                 auto=None, auto_local=(), helper=None, may_use_local=None, patience=PATIENCE_SECONDS,
+                 whole=WHOLE_ANSWER_SECONDS, lead=FREE_FIRST, helpers=LOCAL_FIRST):
         self._app = app
         self._master = master_key.encode()
         self._local = local_key.encode()
@@ -104,6 +231,13 @@ class Guard:
         self._rotating = rotating
         self._rotation = rotation
         self._answer_seconds = answer_seconds
+        self._auto = auto
+        self._auto_local = list(auto_local)
+        self._helper = helper
+        self._patience = patience
+        self._whole = whole
+        self._rules = {auto: lead, helper: helpers}
+        self._may_use_local = may_use_local or LocalCheck(None, None)
 
     async def __call__(self, scope, receive, send):
         key = self._key(scope)
@@ -131,33 +265,77 @@ class Guard:
         headers = [pair for pair in scope["headers"] if pair[0].lower() != b"authorization"]
         scope = {**scope, "headers": [*headers, (b"authorization", b"Bearer " + self._master)]}
         model = data.get("model") if isinstance(data, dict) else None
+        talk = _conversation(data)
         if model == self._rotating:
-            return await self._rotate(scope, receive, send, data)
+            return await self._rotate(scope, receive, send, data, self._rotation.order(talk, True), talk, True)
+        wanted = self._wanted(model)
+        if model is not None and (wanted or model in (self._auto, self._helper)):
+            rule = self._rules[model if model in self._rules else self._helper]
+            free = [] if is_local or rule == LOCAL_ONLY else self._rotation.order(talk, model == self._auto)
+            local = self._auto_local if rule != FREE_ONLY and await self._may_use_local() else []
+            if not (free or local):
+                why = [NO_FREE] if is_local and rule != LOCAL_ONLY else []
+                why += [PAUSED] if rule != FREE_ONLY and self._auto_local else []
+                return await _refuse(send, "; ".join(why) or "no model fits the settings `lead` and `helpers`", 503)
+            order = self._order(rule, wanted, free, local, talk, is_lead=model == self._auto)
+            return await self._rotate(scope, receive, send, data, order, talk, model == self._auto)
+        if isinstance(model, str) and model in self._local_ids and not await self._may_use_local():
+            return await _refuse(send, PAUSED, 503)
         attempt = Attempt(self._app, scope, receive, send, body, None)
         await attempt.run()
         if isinstance(model, str) and model in self._ids and attempt.status is not None:
             self._rotation.note(model, attempt.status, attempt.retry_after())
 
-    async def _rotate(self, scope, receive, send, data):
+    def _order(self, rule, wanted, free, local, talk, is_lead):
+        """A free model that just failed comes last, then the one asked for or named in the settings comes first."""
+        if rule not in ORDERS:
+            wanted, rule = wanted or rule, LOCAL_FIRST if rule in local else FREE_FIRST
+        if rule in (FREE_FIRST, FREE_ONLY):
+            return sorted([*free, *local], key=lambda i: (i in free and self._rotation.rests(i), i != wanted, i in local))
+        mine = self._rotation.model_of(talk)
+
+        def place(i):
+            rests = i in free and self._rotation.rests(i)
+            # A task for a subagent does not queue behind another one while a free model is ready.
+            is_taken = not is_lead and i in local and self._rotation.is_busy(i, talk)
+            return (rests, i != wanted, not is_lead and i != mine, is_taken, i not in local)
+
+        return sorted([*local, *free], key=place)
+
+    def _wanted(self, model):
+        """The model behind ``notostack-helper:MODEL``: tried first, and the others when it fails."""
+        prefix = f"{self._helper}:"
+        name = model[len(prefix):] if self._helper and isinstance(model, str) and model.startswith(prefix) else None
+        return name if name in self._ids else None
+
+    async def _rotate(self, scope, receive, send, data, order, talk, is_lead):
         first = None
         headers = [pair for pair in scope["headers"] if pair[0].lower() != b"content-length"]
-        for model_id in self._rotation.order():
+        for place, model_id in enumerate(order):
+            # A leader waits for a good model instead of changing to a weaker one.
+            is_other_ready = any(self._rotation.is_as_good(other, True) if is_lead and model_id not in self._local_ids
+                                 else not self._rotation.rests(other) for other in order[place + 1:])
+            seconds = min(self._patience, self._answer_seconds) if data.get("stream") and is_other_ready else self._answer_seconds
             body = json.dumps({**data, "model": model_id}).encode()
             sized = {**scope, "headers": [*headers, (b"content-length", str(len(body)).encode())]}
-            attempt = Attempt(self._app, sized, receive, send, body, self._answer_seconds)
+            attempt = Attempt(self._app, sized, receive, send, body, seconds,
+                              None if model_id in self._local_ids else self._whole)
+            self._rotation.take(talk, model_id)
             await attempt.run()
-            self._rotation.note(model_id, attempt.status, attempt.retry_after())
+            self._rotation.note(model_id, attempt.status, attempt.retry_after(), attempt.is_shared_limit())
             if attempt.is_passed:
                 return
             if attempt.status == CLIENT_GONE:
                 first = attempt
                 break
-            print(f"{model_id} failed (HTTP {attempt.status}); trying the next free model", file=sys.stderr)
+            if attempt.is_shared_limit():  # the provider's other models would refuse too
+                order[place + 1:] = sorted(order[place + 1:], key=self._rotation.rests)
+            print(f"{model_id} failed (HTTP {attempt.status}); trying the next model", file=sys.stderr)
             first = first or attempt
         for message in first.held if first and first.held else ():
             await send(message)
         if not first or not first.held:
-            await _reply(send, 503, {"error": {"message": "no free model answered", "type": "notostack", "code": "503"}})
+            await _reply(send, 503, {"error": {"message": "no model answered", "type": "notostack", "code": "503"}})
 
     @staticmethod
     def _key(scope):
@@ -179,9 +357,9 @@ class Guard:
         if not isinstance(data, dict):
             return "the request is not a JSON object"
         model = data.get("model")
-        if not isinstance(model, str) or model not in self._local_ids:
+        if not isinstance(model, str) or (model not in self._local_ids and not self._wanted(model)):
             return (f"{model!r} is not a local model, and this project is not listed for free models; "
-                    "add it to free_tier.json (`notostack keys` offers to) or use a local model")
+                    "`notostack free yes` there allows them; only the user may decide that")
         if any(name.endswith("fallbacks") for name in data):
             return "fallback models are not allowed with this key"
         return None
@@ -190,12 +368,14 @@ class Guard:
 class Attempt:
     """One request to the app. With ``seconds`` a failure is held back, so that another model can be tried."""
 
-    def __init__(self, app, scope, receive, send, body, seconds):
+    def __init__(self, app, scope, receive, send, body, seconds, whole=None):
+        self._whole = whole
         self._app, self._scope, self._receive, self._send = app, scope, receive, send
         self._body = body
         self._seconds = seconds
         self._began = asyncio.Event()
         self._headers = []
+        self._sent_bytes = 0
         self.status = None
         self.is_passed = False
         self.held = []
@@ -212,6 +392,7 @@ class Attempt:
             self._headers = message.get("headers", [])
             self.is_passed = self._seconds is None or self.status < 400
             self._began.set()
+        self._sent_bytes += len(message.get("body", b""))
         if self.is_passed:
             await self._send(message)
         else:
@@ -219,7 +400,16 @@ class Attempt:
 
     def retry_after(self):
         value = next((value for name, value in self._headers if name.lower() == b"retry-after"), b"")
-        return int(value) if value.isdigit() else None
+        said, delay, reset = [int(value)] if value.isdigit() else [], *(p.search(self._error()) for p in (RETRY_DELAY, RESET_TIME))
+        said += [int(delay[1])] if delay else []
+        said += [int(int(reset[1]) / 1000 - time.time())] if reset else []
+        return max((seconds for seconds in said if seconds > 0), default=None)
+
+    def is_shared_limit(self):
+        return self.status == RATE_LIMITED and SHARED_LIMIT in self._error()
+
+    def _error(self):
+        return b"".join(message.get("body", b"") for message in self.held).decode("utf-8", "replace")
 
     async def run(self):
         if self._seconds is None:
@@ -229,7 +419,10 @@ class Attempt:
         try:
             await asyncio.wait({task, began}, timeout=self._seconds, return_when=asyncio.FIRST_COMPLETED)
             if self._began.is_set() or task.done():
-                await task
+                await asyncio.wait_for(task, self._whole)
+        except asyncio.TimeoutError:  # it answers without end: the agent sees a broken answer and asks again
+            print(f"a free model did not come to an end; cut after {self._sent_bytes} bytes", file=sys.stderr)
+            self.status = None
         except Exception as exc:
             if self.is_passed:
                 raise
@@ -239,6 +432,16 @@ class Attempt:
             for pending in (task, began):
                 pending.cancel()
             await asyncio.gather(task, began, return_exceptions=True)
+
+
+def _conversation(data):
+    """The same for every request of one conversation: its start does not change while it grows."""
+    if not isinstance(data, dict):
+        return None
+    messages = data.get("messages") or data.get("input")
+    start = messages[:2] if isinstance(messages, list) else messages
+    text = json.dumps([data.get("model"), data.get("instructions"), start], sort_keys=True, default=str)
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 async def _body(receive):
@@ -252,8 +455,8 @@ async def _body(receive):
             return b"".join(parts)
 
 
-async def _refuse(send, why):
-    await _reply(send, 403, {"error": {"message": why, "type": "notostack", "code": "403"}})
+async def _refuse(send, why, status=403):
+    await _reply(send, status, {"error": {"message": why, "type": "notostack", "code": str(status)}})
 
 
 async def _reply(send, status, data):
@@ -285,8 +488,13 @@ def main(descriptor: int) -> None:
     except (ImportError, AttributeError) as exc:
         _fail(f"LiteLLM {LITELLM_VERSION} internals are missing ({exc}); reinstall the gateway")
     guard = json.loads(os.environ.pop(GUARD_ENV))
-    rotation = Rotation(guard["rotate"], guard["state"])
-    app = Guard(app, os.environ["LITELLM_MASTER_KEY"], guard["local_key"], guard["models"], guard["rotating"], rotation)
+    limits = guard["limits"]
+    rotation = Rotation(guard["rotate"], guard["state"], facts=guard["facts"], rest_seconds=limits["rest"],
+                        is_spread=guard["is_spread"])
+    app = Guard(app, os.environ["LITELLM_MASTER_KEY"], guard["local_key"], guard["models"], guard["rotating"], rotation,
+                answer_seconds=limits["answer"], patience=limits["patience"], whole=limits["whole"], auto=guard["auto"],
+                auto_local=guard["auto_local"], helper=guard["helper"], lead=guard["lead"], helpers=guard["helpers"],
+                may_use_local=LocalCheck(guard["check"], guard["check_env"]))
     try:
         server(config(app)).run(sockets=[listener])
     finally:
