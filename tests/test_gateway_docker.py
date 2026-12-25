@@ -161,6 +161,13 @@ class GatewayTests(DockerSandbox):
             self.start(healthy)
         self.assertFalse(list(gateway.gateway_dir(self.home).glob("*.key")))
 
+    def test_one_that_never_takes_its_keys_says_why(self):
+        self.install()
+        self.docker.fails = "exec"
+        with self.assertRaisesRegex(GatewayError, "exec failed\nthe log"):
+            self.start()
+        self.assertFalse(self.docker.is_running)
+
     def test_a_command_of_this_computer_is_refused(self):
         self.install()
         settings.save(self.home, {"local-check": ["true"]})

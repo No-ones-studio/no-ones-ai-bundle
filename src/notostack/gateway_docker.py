@@ -151,17 +151,19 @@ def up(base: Path, port: int, config: Any, env: Mapping[str, str], local_base: s
     build(base)
     is_shared = shares_network()
     _compose(base, ["up", "--detach", "--no-build", "--force-recreate"], BUILD_SECONDS, port, is_shared)
+    name = ""
     try:
+        name = _compose(base, ["ps", "--all", "--quiet", "gateway"], ASK_SECONDS, port, is_shared)
         given = {"port": port, "host": "127.0.0.1" if is_shared else "0.0.0.0", "env": dict(env),
                  "config": config if is_shared else _for_container(config, local_base)}
         _compose(base, ["exec", "--no-TTY", "gateway", "sh", "-c", GIVE], GIVE_SECONDS, port, is_shared, json.dumps(given))
-        name = _compose(base, ["ps", "--quiet", "gateway"], ASK_SECONDS, port, is_shared)
         started = started_at(name)
         if started is None:
-            raise DockerError(f"the container ended at once:\n{logs(name)}")
-    except DockerError:
+            raise DockerError("the container ended at once")
+    except DockerError as exc:
+        reason = logs(name) if name else ""
         down(base)
-        raise
+        raise DockerError(f"{exc}\n{reason}".strip()) from None
     return name, started
 
 
