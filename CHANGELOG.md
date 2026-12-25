@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.11.1 - 2026-12-25, patch
 
-- **Security fix for Hermes 0.20 and newer, which includes 1.x. Update, then run `notostack install --only agent-models` once.** These versions run all sessions in one background process that keeps the environment of the first one. With v0.11.0, a task handed to Hermes could therefore write outside its copy, and a session could use your free models in a project that `free_tier.json` does not list. Now a handed-over task gets a background process and a home of its own, removed afterwards, and each session asks for the key of its own project. Checked with the real Hermes 1.1.1 on Linux and a stand-in model server. Hermes 0.19.0 was not affected.
+- **Security fix for Hermes 1.x. Update, then run `notostack install --only agent-models` once.** Hermes 1.x runs all sessions in one background process that keeps the environment of the first one. With v0.11.0, a task handed to Hermes could therefore write outside its copy, and a session could use your free models in a project that `free_tier.json` does not list. Now a handed-over task gets a background process and a home of its own, removed afterwards, and each session asks for the key of its own project. Checked with the real Hermes 1.1.1 on Linux and a stand-in model server. Hermes 0.19.0 was not affected. Versions between 0.19 and 1.1.1 were not checked and are treated like 1.x.
 - With these versions `notostack delegate --to hermes` works only through the gateway (`agent-models`), because the separate home has none of your own Hermes settings or accounts.
 
 ## v0.11.0 - 2026-12-25, minor
