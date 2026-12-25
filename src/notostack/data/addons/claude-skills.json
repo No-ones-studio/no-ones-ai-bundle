@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "name": "claude-skills",
+  "title": "Claude Code skills that are switched off now",
+  "about": "Switches them all on again, and later off again. Each skill that is on adds its description to every session. To choose single skills, use /skills in Claude Code.",
+  "parts": [{ "kind": "claude-skills" }]
+}

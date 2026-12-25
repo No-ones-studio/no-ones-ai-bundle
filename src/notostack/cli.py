@@ -2,12 +2,15 @@ import argparse
 import getpass
 import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 from notostack import __version__
+from notostack.addons import run_command as run_addon_command
+from notostack.addons_cli import add_parsers as add_addons_parsers
+from notostack.addons_cli import run as run_addons
 from notostack.adapters import Adapter, build_adapters
 from notostack.ccusage import Fetch, RunReport, download
 from notostack.ccusage import run_report as run_ccusage
@@ -64,6 +67,7 @@ class Context:
     claude_run: Run = run_command
     fetch: Fetch = download
     ccusage_run: RunReport = run_ccusage
+    addon_run: Callable[[Sequence[str], Path | None], None] = run_addon_command
 
 
 def default_context() -> Context:
@@ -95,6 +99,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_delegate_parsers(subcommands)
     add_work_parsers(subcommands)
     add_settings_parsers(subcommands)
+    add_addons_parsers(subcommands)
     add_setup_parsers(subcommands)
     return parser
 
@@ -151,6 +156,8 @@ def main(argv: list[str] | None = None, context: Context | None = None) -> int:
         return run_models(args, active)
     if args.command == "settings":
         return run_settings(args, active)
+    if args.command == "addons":
+        return run_addons(args, active)
     if args.command == "free":
         return run_free(args, active.home(), active.is_tty)
     if args.command in ("run", "delegate", "work") and active.is_tty() and sys.stdout.isatty():

@@ -335,6 +335,30 @@ notostack install --only ponytail --only caveman --only handoff-skill
 
 A `<home>` that notostack creates is owner-only (mode 0700); an existing one keeps its mode. `manifest.json` and `ledger.json` are written owner-only (0600). `manifest.json.lock` and `ledger.json.lock` in `<home>` are lock files that stop two notostack processes writing the same file at once. They are empty and safe to leave. `uninstall` removes `manifest.json.lock` with the manifest and keeps `ledger.json.lock` with the ledger.
 
+## Optional tools and add-ons
+
+Some tools help only in some projects, so they are off until you want them. In a terminal, `notostack install` ends with a list of them and asks what to install, switch on or off, or remove. Enter changes nothing. Later:
+
+```
+notostack addons                        # the same screen (without a terminal: the list)
+notostack addons on rtk --dry-run       # each step, and the license
+notostack addons on code-graph          # for the repository you are in
+notostack addons off rtk                # keep it installed
+notostack addons remove rtk
+```
+
+| Name | What it is | When |
+| --- | --- | --- |
+| `code-graph` | [code-review-graph](https://github.com/tirth8205/code-review-graph): Claude looks up callers and dependencies instead of reading files. Linux and macOS | Repositories with hundreds of code files, one at a time. In small ones it cost more than it saved in our tests |
+| `rtk` | [RTK](https://github.com/rtk-ai/rtk), Apache-2.0 edition: shortens command output, in Claude Code and Hermes | Projects whose commands print a lot. No clear difference in our test of small sessions (0.6%) |
+| `claude-skills` | Your Claude Code skills that are switched off, all at once. Shown only when some are off | When you need them again |
+| `document-skills` | Anthropic's skills for Word, Excel, PowerPoint and PDF, in Claude Code | Without a claude.ai account that brings them |
+
+**Add your own.** An add-on is one JSON file: another agent, a workflow, skills, plugins or tools. `notostack addons add my-addon.json` adds it to the list. [docs/ADDONS.md](docs/ADDONS.md) has the format, and `examples/addons` has examples. An add-on can run commands as you: read the steps that `on` shows before you say yes.
+
+- Nothing here is part of `--yes`. In a script, name it: `notostack addons on rtk --yes --accept-license rtk`.
+- `notostack uninstall` undoes the add-ons that notostack switched on, and keeps the files you added.
+
 ## Routing and quota ledger
 
 ```

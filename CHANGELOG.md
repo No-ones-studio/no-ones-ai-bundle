@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Optional tools.** `notostack install` ends with a list of tools that are off until you want them, and asks what to install, switch on or off, or remove: the code graph, RTK, the Claude Code skills you have switched off, and Anthropic's document skills. `notostack addons` shows it at any time.
+- **Add-ons.** One JSON file adds your own agent, workflow, skills, plugins or tools to that list, without a change to notostack: `notostack addons add`, with a check for authors (`notostack addons check`), examples and [docs/ADDONS.md](docs/ADDONS.md). `uninstall` undoes them too.
+
 ## v0.12.0 - 2026-12-25, minor
 
 One `notostack install` sets up Hermes completely, notostack finds and tests the free models by itself, every setting is yours to choose, and `notostack work` goes on when an agent fails. The test behind it, with its failures: [docs/COOPERATION_TEST.md](docs/COOPERATION_TEST.md).

@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "name": "review-notes",
+  "title": "A skill of your own, for Claude Code and Hermes",
+  "about": "An example of an add-on that brings its own files. They are beside this file.",
+  "parts": [
+    { "kind": "files", "agent": "claude-code", "copy": { "skill": "skills/review-notes" } },
+    { "kind": "files", "agent": "hermes", "copy": { "skill": "skills/software-development/review-notes" } },
+    { "kind": "rules", "agent": "claude-code", "text": "Before you end a task that changed code, use the review-notes skill." }
+  ]
+}

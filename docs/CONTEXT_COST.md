@@ -71,7 +71,7 @@ Four pairs of interactive sessions with Claude Code 2.1.357 on Linux, one sessio
 
 ## The code graph is an option per repository
 
-[code-review-graph](https://github.com/tirth8205/code-review-graph) stays out of the installer. Its FAQ advises against it for repositories "under a few hundred files", and in this project's 64-session test the sessions with it differed by 4.5% in cost, inside the noise (it was used in 4 of 32). Repositories grow, though, so the `CLAUDE.md` block tells Claude to offer it once per session where a repository has about 300 or more code files, only if the tool is already installed, and never to set it up without a yes.
+[code-review-graph](https://github.com/tirth8205/code-review-graph) is off by default. `notostack addons on code-graph` sets it up in one repository. Its FAQ advises against it for repositories "under a few hundred files", and in this project's 64-session test the sessions with it differed by 4.5% in cost, inside the noise (it was used in 4 of 32). Repositories grow, though, so the `CLAUDE.md` block tells Claude to offer it once per session where a repository has about 300 or more code files, only if the tool is already installed, and never to set it up without a yes.
 
 ## What else was looked at (from each project's README, not run here unless stated)
 
