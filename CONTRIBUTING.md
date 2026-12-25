@@ -43,6 +43,10 @@ The target is 80% overall and per new file.
 
 `THIRD_PARTY_NOTICES.md` is generated. After changing a pin, run `python scripts/third_party_notices.py --fetch` (it asks PyPI for the new licences), check them, and commit both files. A test fails otherwise.
 
+## Your own agents, workflows, skills and plugins
+
+These need no code: write an add-on, one JSON file ([docs/ADDONS.md](docs/ADDONS.md)), and open a pull request with it in `src/notostack/data/addons/`, or keep it in a repository of your own.
+
 ## Rules
 
 - No new dependencies and no network in core logic.

@@ -4,6 +4,8 @@
 
 - **`notostack observe`** opens a web app for the settings, on this computer only. The new install item `observer` adds it (FastAPI, hash-pinned, about 12 MB). It changes the same `settings.json` as the terminal and applies a change the same way. Its first view shows in 3D what Claude Code, Hermes and handed-over tasks do and what pays for them, with every message, command, edit and result of an agent on a click, a timeline to replay the last 24 hours, and a demo (docs/OBSERVER.md).
 - **`notostack delegate`** keeps a log of each run in `<home>/runs` for 7 days (each text and result up to 20,000 characters), so that the observer can show it.
+- **Optional tools.** `notostack install` ends with a list of tools that are off until you want them, and asks what to install, switch on or off, or remove: the code graph, RTK, the Claude Code skills you have switched off, and Anthropic's document skills. `notostack addons` shows it at any time.
+- **Add-ons.** One JSON file adds your own agent, workflow, skills, plugins or tools to that list, without a change to notostack: `notostack addons add`, with a check for authors (`notostack addons check`), examples and [docs/ADDONS.md](docs/ADDONS.md). `uninstall` undoes them too.
 
 ## v0.12.0 - 2026-12-25, minor
 

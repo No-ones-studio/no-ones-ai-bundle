@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "name": "local-lead",
+  "title": "Workflow for a strong local model: it leads, and free models help",
+  "about": "An example of a preset. Switching it off puts your earlier settings back.",
+  "parts": [{ "kind": "settings", "values": { "lead": "local-first", "helpers": "free-first", "check-days": 14 } }]
+}

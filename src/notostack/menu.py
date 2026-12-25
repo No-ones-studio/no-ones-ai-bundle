@@ -24,7 +24,7 @@ def choose(
     print(title)
     for number, option in enumerate(options, start=1):
         print(f"  {number}. {option}")
-    usual = " ".join(str(index + 1) for index in default)
+    usual = " ".join(str(index + 1) for index in default) or "none"
     while True:
         answer = ask(f"Numbers, separated by spaces [{usual}]: ").replace(",", " ").split()
         if not answer:

@@ -73,6 +73,7 @@ def stub_environment(tools):
 
 class Sandbox(unittest.TestCase):
     uses_settings = False
+    uses_addons = False
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -101,6 +102,10 @@ class Sandbox(unittest.TestCase):
         no_server = mock.patch("notostack.settings_cli.local_models", lambda port: [])
         no_server.start()
         self.addCleanup(no_server.stop)
+        if not self.uses_addons:  # the last screen of `install`, which only test_addons.py is about
+            no_addons = mock.patch("notostack.setup_cli.addons_cli.offer")
+            no_addons.start()
+            self.addCleanup(no_addons.stop)
         no_hermes = mock.patch("notostack.agent_models._hermes", side_effect=AgentModelsError("not on PATH"))
         for patch in (no_hermes, mock.patch("notostack.agent_models._run_hermes", side_effect=AgentModelsError("not on PATH")),
                       mock.patch("notostack.agent_models.has_hermes_command", lambda: False)):
