@@ -188,7 +188,7 @@ function drawRows(entries) {
     const [dot, name, tokens] = node.children, title = titleOf(agent);
     dot.dataset.source = agent.source.kind;
     if (name.textContent !== title) name.textContent = title;
-    const word = now ? amount(wrote) : "";
+    const word = now ? amount(counted({ used, wrote })) : "";
     if (tokens.textContent !== word) tokens.textContent = word;
     node.dataset.depth = Math.min(depth, 3);
     node.dataset.state = now?.state ?? "none";
@@ -202,40 +202,42 @@ function drawRows(entries) {
 
 const bars = new Map(), MAX_FOLDERS = 4;
 let shownFolders = "";
+let isWritten = false; // which tokens the panel counts: those that the agents wrote, or all of them
+try { isWritten = localStorage.getItem("count") === "written"; } catch { /* the browser keeps nothing */ }
+const counted = ({ used, wrote }) => isWritten ? wrote : used;
 
-/** What each source paid for in the window. */
+/** What each source paid for in the window, and how much of it was not Claude, in all and for each folder. */
 function drawShare(entries) {
-  const paid = { claude: 0, free: 0, local: 0, mixed: 0, other: 0 };
-  let read = 0, readByClaude = 0, byClaude = 0;
-  const folders = new Map();
-  for (const { agent, used, wrote } of entries) {
+  const paid = { claude: 0, free: 0, local: 0, mixed: 0, other: 0 }, folders = new Map();
+  let all = 0, byOthers = 0;
+  for (const entry of entries) {
+    const { agent } = entry, tokens = counted(entry);
+    const others = agent.source.kind === "claude" || agent.source.provider === "anthropic" ? 0 : tokens; // Claude on the plan or on an API key
     let first = agent; // a helper works in a copy, so it counts for the folder of the one that started the work
     for (let above = parentOf(first); above; above = parentOf(first)) first = above;
-    const place = folders.get(first.folder) ?? { folder: first.folder, used: 0, wrote: 0, usedByOthers: 0, wroteByOthers: 0 };
+    const place = folders.get(first.folder) ?? { names: [first.folder], all: 0, byOthers: 0 };
     folders.set(first.folder, place);
-    place.used += used;
-    place.wrote += wrote;
-    const isClaude = agent.source.kind === "claude" || agent.source.provider === "anthropic"; // on the plan or on an API key
-    if (!isClaude) { place.usedByOthers += used; place.wroteByOthers += wrote; }
-    paid[agent.source.kind] = (paid[agent.source.kind] ?? 0) + wrote;
-    read += used;
-    if (isClaude) { readByClaude += used; byClaude += wrote; }
+    place.all += tokens;
+    place.byOthers += others;
+    paid[agent.source.kind] = (paid[agent.source.kind] ?? 0) + tokens;
+    all += tokens;
+    byOthers += others;
   }
-  const all = sum(Object.values(paid)), share = (part, of) => of ? `${Math.floor(part / of * 100)}%` : "–";
-  $("share-written").textContent = share(all - byClaude, all);
-  $("share").textContent = share(read - readByClaude, read);
-  $("origin").textContent = isDemo ? "Example data, not your agents." : "Only agents on this computer. All: with what they read again at each step.";
-  const places = [...folders.values()].filter((place) => place.used).sort((a, b) => b.used - a.used), rest = places.splice(MAX_FOLDERS);
-  if (rest.length) places.push(rest.reduce((all, one) => ({ folder: all.folder, used: all.used + one.used, wrote: all.wrote + one.wrote,
-    usedByOthers: all.usedByOthers + one.usedByOthers, wroteByOthers: all.wroteByOthers + one.wroteByOthers })));
-  const lines = places.map((place, i) => [i < MAX_FOLDERS ? lastPart(place.folder) || "No folder" : rest.length > 1 ? `${rest.length} more folders` : lastPart(place.folder) || "No folder",
-    i < MAX_FOLDERS ? place.folder : rest.map((one) => one.folder).join("\n"), share(place.usedByOthers, place.used), share(place.wroteByOthers, place.wrote)]);
+  const share = (part, of) => of ? `${Math.floor(part / of * 100)}%` : "–";
+  $("share").textContent = share(byOthers, all);
+  $("share-of").textContent = isWritten ? "of the tokens that the agents wrote" : "of all tokens, with what the agents read again at each step";
+  $("users").textContent = isWritten ? "Who wrote them" : "Who used them";
+  $("count").dataset.shows = isWritten ? "written" : "all";
+  $("count").setAttribute("aria-label", isWritten ? "Shows written tokens. Switch to all tokens" : "Shows all tokens. Switch to written tokens");
+  $("origin").textContent = isDemo ? "Example data, not your agents." : "Only agents on this computer.";
+  const places = [...folders.values()].filter((place) => place.all).sort((a, b) => b.all - a.all), rest = places.splice(MAX_FOLDERS);
+  if (rest.length) places.push({ names: rest.flatMap((place) => place.names), all: sum(rest.map((place) => place.all)), byOthers: sum(rest.map((place) => place.byOthers)) });
+  const lines = places.map((place) => [place.names.length > 1 ? `${place.names.length} more folders` : lastPart(place.names[0]) || "No folder", place.names.join("\n"), share(place.byOthers, place.all)]);
   const news = JSON.stringify(lines);
   if (news !== shownFolders) {
     shownFolders = news;
     $("folders").hidden = lines.length < 2;
-    fill($("folders"), [["By folder", "", "all", "written"], ...lines].map(([name, title, ofAll, ofWritten]) =>
-      el("div", { title }, el("span", { dir: "auto" }, name), el("em", {}, ofAll), el("em", {}, ofWritten))));
+    fill($("folders"), lines.map(([name, title, part]) => el("div", { title }, el("span", { dir: "auto" }, name), el("em", {}, part))));
   }
   for (const [kind, tokens] of Object.entries(paid)) {
     let bar = bars.get(kind);
@@ -422,7 +424,7 @@ function draw() {
   drawControls();
   stage?.cover(covered());
   const kinds = ["claude", "free", "local", ...(items.some((item) => item.sources[0] === "other") ? ["other"] : [])];
-  stage?.show(items, kinds.map((kind) => ({ kind, name: PAYERS[kind], small: `${amount(paid[kind] ?? 0)} written` })), chosen?.id);
+  stage?.show(items, kinds.map((kind) => ({ kind, name: PAYERS[kind], small: `${amount(paid[kind] ?? 0)} ${isWritten ? "written" : "tokens"}` })), chosen?.id);
   $("empty").hidden = isDemo || !hasNews || book.agents.size > 0;
   return items.some((item) => item.isBusy);
 }
@@ -491,6 +493,11 @@ $("scrub").addEventListener("input", () => {
   leaveLive();
   isPlaying = false;
   at = frame[0] + $("scrub").value / 1000 * (frame[1] - frame[0]);
+  draw();
+});
+$("count").addEventListener("click", () => {
+  isWritten = !isWritten;
+  try { localStorage.setItem("count", isWritten ? "written" : "all"); } catch { /* it lasts until the page closes */ }
   draw();
 });
 $("to-live").addEventListener("click", () => { goLive(); draw(); });

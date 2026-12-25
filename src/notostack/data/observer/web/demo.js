@@ -35,7 +35,6 @@ const RUN = [
 ];
 
 const changed = ({ diff, lines }) => ({ added: lines ?? diff?.match(/^\+/gm)?.length ?? 0, removed: diff?.match(/^-/gm)?.length ?? 0 });
-const written = (tokens) => Math.round(tokens * .3);
 
 export const DEMO_SECONDS = 384;
 
@@ -44,6 +43,7 @@ export function demoRun(start) {
   const agents = new Map(), events = [];
   for (const { steps, works, rate, ...about } of RUN) {
     const used = (at) => Math.round(works.reduce((sum, [from, to]) => sum + rate * Math.max(0, Math.min(at, to) - from), 0));
+    const written = (tokens) => Math.round(tokens * (about.source.kind === "claude" ? .15 : .3)); // Claude reads a long conversation again and again
     const end = works.at(-1)[1], total = used(end);
     agents.set(about.id, {
       parent: null, folder: "/home/you/gateway", model: about.source.model, state: about.parent ? "done" : "idle", now: steps.at(-1)[3], ...about,
