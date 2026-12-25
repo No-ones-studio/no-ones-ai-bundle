@@ -177,6 +177,7 @@ def create_app(
 
     def setup_view() -> dict[str, Any]:
         return {"keys": page_actions.keys_view(ctx.home()), "keys_problem": page_actions.keys_problem(),
+                "other_keys": page_actions.other_keys(ctx.home()),
                 **page_actions.projects_view(ctx.home(), seen())}
 
     def act(call: Callable[[], Any], look: Callable[[], dict[str, Any]] = setup_view) -> dict[str, Any]:
@@ -264,7 +265,7 @@ def create_app(
     return app
 
 
-def serve(ctx: "Context", listener: socket, open_browser: Callable[[str], bool] | None, ends_alone: bool = False) -> None:
+def serve(ctx: "Context", listener: socket, open_browser: Callable[[str], bool] | None, ends_alone: bool = False, view: str = "") -> None:
     """``ends_alone``: it runs in the background, so it says nothing and ends when nobody uses the page any more."""
     port, keys, pages, home = listener.getsockname()[1], Keys(), Pages(), ctx.home()
 
@@ -283,11 +284,11 @@ def serve(ctx: "Context", listener: socket, open_browser: Callable[[str], bool] 
     if ends_alone:
         threading.Thread(target=rest, daemon=True).start()
     else:
-        print(f"observer: {base}key={keys.session}\nThis address opens your settings, so do not share it. Ctrl+C stops the observer.", flush=True)
+        print(f"observer: {base}key={keys.session}{view}\nThis address opens your settings, so do not share it. Ctrl+C stops the observer.", flush=True)
     observer_app.note_running(home, port, keys.session)
     try:
         if open_browser is not None:
-            open_browser(f"{base}once={keys.once()}")
+            open_browser(f"{base}once={keys.once()}{view}")
         server.run(sockets=[listener])
     except KeyboardInterrupt:  # uvicorn raises it again after a clean stop
         pass

@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from notostack import free_tier
 from notostack.adapters import AdapterError, Completion
 from notostack.free_tier import FREE_TIER_FILENAME, is_allowed
 from notostack.router import NoRoute
@@ -128,6 +129,19 @@ class RunTests(Case):
             self.run_in(self.private, models=(FREE,))
         self.assertIn("free (not allowed for this project)", caught.exception.reason)
         self.assertEqual(self.called, [])
+
+
+class MainRepositoryTests(unittest.TestCase):
+    def test_a_worktree_counts_for_its_repository_and_a_submodule_for_itself(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            main, tree, module, plain = (root / name for name in ("main", "tree", "main/module", "plain"))
+            for path in (main / ".git" / "worktrees" / "tree", tree / "src", module, plain):
+                path.mkdir(parents=True)
+            (tree / ".git").write_text(f"gitdir: {main / '.git' / 'worktrees' / 'tree'}\n", encoding="utf-8")
+            (module / ".git").write_text("gitdir: ../.git/modules/module\n", encoding="utf-8")
+            found = [free_tier.main_repository(path) for path in (main, tree / "src", module, plain, root / "gone")]
+            self.assertEqual(found, [main, main, module, plain, root / "gone"])
 
 
 if __name__ == "__main__":

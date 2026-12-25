@@ -77,6 +77,17 @@ def project_root(project: Path) -> Path:
     return here if is_too_wide(found) else found
 
 
+def main_repository(folder: Path) -> Path:
+    """Like ``project_root``, but a git worktree counts for the repository that it belongs to."""
+    root = project_root(folder)
+    try:
+        link = Path((root / ".git").read_text(encoding="utf-8").removeprefix("gitdir:").strip()) if (root / ".git").is_file() else root
+        main = next((path.parent for path in link.parents if path.name == ".git"), root) if link.parent.name == "worktrees" else root
+        return main.resolve() if main.is_dir() else root
+    except (OSError, ValueError):
+        return root
+
+
 def is_unanswered(home: Path, project: Path | None) -> bool:
     """True when the user has said neither yes nor no for this project. Never for the home directory, which is no."""
     try:

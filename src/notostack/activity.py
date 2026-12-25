@@ -17,6 +17,7 @@ from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import closing
 from dataclasses import asdict, dataclass, field, fields, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from notostack.agent_models import PROVIDER
 from notostack.agents import CLAUDE_CODE, HERMES
 from notostack.catalog import LOCAL_TIER, CatalogError, load_models
 from notostack.fileio import make_private_dir
+from notostack.free_tier import main_repository
 from notostack.gateway import HELPER_MODEL, OWN_MODELS, ROTATING_MODEL
 from notostack.gateway import TOOL as GATEWAY
 from notostack.transcripts import META_SUFFIX, SUBAGENT_DIRNAME, model_name, parse_timestamp, transcript_paths, usage_counts
@@ -62,6 +64,15 @@ HERMES_MESSAGE_COLUMNS = (
     "id", "session_id", "role", "content", "tool_calls", "tool_name", "tool_call_id", "timestamp", "finish_reason", "active",
     "_compressed_summary", "message_uid",
 )
+
+
+@lru_cache(maxsize=1024)
+def project_of(folder: str) -> str:
+    """The project that a folder belongs to: its git repository, else the folder itself."""
+    try:
+        return str(main_repository(Path(folder))) if folder else ""
+    except (OSError, ValueError, RuntimeError):
+        return folder
 
 
 @dataclass
@@ -518,7 +529,7 @@ class Feed:
         for name, agent in agents.items():
             state = asdict(agent)
             del state["provider"], state["last"]
-            state["source"] = self._source(agent)
+            state["source"], state["project"] = self._source(agent), project_of(agent.folder)
             is_waiting = name in busy and (states[name] == IDLE or states[name] == WORKING and agent.last == TOOL)
             state["state"] = WAITING if is_waiting else states[name]
             state["ended"] = agent.updated if states[name] in (DONE, FAILED) else None

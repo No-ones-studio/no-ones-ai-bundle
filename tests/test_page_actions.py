@@ -13,7 +13,7 @@ from notostack.catalog import load_models
 from notostack.free_cli import receivers
 from notostack.gateway import GatewayError, Status
 from notostack.manifest import read_manifest
-from notostack.secretstore import get_secret
+from notostack.secretstore import get_secret, set_secret
 from test_setup import Sandbox
 
 KEY = "abc-secret-123"
@@ -81,6 +81,14 @@ class KeyTests(PageSandbox):
         self.assertEqual(page_actions.remove_key(self.ctx, "zai"), ["stopped the gateway: it has no models left"])
         self.assertEqual(self.did, ["stop", "start"])
         self.assertFalse(self.key("zai")["is_stored"])
+
+    def test_a_key_without_a_provider_is_listed_and_can_be_removed(self):
+        page_actions.store_key(self.ctx, "zai", KEY)
+        set_secret(self.ctx.secret_store(self.home), "sambanova", KEY)
+        self.assertEqual(page_actions.other_keys(self.home), ["sambanova"])
+        page_actions.remove_key(self.ctx, "sambanova")
+        self.assertEqual(page_actions.other_keys(self.home), [])
+        self.assertTrue(self.key("zai")["is_stored"])
 
     def test_a_missing_package_is_said_before_a_key_is_typed(self):
         with mock.patch("notostack.page_actions.find_spec", lambda name: None):

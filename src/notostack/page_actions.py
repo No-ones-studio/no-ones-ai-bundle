@@ -45,6 +45,12 @@ def keys_view(home: Path) -> list[dict[str, Any]]:
              "models": [model["id"] for model in p.models], "is_stored": p.secret in stored} for p in load_free_providers(home)]
 
 
+def other_keys(home: Path) -> list[str]:
+    """Stored keys that belong to none of the providers, such as one for a model in the user's own models.json."""
+    known = {provider.secret for provider in load_free_providers(home)}
+    return [entry.name for entry in read_manifest(home).secrets if entry.name not in known]
+
+
 def keys_problem() -> str | None:
     return None if find_spec("keyring") else NO_KEYRING
 
@@ -72,7 +78,7 @@ def store_key(ctx: "Context", name: str, value: str) -> list[str]:
 
 
 def remove_key(ctx: "Context", name: str) -> list[str]:
-    delete_secret(ctx.secret_store(ctx.home()), _provider(ctx.home(), name).secret)
+    delete_secret(ctx.secret_store(ctx.home()), name if name in other_keys(ctx.home()) else _provider(ctx.home(), name).secret)
     return _use_keys(ctx)
 
 

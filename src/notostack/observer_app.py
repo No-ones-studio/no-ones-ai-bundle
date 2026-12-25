@@ -14,6 +14,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 import webbrowser
@@ -22,6 +23,7 @@ from html import escape
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from notostack import __version__
 from notostack.fileio import atomic_write_text, file_lock, make_private_dir
@@ -73,6 +75,15 @@ def _call(state: Mapping[str, Any], path: str) -> dict[str, Any]:
         return json.loads(response.read())
 
 
+def view_part(view: str) -> str:
+    return f"&view={quote(view)}" if view else ""
+
+
+def project_view(folder: Path) -> str:
+    """The view of one project, for ``open_page``."""
+    return f"live/{quote(str(folder), safe='')}"
+
+
 def address(home: Path, view: str = "") -> str | None:
     """The page of the server that runs, with a key that works once. None when none runs, or one of another version."""
     state = _running(home)
@@ -82,7 +93,7 @@ def address(home: Path, view: str = "") -> str | None:
         once = _call(state, "/api/once")["once"]
     except (OSError, ValueError, LookupError, TypeError):
         return None
-    return f"http://127.0.0.1:{state['port']}/#once={once}" + (f"&view={view}" if view else "")
+    return f"http://127.0.0.1:{state['port']}/#once={once}{view_part(view)}"
 
 
 def _wait_for_end(pid: Any) -> None:
@@ -234,6 +245,12 @@ def _write_windows(path: Path, home: Path) -> None:
         raise AppError(f"the Start menu entry was not made: {done.stderr.strip()[-300:]}")
 
 
+def _lasting(path: str) -> str:
+    """PATH without folders for temporary files, which are gone the next time."""
+    temporary = Path(tempfile.gettempdir()).resolve()
+    return os.pathsep.join(part for part in path.split(os.pathsep) if part and not Path(part).resolve().is_relative_to(temporary))
+
+
 def add_entry(home: Path, recorded: tuple[str, ...] = (), platform: str = sys.platform) -> Path | None:
     """Put the page into the app menu. None when there is no menu, or a file that is not ours has the name."""
     path = entry_path(platform)
@@ -241,6 +258,8 @@ def add_entry(home: Path, recorded: tuple[str, ...] = (), platform: str = sys.pl
         return None
     make_private_dir(home / DIRNAME)
     kept = {name: os.environ[name] for name in KEPT_ENV if os.environ.get(name)}
+    if "PATH" in kept:
+        kept["PATH"] = _lasting(kept["PATH"])
     atomic_write_text(home / DIRNAME / LAUNCH_FILENAME, json.dumps(kept))
     try:
         {"win32": _write_windows, "darwin": _write_macos}.get(platform, _write_linux)(path, home)

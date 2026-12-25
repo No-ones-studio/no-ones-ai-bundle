@@ -24,6 +24,8 @@ h1 { font-size: 26px; line-height: 1.2; margin: 0; font-weight: 700; text-wrap: 
 .brand { display: flex; align-items: center; gap: 10px; font-size: 17px; white-space: nowrap; }
 .brand svg { height: 22px; width: auto; }
 .bar-one { fill: var(--claude); }
+#project { min-height: 44px; width: 260px; margin-right: auto; padding: 0 10px; border: 1px solid var(--edge); border-radius: 10px; background: var(--bg); text-overflow: ellipsis; }
+.on-settings #project { display: none; }
 nav { display: flex; gap: 2px; }
 nav a, #open-tree { display: grid; place-items: center; min-height: 44px; padding: 0 13px; border-radius: 10px; color: var(--mut); text-decoration: none; }
 nav a:hover, #open-tree:hover { color: var(--ink); }
@@ -179,7 +181,7 @@ nav [aria-current=page], #open-tree[aria-expanded=true] { background: var(--sel)
 #route .on-body { fill: #0b0822; }
 #route path { fill: none; stroke-width: 2; }
 #route .later { stroke-dasharray: 2 8; stroke-linecap: round; opacity: .6; }
-#groups { display: flex; gap: 8px; overflow-x: auto; padding: 4px 2px; }
+#groups { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 2px; }
 #groups button { flex: none; min-height: 44px; padding: 0 16px; border-radius: 99px; border: 1px solid var(--line); }
 #groups button:hover { background: var(--sel); }
 #settings-view section { padding-top: 40px; scroll-margin-top: 60px; }
@@ -217,6 +219,15 @@ body:not(.on-settings) #bar { display: none; }
 #bar button { min-height: 44px; padding: 8px 20px; border-radius: 99px; font-weight: 600; text-align: center; border: 1px solid var(--edge); }
 #save { background: var(--violet); border-color: var(--violet) !important; color: #fff; }
 
+.boxes { list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 14px; margin: 18px 0 0; padding: 0; }
+.boxes:empty { display: none; }
+.boxes li { display: flex; flex-direction: column; align-items: start; padding: 16px; border: 1px solid var(--line); border-radius: 10px; }
+.boxes li > * { max-width: 100%; }
+.boxes .name { overflow-wrap: anywhere; }
+.boxes .link { margin-top: 8px; padding: 4px 0; }
+.boxes .acts { margin-top: auto; padding-top: 10px; }
+.boxes .acts button { padding: 8px 14px; }
+.path { margin: 2px 0 0; font: 13px/1.5 var(--mono); color: var(--mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .said { margin: 8px 0 0; font-size: 14px; color: var(--mut); overflow-wrap: anywhere; }
 .said:empty { display: none; }
 .said.error { color: var(--bad); }
@@ -258,6 +269,7 @@ body:not(.on-settings) #bar { display: none; }
 }
 @media (max-width: 720px) {
   nav { width: 100%; justify-content: space-between; }
+  #project { flex: 1 1 130px; width: 130px; }
   #settings-view .row { grid-template-columns: minmax(0, 1fr); }
   #bar button { flex: 1; }
   #labels .lead b { font-size: 16px; }

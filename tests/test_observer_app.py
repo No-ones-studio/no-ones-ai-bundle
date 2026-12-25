@@ -12,6 +12,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
+from urllib.parse import parse_qs, unquote
 
 from notostack import __version__, observer_app
 
@@ -87,6 +88,15 @@ class EntryTests(AppSandbox):
         self.assertEqual(path.read_text(encoding="utf-8"), "theirs")
         self.assertEqual(self.add("linux", (str(path),)), path)
         self.assertNotEqual(path.read_text(encoding="utf-8"), "theirs")
+
+    def test_folders_for_temporary_files_are_not_kept(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.pathsep.join([folder, str(Path(sys.executable).parent), ""])
+            self.assertEqual(observer_app._lasting(path), str(Path(sys.executable).parent))
+
+    def test_the_view_keeps_the_path_of_a_project_whole(self):
+        found = parse_qs(observer_app.view_part(observer_app.project_view(Path("/w/a&b #1"))).lstrip("&"))
+        self.assertEqual(unquote(found["view"][0].removeprefix("live/")), str(Path("/w/a&b #1")))
 
     def test_the_page_gets_the_path_of_the_shell(self):
         with mock.patch.dict(os.environ, {"PATH": os.pathsep.join(["/tools", "/usr/bin"])}):

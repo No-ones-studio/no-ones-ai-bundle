@@ -113,13 +113,56 @@ function tick(passed) {
 let chosen = null, isFollowed = false;
 
 const parentOf = (agent) => book.agents.get(agent.parent);
+/** The one that started the work: a helper can work in a copy of the project, so it counts for the project of that one. */
+function topOf(agent) {
+  for (let above = parentOf(agent); above; above = parentOf(agent)) agent = above;
+  return agent;
+}
 const isLead = (agent) => agent.kind !== "subagent" || !parentOf(agent);
+
+let project = ""; // the folder of the project on the page; "" for all of them
+const projectOf = (agent) => topOf(agent).project;
+const isShown = (agent) => !project || projectOf(agent) === project;
+const liveHash = (path) => path ? `#live/${encodeURIComponent(path)}` : "#live";
+
+/** The smallest window with something in it. */
+function fitSpan() {
+  const newest = Math.max(0, ...[...book.agents.values()].filter(isShown).map((agent) => agent.updated));
+  span = [3600, 21600, 86400].find((length) => seconds() - newest < length) ?? 3600;
+  $("span").value = span;
+}
+
+let shownProjects = "";
+/** The menu: projects with an agent at work first. */
+function drawProjects() {
+  const found = new Map(project ? [[project, 0]] : []), quiet = new Set(found.keys());
+  for (const agent of book.agents.values()) {
+    const path = projectOf(agent);
+    if (!path) continue;
+    found.set(path, (found.get(path) ?? 0) + (["working", "waiting"].includes(agent.state) ? 1 : 0));
+    quiet.delete(path);
+  }
+  const names = [...found.keys()].map(lastPart);
+  const nameOf = (path) => names.filter((name) => name === lastPart(path)).length < 2 ? lastPart(path) || path : path.split(/[\\/]/).filter(Boolean).slice(-2).join("/");
+  const lines = [...found].map(([path, busy]) => [path, nameOf(path), busy]).sort((a, b) => a[1].localeCompare(b[1]));
+  const news = JSON.stringify([project, lines, [...quiet]]);
+  if (news === shownProjects) return;
+  shownProjects = news;
+  const group = (label, some) => some.length ? [el("optgroup", { label }, ...some.map(([path, name, busy]) => el("option", { value: path }, busy ? `${name} (${busy} working)` : name)))] : [];
+  $("project").replaceChildren(el("option", { value: "" }, "All projects"), ...group("Working now", lines.filter(([, , busy]) => busy)),
+    ...group("Last 24 hours", lines.filter(([path, , busy]) => !busy && !quiet.has(path))), ...group("No agent lately", lines.filter(([path]) => quiet.has(path))));
+  $("project").value = project;
+  $("empty-title").textContent = project ? `No agent worked in ${nameOf(project)} in the last 24 hours` : "No agent worked in the last 24 hours";
+  $("empty-text").textContent = `Start Claude Code or Hermes${project ? " in this project" : ""}, and it shows up here by itself.`;
+  $("empty-all").hidden = !project;
+  document.title = project ? `${nameOf(project)} · notostack` : "notostack observer";
+}
 
 /** Everyone who did something in the window, with how they are now, each under the agent that started it. */
 function look() {
   const [from, to] = range(), here = new Map();
   for (const agent of book.agents.values()) {
-    if (agent.updated < from || agent.started > to) continue;
+    if (agent.updated < from || agent.started > to || !isShown(agent)) continue;
     const now = book.at(agent, at, isLive), before = book.at(agent, from, false);
     const within = (kind) => Math.max(0, (now?.[kind] ?? 0) - (agent.started < from ? before?.[kind] ?? 0 : 0));
     here.set(agent.id, { agent, now, used: within("tokens"), wrote: within("wrote") });
@@ -211,8 +254,7 @@ function drawShare(entries) {
   for (const entry of entries) {
     const { agent } = entry, tokens = counted(entry);
     const others = agent.source.kind === "claude" || agent.source.provider === "anthropic" ? 0 : tokens; // Claude on the plan or on an API key
-    let first = agent; // a helper works in a copy, so it counts for the folder of the one that started the work
-    for (let above = parentOf(first); above; above = parentOf(first)) first = above;
+    const first = topOf(agent);
     const place = folders.get(first.folder) ?? { names: [first.folder], all: 0, byOthers: 0 };
     folders.set(first.folder, place);
     place.all += tokens;
@@ -343,7 +385,7 @@ function drawTime(entries) {
   pen.setLineDash([3, 3]);
   for (const event of book.handoffs) {
     const [one, two] = [book.agents.get(event.agent), book.agents.get(event.to)];
-    if (!one || !two || !isLead(one) || !isLead(two) || event.time < from || event.time > to) continue;
+    if (!one || !two || !isShown(one) || !isLead(one) || !isLead(two) || event.time < from || event.time > to) continue;
     pen.beginPath(); pen.moveTo(x(event.time), 0); pen.lineTo(x(event.time), height); pen.stroke();
   }
   const share = Math.min(1, Math.max(0, (at - from) / (to - from)));
@@ -409,6 +451,7 @@ function covered() {
 function draw() {
   const entries = look();
   const items = cast(entries);
+  drawProjects();
   drawRows(entries);
   const paid = drawShare(entries);
   drawInfo(entries);
@@ -417,7 +460,7 @@ function draw() {
   stage?.cover(covered());
   const kinds = ["claude", "free", "local", ...(items.some((item) => item.sources[0] === "other") ? ["other"] : [])];
   stage?.show(items, kinds.map((kind) => ({ kind, name: PAYERS[kind], small: `${amount(paid[kind] ?? 0)} ${isWritten ? "written" : "tokens"}` })), chosen?.id);
-  $("empty").hidden = !hasNews || book.agents.size > 0;
+  $("empty").hidden = !hasNews || [...book.agents.values()].some(isShown);
   return items.some((item) => item.isBusy);
 }
 
@@ -444,14 +487,27 @@ function loop(now) {
   stage?.draw(passed);
 }
 
+function show(part) {
+  let path = "";
+  try { path = decodeURIComponent(part); } catch { /* not an address of ours */ }
+  if (path === project) return;
+  project = path;
+  $("to-view").hash = liveHash(project);
+  const agent = book.agents.get(chosen?.id);
+  if (agent && !isShown(agent)) pick(null);
+  goLive();
+  fitSpan();
+}
+
 function open() {
   const name = location.hash.slice(1), isSettings = name === "settings";
+  if (!isSettings) show(name.startsWith("live/") ? name.slice(5) : "");
   $("stage").hidden = isSettings;
   $("settings-view").hidden = !isSettings;
   document.body.classList.toggle("on-settings", isSettings);
   document.body.classList.remove("clean", "with-tree");
   for (const link of document.querySelectorAll("nav a")) {
-    if (link.hash.slice(1) === (isSettings ? "settings" : "live")) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
+    if ((link.hash === "#settings") === isSettings) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   }
   if (isSettings) { openSettings().catch((error) => { $("notice").hidden = false; $("notice").textContent = error.message; }); return; }
   draw();
@@ -470,6 +526,7 @@ $("scrub").addEventListener("input", () => {
   at = frame[0] + $("scrub").value / 1000 * (frame[1] - frame[0]);
   draw();
 });
+$("project").addEventListener("change", () => { location.hash = liveHash($("project").value); });
 $("measure").addEventListener("click", () => {
   isWritten = !isWritten;
   try { localStorage.setItem("count", isWritten ? "written" : "all"); } catch { /* it lasts until the page closes */ }
@@ -512,9 +569,7 @@ try {
     book.add(agents, events);
     if (events.length) touched = performance.now();
     if (isFirst) { // the smallest window with something in it
-      const newest = Math.max(0, ...[...agents.values()].map((agent) => agent.updated));
-      span = [3600, 21600, 86400].find((length) => seconds() - newest < length) ?? 3600;
-      $("span").value = span;
+      fitSpan();
     } else if (isLive && !$("stage").hidden) {
       draw();
       for (const event of events) if (event.to && seconds() - event.time < 30) stage?.send(event.agent, event.to);

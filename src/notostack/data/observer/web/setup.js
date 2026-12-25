@@ -96,6 +96,21 @@ function keyRow(p) {
   return row(id, p.is_stored ? `${p.label}: key stored` : p.label, [`Limits: ${p.limits}`, `Your data: ${p.data}`, link], [input, el("div", { className: "acts" }, ...buttons)]);
 }
 
+/** A stored key without a provider here: a model in models.json can use it. */
+function otherKeyRow(name) {
+  const id = `key-${name}`;
+  const remove = button("Remove", async () => {
+    if (!await ask(`Remove the key ${name}?`, [el("p", {}, "A model in your models.json that uses it stops working.")], "Remove the key")) return;
+    act(id, "Removing the key.", async () => {
+      setup = await api("DELETE", `/api/keys/${encodeURIComponent(name)}`);
+      drawAccess();
+      if (setup.problem) outcome(id, setup);
+      await afterwards();
+    });
+  });
+  return row(id, `${name}: key stored`, ["None of the providers above uses it. It works only with a model that you added to `models.json` yourself."], [el("div", { className: "acts" }, remove)]);
+}
+
 // ---- projects ----
 
 const receivers = () => setup.receivers.length ? list(setup.receivers) : el("p", {}, "No free model has a key yet.");
@@ -127,7 +142,10 @@ function projectRow(p, number) {
   if (p.exists && p.answer !== false) buttons.push(button("Don't allow", () => answer(id, p.path, false)));
   if (p.answer !== null) buttons.push(button("Forget the answer", () => answer(id, p.path, null)));
   const parts = p.path.split(/[\\/]/).filter(Boolean);
-  return row(id, parts.at(-1) ?? p.path, [el("p", { className: "help" }, el("code", {}, p.path)), ...help], [el("div", { className: "acts" }, ...buttons)]);
+  const last = said.get(id), watch = el("a", { className: "link", href: `#live/${encodeURIComponent(p.path)}` }, "Watch live");
+  return el("li", { id }, el("p", { className: "name" }, parts.at(-1) ?? p.path), el("p", { className: "path", title: p.path }, p.path),
+    ...help.map((line) => el("p", { className: "help" }, ...prose(line))), ...(p.exists ? [watch] : []), el("div", { className: "acts" }, ...buttons),
+    el("p", { className: `said${last?.isBad ? " error" : ""}`, role: "status" }, ...prose(last?.text ?? "")));
 }
 
 function newProject() {
@@ -139,9 +157,9 @@ function newProject() {
 
 function drawAccess() {
   $("access").replaceChildren(
-    section(SECTIONS[0], "Free models need a key from their provider. Keys are kept in the keychain of this computer, and this page never shows them.", ...(setup.keys_problem ? [el("p", { className: "error" }, ...prose(setup.keys_problem))] : []), ...setup.keys.map(keyRow)),
+    section(SECTIONS[0], "Free models need a key from their provider. Keys are kept in the keychain of this computer, and this page never shows them.", ...(setup.keys_problem ? [el("p", { className: "error" }, ...prose(setup.keys_problem))] : []), ...setup.keys.map(keyRow), ...setup.other_keys.map(otherKeyRow)),
     section(SECTIONS[1], "Free models run at other companies, so notostack uses them only in projects where you allow it. Local models and Claude are not affected.",
-      ...setup.projects.map(projectRow), newProject()));
+      newProject(), el("ul", { className: "boxes" }, ...setup.projects.map(projectRow))));
 }
 
 // ---- add-ons ----

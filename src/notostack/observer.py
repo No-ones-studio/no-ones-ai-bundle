@@ -18,7 +18,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING
 
-from notostack import observer_app
+from notostack import free_tier, observer_app
 from notostack.consent import Ask, Clock, Write, grant_consent
 from notostack.fileio import atomic_write_text, make_private_dir
 from notostack.gateway import GatewayError, Run
@@ -37,6 +37,7 @@ PORT = 4_600
 MAX_PORT = 65_535
 FAILURE_EXIT_CODE = 1
 REPAIR = "run `notostack install --only observer`"
+NOT_INSTALLED = f"the observer is not installed for this version of notostack; {REPAIR}"
 
 
 class ObserverError(Exception):
@@ -138,7 +139,9 @@ def uninstall(home: Path) -> None:
 
 
 def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
-    parser = subcommands.add_parser("observe", help="open the web app with the settings, on this computer only")
+    parser = subcommands.add_parser("observe", help="open the web app: this project's agents live, and the settings")
+    parser.add_argument("folder", nargs="?", default=None, help="the project to show (default: the one you are in)")
+    parser.add_argument("--all", action="store_true", help="show the agents of all projects")
     parser.add_argument("--port", type=int, default=None, help=f"default: {PORT}, or a free one when it is taken")
     parser.add_argument("--no-browser", action="store_true", help="only print the address")
 
@@ -165,7 +168,7 @@ def listen(port: int | None) -> socket.socket:
 
 def load_server(home: Path) -> ModuleType:
     if not is_installed(home):
-        raise ObserverError(f"the observer is not installed for this version of notostack; {REPAIR}")
+        raise ObserverError(NOT_INSTALLED)
     sys.path.append(str(lib_dir(home)))
     try:
         from notostack import observer_server
@@ -174,20 +177,37 @@ def load_server(home: Path) -> ModuleType:
     return observer_server
 
 
+def _view(args: argparse.Namespace) -> str:
+    """The project to show; "" shows all, also in a folder that holds more than one project, such as the home directory."""
+    here = Path(args.folder).expanduser() if args.folder else free_tier.current_project()
+    if args.folder and not here.is_dir():
+        raise ObserverError(f"there is no folder {here}")
+    if args.all or here is None:
+        return ""
+    root = free_tier.main_repository(here)
+    return "" if free_tier.is_too_wide(root) else observer_app.project_view(root)
+
+
 def run(args: argparse.Namespace, ctx: "Context", open_browser: Callable[[str], bool] = webbrowser.open) -> int:
     home = ctx.home()
     try:
+        view = _view(args)
+        if args.port is None and not args.no_browser:
+            if not is_installed(home):
+                raise ObserverError(NOT_INSTALLED)
+            ctx.open_page(home, view)
+            print("observer: its page opens in the browser. It runs in the background and ends 10 minutes after the last page is closed.\n"
+                  "If no browser opened, `notostack observe --no-browser` prints the address.")
+            return 0
         observer_server = load_server(home)
-        found = observer_app.address(home) if args.port is None else None
+        found = observer_app.address(home, view) if args.port is None else None
         if found:
-            print("observer: runs already" + (f" at {found}\nThis address works once." if args.no_browser else "; its page opens in the browser"))
-            if not args.no_browser:
-                open_browser(found)
+            print(f"observer: runs already at {found}\nThis address works once.")
             return 0
         listener = listen(args.port)
     except (ObserverError, GatewayError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return FAILURE_EXIT_CODE
     with listener:
-        observer_server.serve(ctx, listener, None if args.no_browser else open_browser)
+        observer_server.serve(ctx, listener, None if args.no_browser else open_browser, view=observer_app.view_part(view))
     return 0

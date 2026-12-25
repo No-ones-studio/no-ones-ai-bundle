@@ -116,6 +116,27 @@ class CommandTests(ObserverSandbox):
         self.assertEqual(code, 1)
         self.assertIn("notostack install --only observer", err)
 
+    def test_it_opens_the_page_on_the_project_and_gives_the_terminal_back(self):
+        self.install()
+        root = self.home.parent / "code" / "my shop"
+        (root / ".git").mkdir(parents=True)
+        (root / "src").mkdir()
+        shown = observer.observer_app.project_view(root.resolve())
+        with mock.patch.object(observer.free_tier, "current_project", return_value=root / "src"):
+            for args in ((), ("--all",), (str(root),)):
+                self.assertEqual(self.run_cli("observe", *args)[0], 0)
+        self.assertEqual(self.opened, [shown, "", shown])
+        self.assertIn("my%20shop", shown)
+        code, _, err = self.run_cli("observe", str(root / "gone"))
+        self.assertEqual(code, 1)
+        self.assertIn("there is no folder", err)
+
+    def test_the_home_directory_is_not_one_project(self):
+        self.install()
+        with mock.patch.object(observer.free_tier, "current_project", return_value=Path.home()):
+            self.run_cli("observe")
+        self.assertEqual(self.opened, [""])
+
     def test_a_taken_port_is_an_error_only_when_it_was_asked_for(self):
         with observer.listen(0) as first:
             port = first.getsockname()[1]

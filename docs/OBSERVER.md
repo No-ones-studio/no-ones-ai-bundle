@@ -25,6 +25,7 @@ The first call brings the last 24 hours: every agent, and up to 5,000 events. Af
 | `kind` | `session` (a person talks to it), `subagent`, or `handover` (`notostack delegate`) |
 | `title` | the conversation's name, or the start of its task |
 | `folder`, `model` | where it works, and on which model |
+| `project` | the git repository around `folder` (for a worktree, the repository it belongs to), else `folder` |
 | `source` | who pays: `{"kind", "provider", "model"}`, see below |
 | `state` | `working`, `waiting` (for an agent it started), `idle` (finished its turn), `done`, `failed` |
 | `started`, `updated`, `ended` | seconds since 1970; `ended` is null until `done` or `failed` |
