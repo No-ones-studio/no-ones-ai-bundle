@@ -2,7 +2,7 @@
 
 ## Layers
 
-An import at the top of a module goes down this list, never up, so there are no import cycles. The few imports the other way are inside functions.
+Modules import from their own layer or one above it in this list. There are no import cycles, which a test checks. Where a lower number needs a higher one, the import is inside a function; the one exception is `addons_cli`, which uses the prompts of `settings_cli`.
 
 1. Files and formats: `paths`, `fileio`, `textfile`, `markers`, `jsonkey`, `manifest`, `consent`, `registry`.
 2. Data and rules: `catalog`, `settings`, `ledger`, `router`, `free_tier`, `prices`, `transcripts`.
