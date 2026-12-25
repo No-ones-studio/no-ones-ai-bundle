@@ -197,6 +197,28 @@ def offer(ctx: "Context") -> None:
         print(f"warning: optional tools: {exc}", file=sys.stderr)
 
 
+def _in_project(ctx: "Context") -> tuple[Env, list[Status]]:
+    env = environment(ctx)
+    return env, [found for found in _statuses(env) if found.addon.scope == addons.PROJECT] if env.project else []
+
+
+def offer_for_project(ctx: "Context") -> None:
+    """For `notostack add`: the per-repository add-ons that are worth it at this size. EOFError passes through."""
+    env, known = _in_project(ctx)
+    for found in known:
+        least = found.addon.suggest_from_files
+        if "on" not in found.actions or not least or addons.count_files(env.project) < least:
+            continue
+        print(f"\n{found.addon.title}. {found.addon.about}")
+        wanted = _show([(found, "on")], env)
+        if wanted and is_accepted_answer(ctx.ask("Set it up here? [y/N] ")):
+            _carry_out(ctx, wanted, env, frozenset(), is_asked=True)
+
+
+def on_in_project(ctx: "Context") -> list[str]:
+    return [found.addon.name for found in _in_project(ctx)[1] if found.state == addons.ON]
+
+
 def _run_action(args: argparse.Namespace, ctx: "Context", env: Env) -> int:
     known, broken = addons.load(env.home)
     unknown = [name for name in (*args.names, *getattr(args, "accept_license", ())) if name not in known]

@@ -65,7 +65,7 @@ def current_project() -> Path | None:
         return None
 
 
-def _is_too_wide(path: Path) -> bool:
+def is_too_wide(path: Path) -> bool:
     """The user's home and what is above it hold far more than one project."""
     return Path.home().resolve().is_relative_to(path)
 
@@ -74,13 +74,13 @@ def project_root(project: Path) -> Path:
     """The git repository around the directory, else the directory itself."""
     here = project.resolve()
     found = next((path for path in (here, *here.parents) if (path / ".git").exists()), here)
-    return here if _is_too_wide(found) else found
+    return here if is_too_wide(found) else found
 
 
 def is_unanswered(home: Path, project: Path | None) -> bool:
     """True when the user has said neither yes nor no for this project. Never for the home directory, which is no."""
     try:
-        if project is None or _is_too_wide(project_root(project)) or is_allowed(home, project, lambda _: None):
+        if project is None or is_too_wide(project_root(project)) or is_allowed(home, project, lambda _: None):
             return False
         return project_root(project) not in _paths(_read(home)[DENIED_FIELD])
     except (OSError, ValueError, RuntimeError):
@@ -95,6 +95,17 @@ def answer(home: Path, project: Path, is_yes: bool) -> None:
     if not kept[DENIED_FIELD]:
         del kept[DENIED_FIELD]
     make_private_dir(home)
+    atomic_write_text((home / FREE_TIER_FILENAME).resolve(), json.dumps(kept, indent=2, ensure_ascii=False) + "\n")
+
+
+def forget(home: Path, project: Path) -> None:
+    """Drop the answer for this directory, so that the user is asked again. Raises ValueError for a broken file."""
+    if not (home / FREE_TIER_FILENAME).exists():
+        return
+    target = project.resolve()
+    kept = {name: [entry for entry in entries if _paths([entry]) != (target,)] for name, entries in _read(home).items()}
+    if not kept[DENIED_FIELD]:
+        del kept[DENIED_FIELD]
     atomic_write_text((home / FREE_TIER_FILENAME).resolve(), json.dumps(kept, indent=2, ensure_ascii=False) + "\n")
 
 

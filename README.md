@@ -308,6 +308,26 @@ Start in either one. `cooperate` puts a short note in both agents' instructions:
 - **Limits:** the task needs a git repository with a commit. A run is stopped after 540 seconds (`--timeout`). A handed-over agent cannot hand work on. When Claude Code's limit is reached, `delegate` fails and says so; the agents do not switch by themselves.
 - No saving has been measured. One test with tokens and times: [docs/COOPERATION_TEST.md](docs/COOPERATION_TEST.md).
 
+### An existing project
+
+notostack is installed once per computer, and its notes for the agents apply in every folder. `notostack add` sets up what belongs to one project:
+
+```
+cd my-project
+notostack add             # shows what it found and what it would do, then asks
+notostack add --dry-run   # only shows it
+notostack remove          # undoes it
+```
+
+- **Your files stay as they are.** The only new file is `.claude/rules/notostack.md`, a note that tells Claude Code which work to hand over in this project. It loads beside your `CLAUDE.md` or `AGENTS.md`. A line in `.git/info/exclude` hides it from git, so nobody else gets it. With `--share`, git sees the note and you can commit it: other people need notostack on their own computer for it to work. `--no-note` leaves it out, and without Hermes there is none. Hermes does not read this file; it has the general note in `SOUL.md`.
+- **The test command.** It guesses it from the project's files (Makefile, `package.json`, Python tests, Cargo, Go), asks you, and offers to run it once. `notostack work` then uses it as its `--check` when you start it in the project's top folder. `--check COMMAND` sets it, `--check ''` means none.
+- **Free models.** It asks whether they may be used here, and names who would get the code. `--yes` never answers that question for you.
+- **The code graph** is offered in a repository with 300 or more files.
+- **It does not make agents hand over more by itself.** The note is advice, and no effect on token use has been measured. For a job that should go to a free or local model first, use `notostack work --first hermes`.
+- **At the end** it lists which models can work in this project now, and what is missing for the others.
+
+Run it again at any time: it changes only what is different. `remove` also takes back the permission for free models. `notostack uninstall` undoes it in every project. The list of projects is `<home>/projects.json`.
+
 ### One job that does not stop when one agent fails
 
 ```
@@ -318,7 +338,7 @@ notostack work "Rename the config module and repair every import"
 `notostack work` gives the job to one agent, checks the result, and lets another agent or a stronger model go on until it is right:
 
 1. **Who begins:** a small Claude model (Haiku) reads the job and chooses Hermes with free or local models, or Claude Code with Haiku, Sonnet or Opus. `--first hermes` or `--first claude-code` decides it yourself.
-2. **Is it done?** Your `--check` command decides, for example the tests. An agent that only says so is not believed. Without `--check`, another turn compares the job with the files and repairs what is missing. The same happens when the agents wrote or changed the tests themselves: such a check only shows that they agree with themselves. Tests that you wrote are the best check.
+2. **Is it done?** Your `--check` command decides, for example the tests. An agent that only says so is not believed. Without one, given here or saved with `notostack add`, another turn compares the job with the files and repairs what is missing. The same happens when the agents wrote or changed the tests themselves: such a check only shows that they agree with themselves. Tests that you wrote are the best check.
 3. **If not:** when the agent failed, ran out of time or left the check failing, the next one starts from the files that are there and is told what went wrong. It is never the one that just failed: Claude Code repairs after Hermes, a stronger Claude model after a weaker one, and Hermes goes on when your Claude plan is used up. When only one agent is installed, it goes on in a new session.
 
 - **The handoff note:** the agents pass each other one note in `docs/handoffs/`, the folder the idle handoff uses too. It holds the job, and the agents keep their progress in it while they work, because an agent that is stopped cannot write it any more. After each turn, notostack adds how it ended, the changed files and the end of a failing check. Read it before you commit it. The notes are plain Markdown: to browse them in Obsidian, open the folder as a vault.
