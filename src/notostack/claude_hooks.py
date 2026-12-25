@@ -1,4 +1,4 @@
-"""Install notostack's PreToolUse hook group in Claude Code's settings; remove it exactly.
+"""Install notostack's hook groups in Claude Code's settings; remove them exactly.
 
 Hooks must live inside Claude Code's own ``hooks`` key, so the ``_notostack`` owned-key scheme
 cannot hold them. Instead the manifest records the exact group added and what had to be created
@@ -12,7 +12,9 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from notostack.hook_handler import EVENT, HOME_FLAG, MODULE, matcher
+from notostack.hook_handler import (
+    EVENT, HOME_FLAG, MODULE, PROMPT_EVENT, SORTING_MODULE, SORTING_TIMEOUT_SECONDS, matcher,
+)
 from notostack.jsonkey import JsonKeyError, parse_object, serialize_like
 from notostack.manifest import HOOK_CREATED, HookEntry, Manifest, update_manifest
 from notostack.textfile import write_user_file
@@ -38,16 +40,17 @@ def missing_claude_message(claude: Path) -> str:
             "then run `notostack install` again")
 
 
-def hook_group(home: Path, python: str = sys.executable) -> dict[str, Any]:
+def hook_group(home: Path, python: str = sys.executable, event: str = EVENT) -> dict[str, Any]:
+    is_sorting = event == PROMPT_EVENT  # an event without a matcher
     # Exec form (command plus args): no shell, so paths with spaces need no quoting on any OS.
     return {
-        "matcher": matcher(),
+        **({} if is_sorting else {"matcher": matcher()}),
         "hooks": [{
             "type": "command",
             "command": python,
             # -I: Claude Code runs the hook in the project, and without it Python would import from there first.
-            "args": ["-I", "-m", MODULE, HOME_FLAG, str(home)],
-            "timeout": HOOK_TIMEOUT_SECONDS,
+            "args": ["-I", "-m", SORTING_MODULE if is_sorting else MODULE, HOME_FLAG, str(home)],
+            "timeout": SORTING_TIMEOUT_SECONDS if is_sorting else HOOK_TIMEOUT_SECONDS,
         }],
     }
 
@@ -101,26 +104,28 @@ def _write_if_changed(path: Path, original: str, updated: str, existed: bool) ->
         write_user_file(path, updated)
 
 
-def plan_hook(path: Path, group: dict[str, Any], previous: HookEntry | None) -> tuple[str, str, str]:
+def plan_hook(
+    path: Path, group: dict[str, Any], previous: HookEntry | None, event: str = EVENT,
+) -> tuple[str, str, str]:
     """The settings text before and after installing the group, and what had to be created for it."""
     original, data = _read_settings(path)
-    if previous is not None and previous.group == group and (_event_groups(data, EVENT) or []).count(group) == 1:
+    if previous is not None and previous.group == group and (_event_groups(data, event) or []).count(group) == 1:
         return original, original, previous.created  # up to date: adding it again would only move it to the end
     if previous is not None:
         data, _ = remove_group(data, previous)
-    if previous is None and group in (_event_groups(data, EVENT) or []):
+    if previous is None and group in (_event_groups(data, event) or []):
         return original, original, "none"  # already there (manifest lost): adopt it, add nothing
-    data, created = add_group(data, EVENT, group)
+    data, created = add_group(data, event, group)
     if not path.exists() or (previous is not None and previous.created == "file"):
         created = "file"
     return original, serialize_like(data, original), created
 
 
-def _install_hook(path: Path, group: dict[str, Any], previous: HookEntry | None) -> HookEntry:
+def _install_hook(path: Path, group: dict[str, Any], previous: HookEntry | None, event: str) -> HookEntry:
     existed = path.exists()
-    original, updated, created = plan_hook(path, group, previous)
+    original, updated, created = plan_hook(path, group, previous, event)
     _write_if_changed(path, original, updated, existed)
-    return HookEntry(path=str(path), event=EVENT, group=group, created=created)
+    return HookEntry(path=str(path), event=event, group=group, created=created)
 
 
 def plan_removal(entry: HookEntry) -> tuple[str, str | None, bool]:
@@ -142,18 +147,20 @@ def _uninstall_hook(entry: HookEntry) -> bool:
     return found
 
 
-def install(home: Path, claude: Path | None = None, python: str = sys.executable) -> None:
-    """Add (or refresh) the hook group in <claude>/settings.json. The CLAUDE.md block is shared_rules'."""
+def install(home: Path, claude: Path | None = None, python: str = sys.executable, event: str = EVENT) -> None:
+    """Add (or refresh) the hook group of one event in <claude>/settings.json. The CLAUDE.md block is shared_rules'."""
     claude = claude_dir() if claude is None else claude
     if not claude.is_dir():
         raise HooksError(missing_claude_message(claude))
     settings = claude / SETTINGS_FILENAME
-    group = hook_group(home, python)
+    group = hook_group(home, python, event)
 
     def change(manifest: Manifest) -> Manifest:
-        old = next((h for h in manifest.hooks if (h.path, h.event) == (str(settings), EVENT)), None)
-        hook = _install_hook(settings, group, old)
-        return replace(manifest, hooks=(*(h for h in manifest.hooks if h is not old), hook))
+        old = next((h for h in manifest.hooks if (h.path, h.event) == (str(settings), event)), None)
+        hook = _install_hook(settings, group, old, event)
+        # In its old place: uninstall goes backwards, so that the one that created the file is removed last.
+        kept = tuple(hook if h is old else h for h in manifest.hooks)
+        return replace(manifest, hooks=kept if old else (*kept, hook))
 
     update_manifest(home, change)
 
@@ -163,7 +170,7 @@ def uninstall(home: Path) -> list[str]:
     warnings: list[str] = []
 
     def change(manifest: Manifest) -> Manifest:
-        for entry in manifest.hooks:
+        for entry in reversed(manifest.hooks):
             if not _uninstall_hook(entry):
                 warnings.append(f"{entry.path}: notostack's {entry.event} hook group was not found (edited by hand?)")
         return replace(manifest, hooks=())

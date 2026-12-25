@@ -235,6 +235,8 @@ The first view shows in 3D what Claude Code, Hermes and the tasks between them d
 | `final-check` | on | before it ends, Hermes reads the task again, runs its commands and tests, and moves files it saved outside the project (one more step; needs `agent-picks-model`) |
 | `local-model`, `local-context` | none, 65536 | a local model from Ollama or llama-swap, without writing `models.json`, and its context window |
 | `local-check` | none | a command that says whether local models may run now |
+| `hand-over`, `sort-seconds` | on, 10 | a free or local model reads each longer message to Claude Code, and Claude is told when Hermes can do the work; the longest wait for it |
+| `claude-review`, `review-model` | on, `sonnet` | Claude reviews what Hermes built before Hermes ends, and with which model |
 | `compact-at` | 300000 | when Claude Code compacts a session (`autoCompactWindow`) |
 | `idle-minutes` | 50 | when an idle session writes its handoff note |
 | `handoff-at` | 0 (off) | also hand off at this many tokens |
@@ -306,7 +308,19 @@ Start in either one. `cooperate` puts a short note in both agents' instructions:
 - **Hermes 1.x** (and anything newer than 0.19) keeps one background process for all its sessions. A handed-over task gets one of its own, in a temporary home without your Hermes settings, memory or accounts, so it works only through the gateway (`agent-models`). It is stopped and removed when the task ends.
 - **Quotas:** Hermes takes `notostack-free` in listed projects, else the first local gateway model that has budget left in the ledger. If there is none, or `agent-models` is not set up, it uses the provider you gave it, which may cost money. Claude Code runs `sonnet` unless you pass `--model`, and draws on your plan. Both are recorded in the ledger when the model is in the catalog.
 - **Limits:** the task needs a git repository with a commit. A run is stopped after 540 seconds (`--timeout`). A handed-over agent cannot hand work on. When Claude Code's limit is reached, `delegate` fails and says so; the agents do not switch by themselves.
-- No saving has been measured. One test with tokens and times: [docs/COOPERATION_TEST.md](docs/COOPERATION_TEST.md).
+- No saving has been measured for `delegate`. One test with tokens and times: [docs/COOPERATION_TEST.md](docs/COOPERATION_TEST.md).
+
+#### The same way of working from both sides
+
+Free and local models build, the project's own check tests, and Claude reviews. `cooperate` sets this up for both agents (the gateway is needed, so not on Windows):
+
+- **You start in Claude Code.** A model of the gateway reads each message of 40 characters or more, and says whether Hermes can do that work. If so, Claude gets a note beside your message with the `delegate` command, reads the patch, applies it, runs the check and repairs what is wrong. Planning, unknown faults, security, git and small questions stay with Claude. When no free or local model answers, Claude gives the work to a Haiku or Sonnet subagent.
+- **You start in Hermes.** When Hermes wants to end after changing files in a git repository, notostack runs the project's check (`notostack add` saves it), then Claude reads the change with tools that only read. On a fault Hermes gets one try. If the result is still wrong, Claude repairs the files itself: it edits files in the project, without a shell. The check runs in your project with your rights, like any test you start.
+- **Claude's plan is used up?** Hermes ends without the review and says so. `notostack reviews` lists what waits, `notostack reviews --run` in the project's folder lets Claude review it later (it prints the faults and changes nothing), `--clear` forgets it. The list, with your tasks, is in `<home>/reviews.json`, readable only by you.
+- **What it costs:** a few seconds before Claude starts on a longer message (at most 10, then Claude goes on and sorting rests for 5 minutes), one free request for each, and one Claude review for each finished change of Hermes, or three calls when Claude has to repair. Hermes shows nothing while Claude reads.
+- **Your messages** go to free providers only in projects where you allowed them. Elsewhere a local model reads them, or none. The log has the answer (`hand`, `keep`, `failed`) and the seconds, never the text.
+- **Limits:** Claude can ignore the note. The sorting model sees only the message, not the conversation. The review needs a Hermes model whose name begins with `notostack-` (the default with two or more models) and the setting `agent-picks-model`. `notostack work` and handed-over tasks are not reviewed this way, because they have a check of their own. Tried with the real Claude Code 2.1.358 and Hermes of 2026-12-25 on Linux and stand-in models; how often Claude follows the note and what it saves has not been measured.
+- **Switch it off:** `notostack settings hand-over off`, `notostack settings claude-review off`.
 
 ### An existing project
 
@@ -323,7 +337,7 @@ notostack remove          # undoes it
 - **The test command.** It guesses it from the project's files (Makefile, `package.json`, Python tests, Cargo, Go), asks you, and offers to run it once. `notostack work` then uses it as its `--check` when you start it in the project's top folder. `--check COMMAND` sets it, `--check ''` means none.
 - **Free models.** It asks whether they may be used here, and names who would get the code. `--yes` never answers that question for you.
 - **The code graph** is offered in a repository with 300 or more files.
-- **It does not make agents hand over more by itself.** The note is advice, and no effect on token use has been measured. For a job that should go to a free or local model first, use `notostack work --first hermes`.
+- **The note is advice,** and no effect on token use has been measured. For a job that should go to a free or local model first, use `notostack work --first hermes`.
 - **At the end** it lists which models can work in this project now, and what is missing for the others.
 
 Run it again at any time: it changes only what is different. `remove` also takes back the permission for free models. `notostack uninstall` undoes it in every project. The list of projects is `<home>/projects.json`.

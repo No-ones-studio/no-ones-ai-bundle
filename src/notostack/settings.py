@@ -20,8 +20,8 @@ LOCK_FILENAME = "settings.json.lock"
 FREE_FIRST, LOCAL_FIRST, FREE_ONLY, LOCAL_ONLY = ORDERS = ("free-first", "local-first", "free-only", "local-only")
 CHOICE, ORDER, NUMBER, SWITCH, TEXT, NAMES, COMMAND = "choice", "order", "number", "switch", "text", "names", "command"
 MODEL_NAME = re.compile(r"[^\s\"'\\]+")
-MODELS, LOCAL, SESSIONS, TAKEOVER, LIMITS = (
-    "models", "local model", "Claude Code sessions", "when an agent fails (notostack work)", "time and other limits")
+MODELS, LOCAL, TOGETHER, SESSIONS, TAKEOVER, LIMITS = (
+    "models", "local model", "Claude Code and Hermes together", "Claude Code sessions", "when an agent fails (notostack work)", "time and other limits")
 
 
 class SettingsError(ValueError):
@@ -83,6 +83,18 @@ SETTINGS = (
     Setting("local-check", LOCAL, COMMAND, (), "Command that says whether local models may run now",
             "For example a script that fails while a game runs. Exit code 0 means yes; anything else sends the work to "
             "free models. Empty: always yes."),
+    Setting("hand-over", TOGETHER, SWITCH, True, "Claude Code is told which of your messages Hermes can do",
+            "A free or local model reads each longer message first, so Claude waits a few seconds. In a project without "
+            "free models only a local model reads it. Needs the item `cooperate` and the gateway."),
+    Setting("claude-review", TOGETHER, SWITCH, True, "Claude reviews the work of Hermes before Hermes ends",
+            "After a change of files, notostack runs the project's check and Claude reads the change. On a fault Hermes "
+            "gets one try, then Claude repairs it. Uses your Claude plan. Needs the item `cooperate`, and works while "
+            "agent-picks-model is on."),
+    Setting("review-model", TOGETHER, CHOICE, "sonnet", "Claude model for that review",
+            "", (("haiku", "the cheapest"), ("sonnet", "in between"), ("opus", "the strongest"))),
+    Setting("sort-seconds", TOGETHER, NUMBER, 10, "Longest wait for the model that reads your message",
+            "Without an answer by then, Claude goes on as usual, and no message is sorted for the next 5 minutes.",
+            minimum=2, maximum=25, is_advanced=True),
     Setting("compact-at", SESSIONS, NUMBER, 300_000, "Compact a Claude Code session at this many tokens",
             "Smaller is cheaper, and Claude forgets details sooner. It is `autoCompactWindow` in Claude Code's settings.",
             minimum=100_000, maximum=1_000_000),

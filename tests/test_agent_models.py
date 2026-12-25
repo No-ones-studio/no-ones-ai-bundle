@@ -92,7 +92,7 @@ class ContentTests(unittest.TestCase):
         fakes = {"agent": types.ModuleType("agent"), "agent.delegation_provider": types.SimpleNamespace(DelegationProvider=object),
                  "agent.runtime_cwd": types.SimpleNamespace(scoped_session_cwd=lambda: str(project))}
         for is_on in (True, False):
-            save(home, {"final-check": is_on})
+            save(home, {"final-check": is_on, "claude-review": False})
             hooks, names = {}, {}
             ctx = mock.Mock(register_hook=hooks.__setitem__)
             with mock.patch.dict(sys.modules, fakes):
@@ -109,6 +109,40 @@ class ContentTests(unittest.TestCase):
                 self.assertNotIn("outside", ask(model="notostack-auto", changed_paths=paths[:1])["message"])
                 self.assertIsNone(ask(model="notostack-auto", attempt=1, changed_paths=paths))
                 self.assertIsNone(ask(model="claude-opus", changed_paths=paths))
+
+
+    def test_after_its_own_check_the_plugin_asks_for_a_review_until_that_says_it_was_the_last(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        home, said, asked = Path(directory.name), [], []
+        fakes = {"agent": types.ModuleType("agent"), "agent.delegation_provider": types.SimpleNamespace(DelegationProvider=object),
+                 "agent.runtime_cwd": types.SimpleNamespace(scoped_session_cwd=lambda: directory.name)}
+
+        def run(command, input, **_):
+            asked.append(json.loads(input))
+            return types.SimpleNamespace(stdout=said.pop(0))
+
+        for is_checked in (True, False):
+            save(home, {"final-check": is_checked})
+            hooks, names = {}, {}
+            asked.clear()
+            said[:] = ['{"message": "repair", "is_last": false}', '{"message": "repaired", "is_last": true}']
+            with mock.patch.dict(sys.modules, fakes), mock.patch.dict(os.environ), mock.patch("subprocess.run", run):
+                os.environ.pop("NOTOSTACK_DELEGATED", None)
+                exec(compile(hermes_choice(home), "plugin", "exec"), names)
+                names["register"](mock.Mock(register_hook=hooks.__setitem__))
+                call = {"model": "notostack-auto", "session_id": "s", "changed_paths": ["a.py"]}
+                hooks["pre_llm_call"](session_id="s", user_message="build it")
+                messages = [(hooks["pre_verify"](attempt=n, **call) or {}).get("message") for n in range(is_checked, 3 + is_checked)]
+                self.assertEqual(messages, ["repair", "repaired", None])
+                self.assertEqual([item["step"] for item in asked], [0, 1])
+                self.assertEqual((asked[0]["task"], asked[0]["files"]), ("build it", ["a.py"]))
+                said[:] = ["not json"]
+                hooks["pre_llm_call"](session_id="s", user_message="more")
+                self.assertIsNone(hooks["pre_verify"](attempt=is_checked, **call))
+                os.environ["NOTOSTACK_DELEGATED"] = "1"
+                self.assertIsNone(hooks["pre_verify"](attempt=is_checked, **call))
+                self.assertEqual(len(asked), 3)
 
 
 class HermesPluginTests(unittest.TestCase):

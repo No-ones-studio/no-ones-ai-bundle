@@ -11,4 +11,6 @@ their folder (`src/`). A run takes up to 9 minutes: start the command in the bac
 minute timeout, and meanwhile work on a separate part that does not touch the same files. `notostack models` lists the
 models Hermes can use, with test results; `--model ID` picks one.
 `--shell` lets Hermes run any command unattended, so use it only when the user has said yes.
+Some messages of the user carry a note that begins with `[notostack]`: a small model found work for Hermes in them.
+Follow it, unless you know from the conversation that Hermes cannot do that work.
 If a run fails or the patch is wrong, do the work here instead of asking a second time.

@@ -53,6 +53,7 @@ SUBAGENT_KEYS = ("delegation.provider", "delegation.model")  # unset: a subagent
 SHORTENING_KEY = "compression.prepare_ahead"  # Hermes 1.1.1 ends its turn when a request outgrows the model meanwhile
 NO_PROVIDER = (None, "auto")  # what Hermes has until its user picks one
 HERMES_TIMEOUT_SECONDS = 120
+REVIEW_MODULE, REVIEW_SECONDS = "notostack.reviews", 2_700  # reviews.py: two checks, a review and a repair
 
 
 class AgentModelsError(Exception):
@@ -193,17 +194,24 @@ OUTSIDE_PROJECT = """These files are outside the project folder {root}. Unless t
 {files}"""
 
 
-def hermes_choice(home: Path) -> str:
+def hermes_choice(home: Path, python: str = sys.executable) -> str:
+    settings = read(home)
+    review = ", ".join(map(_text, [python, "-I", "-m", REVIEW_MODULE, HOME_FLAG, str(home)]))
     return f'''# Lets Hermes's agent choose a model for each subagent. The list is from: notostack models --check
-# It also asks a model of the gateway to check its work once before it ends (`notostack settings final-check`).
+# It also asks a model of the gateway to check its work once before it ends (`notostack settings final-check`),
+# and lets Claude Code review it (`notostack settings claude-review`).
 import json
 import os
+import subprocess
 
 from agent.delegation_provider import DelegationProvider
 
 FOUND = {_text(str(home / FOUND_FILENAME))}
 SHOWN = 10
-IS_CHECKED = {read(home)["final-check"]}
+IS_CHECKED = {settings["final-check"]}
+IS_REVIEWED = {settings["claude-review"]}
+TASKS = {{}}  # what the user asked last in each session
+ENDED = set()  # the sessions whose work has been reviewed
 CHECK = {_text(FINAL_CHECK)}
 OUTSIDE = {_text(OUTSIDE_PROJECT)}
 
@@ -255,9 +263,35 @@ def project():
         return ""
 
 
-def check(model="", attempt=0, changed_paths=(), **_):
-    if attempt or not (model or "").startswith("{PROVIDER}-"):
+def remember(session_id="", user_message="", **_):
+    TASKS.pop(session_id, None)
+    ENDED.discard(session_id)
+    if len(TASKS) > 100:
+        TASKS.clear()
+    if isinstance(user_message, str):
+        TASKS[session_id] = user_message
+
+
+def review(session_id, step, changed_paths):
+    if not IS_REVIEWED or session_id in ENDED or os.environ.get("NOTOSTACK_DELEGATED"):
         return None
+    asked = {{"project": project(), "task": TASKS.get(session_id), "files": list(changed_paths or ()), "step": step}}
+    try:
+        done = subprocess.run([{review}], input=json.dumps(asked),
+                              capture_output=True, text=True, encoding="utf-8", timeout={REVIEW_SECONDS})
+        said = json.loads(done.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if said["is_last"]:
+        ENDED.add(session_id)
+    return {{"action": "continue", "message": said["message"]}} if said["message"] else None
+
+
+def check(model="", attempt=0, changed_paths=(), session_id="", **_):
+    if not (model or "").startswith("{PROVIDER}-"):
+        return None
+    if attempt or not IS_CHECKED:
+        return review(session_id, attempt - IS_CHECKED, changed_paths)
     root, text = project(), CHECK
     outside = [path for path in changed_paths or () if root and os.path.isabs(path) and os.path.exists(path)
                and not os.path.realpath(path).startswith(root + os.sep)]
@@ -268,8 +302,10 @@ def check(model="", attempt=0, changed_paths=(), **_):
 
 def register(ctx):
     ctx.register_delegation_provider(Choice())
-    if IS_CHECKED:
-        ctx.register_hook("pre_verify", check)'''
+    if IS_CHECKED or IS_REVIEWED:
+        ctx.register_hook("pre_verify", check)
+    if IS_REVIEWED:
+        ctx.register_hook("pre_llm_call", remember)'''
 
 
 HERMES_CHOICE_MANIFEST = f"""name: {PROVIDER}
@@ -284,7 +320,7 @@ def _contents(agent: str, root: Path, home: Path, models: Sequence[Model], pytho
     plugin = root / HERMES_PLUGIN
     choice = root / HERMES_CHOICE
     return {plugin / "__init__.py": hermes_plugin(home, models, python), plugin / "plugin.yaml": HERMES_MANIFEST,
-            choice / "__init__.py": hermes_choice(home), choice / "plugin.yaml": HERMES_CHOICE_MANIFEST}
+            choice / "__init__.py": hermes_choice(home, python), choice / "plugin.yaml": HERMES_CHOICE_MANIFEST}
 
 
 def _owned(manifest: Manifest) -> set[str]:
