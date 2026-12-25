@@ -21,6 +21,12 @@
 <main>
   <div id="notice" role="alert" hidden></div>
   <div id="result" role="status" tabindex="-1" hidden></div>
+  <section id="live">
+    <h2>What the agents do now</h2>
+    <p class="error" id="live-problem" role="status"></p>
+    <p class="help" id="no-agents">Nothing in the last 24 hours. Start Claude Code or Hermes, and it shows up here.</p>
+    <ul id="agents"></ul>
+  </section>
   <form id="settings" novalidate></form>
   <p class="file" id="file"></p>
 </main>

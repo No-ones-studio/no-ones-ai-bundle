@@ -224,6 +224,8 @@ notostack observe                       # opens the page; Ctrl+C stops it
 
 `notostack observe` shows the same settings as a web page and applies a change the way the terminal does. `install` puts FastAPI and uvicorn (hash-pinned, about 12 MB) into `<home>/observer`, and `uninstall` deletes them. The page is served to this computer only (127.0.0.1) and loads nothing from the internet. It needs a key that is new at each start and is part of the address, so do not share the address. `local-check` holds a command, so the page shows it and only the terminal changes it. `--port` picks the port and `--no-browser` only prints the address.
 
+The page also lists what Claude Code, Hermes and the tasks between them do right now, read from the logs they keep on this computer: [docs/OBSERVER.md](docs/OBSERVER.md). For that, `notostack delegate` writes a short log of each run to `<home>/runs`, readable by you only and removed after 7 days.
+
 | Setting | Default | What it decides |
 |---|---|---|
 | `lead` | `free-first` | who leads the work in Hermes and Codex CLI (`notostack-auto`): `free-first`, `local-first`, `free-only`, `local-only`, or the name of one model, which then comes first |

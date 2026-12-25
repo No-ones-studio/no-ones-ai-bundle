@@ -1,0 +1,287 @@
+"""What `notostack observe` reads: Claude Code transcripts, Hermes's database and the logs of handed-over tasks.
+
+The lines and tables are shaped like those of Claude Code 2.1.358 and Hermes 1.1.1."""
+
+import json
+import os
+import shutil
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest import mock
+
+from notostack import activity
+from notostack.activity import Agent, ClaudeReader, Feed, HermesReader, RunLog
+
+START = 1_798_000_000.0
+
+
+def stamp(seconds):
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(START + seconds, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def said(seconds, *blocks, stop="tool_use", number=1, output=5, **more):
+    return {"type": "assistant", "timestamp": stamp(seconds), "requestId": f"r{number}", "cwd": "/w", "message": {
+        "id": f"m{number}", "role": "assistant", "model": "claude-sonnet-5-6", "content": list(blocks), "stop_reason": stop,
+        "usage": {"input_tokens": 10, "output_tokens": output, "cache_read_input_tokens": 7, "cache_creation_input_tokens": 3},
+    }, **more}
+
+
+def heard(seconds, content, **more):
+    return {"type": "user", "timestamp": stamp(seconds), "cwd": "/w", "message": {"role": "user", "content": content}, **more}
+
+
+def text(words):
+    return {"type": "text", "text": words}
+
+
+def use(name, call="t1", **arguments):
+    return {"type": "tool_use", "id": call, "name": name, "input": arguments}
+
+
+def result(words, call="t1", **more):
+    return {"type": "tool_result", "tool_use_id": call, "content": words, **more}
+
+
+class FeedSandbox(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.home, self.claude, self.hermes = (self.root / name for name in ("home", "claude", "hermes"))
+        self.now = START + 60
+        for name in ("SEARCH_SECONDS", "POLL_SECONDS"):
+            patch = mock.patch.object(activity, name, 0)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.feed = Feed(self.home, self.claude, self.hermes, lambda: self.now)
+        self.number = 0
+
+    def news(self):
+        found = self.feed.since(self.number)
+        self.number = found["number"]
+        return {agent["id"]: agent for agent in found["agents"]}, [
+            (e["type"], e["name"], e["text"]) for e in found["events"] if e["type"] not in ("handoff", "return")]
+
+    def write(self, path, *records, end="\n"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8", newline="\n") as file:
+            file.write("\n".join(json.dumps(record, separators=(",", ":")) for record in records) + end)
+        os.utime(path, (self.now, self.now))
+
+
+class ClaudeTests(FeedSandbox):
+    def setUp(self):
+        super().setUp()
+        self.main = self.claude / "projects" / "-w" / "s1.jsonl"
+
+    def test_a_conversation_is_followed_as_it_is_written(self):
+        self.write(self.main, {"type": "mode"}, heard(0, "fix the bug"))
+        agents, events = self.news()
+        self.assertEqual(events, [("prompt", "", "fix the bug")])
+        agent = agents["claude-code:s1"]
+        self.assertEqual((agent["title"], agent["folder"], agent["state"], agent["kind"]), ("fix the bug", "/w", "working", "session"))
+        self.assertEqual(self.news(), ({}, []))
+        self.write(self.main, said(1, text("I look.")), said(1, use("Read", file_path="/w/a.py")))
+        agents, events = self.news()
+        self.assertEqual(events, [("text", "", "I look."), ("tool", "Read", "/w/a.py")])
+        self.assertEqual(agents["claude-code:s1"]["now"], "Read: /w/a.py")
+        self.assertEqual(agents["claude-code:s1"]["tokens"], {"input": 10, "output": 5, "cache_read": 7, "cache_write": 3})
+        self.write(self.main, heard(2, [result("no such file", is_error=True)]), said(3, text("Done."), stop="end_turn", number=2))
+        agents, events = self.news()
+        self.assertEqual(events, [("result", "Read", "no such file"), ("text", "", "Done.")])
+        self.assertEqual((agents["claude-code:s1"]["state"], agents["claude-code:s1"]["tokens"]["output"]), ("idle", 10))
+
+    def test_a_line_that_is_half_written_waits_for_its_end(self):
+        line = json.dumps(heard(0, "hé"), ensure_ascii=False).encode()
+        self.main.parent.mkdir(parents=True)
+        self.main.write_bytes(line[:-8])
+        os.utime(self.main, (self.now, self.now))
+        self.assertEqual(self.news(), ({}, []))
+        with self.main.open("ab") as file:
+            file.write(line[-8:] + b"\nnot json\n")
+        self.assertEqual(self.news()[1], [("prompt", "", "hé")])
+
+    def test_subagents_belong_to_the_agent_that_started_them(self):
+        folder = self.main.with_suffix("") / "subagents"
+        self.write(self.main, heard(0, "go"), said(1, use("Agent", "t1", description="look", prompt="x")))
+        self.write(folder / "agent-a.jsonl", heard(2, "x", isSidechain=True), said(3, use("Agent", "t2", prompt="y")))
+        self.write(folder / "agent-b.jsonl", heard(4, "y"), said(5, text("found"), stop="end_turn"))
+        agents, _ = self.news()
+        self.assertEqual(agents["claude-code:s1:agent-b"]["parent"], "claude-code:s1")
+        for name, call, title in (("a", "t1", "look"), ("b", "t2", "deeper")):  # these files can come later
+            (folder / f"agent-{name}.meta.json").write_text(json.dumps({"toolUseId": call, "description": title}), encoding="utf-8")
+        agents, _ = self.news()
+        first, second = agents["claude-code:s1:agent-a"], agents["claude-code:s1:agent-b"]
+        self.assertEqual((first["parent"], first["title"], first["kind"], first["state"]), ("claude-code:s1", "look", "subagent", "working"))
+        self.assertEqual([(e["type"], e["agent"][-7:], e["to"][-7:], e["text"]) for e in self.feed.since(0)["events"] if e["to"]], [
+            ("handoff", "code:s1", "agent-a", "look"), ("handoff", "code:s1", "agent-b", "y"), ("return", "agent-b", "code:s1", "found")])
+        self.assertEqual((second["parent"], second["title"], second["state"]), ("claude-code:s1:agent-a", "deeper", "done"))
+
+    def test_who_waits_for_whom(self):
+        self.write(self.main, heard(0, "go"), said(1, use("Agent", prompt="x")), said(1, text("Meanwhile."), stop="end_turn"))
+        path = self.main.with_suffix("") / "subagents" / "agent-a.jsonl"
+        self.write(path, heard(2, "x"))
+        self.assertEqual(self.news()[0]["claude-code:s1"]["state"], "waiting")
+        self.write(path, said(9, text("ok"), stop="end_turn"))
+        agents, _ = self.news()
+        self.assertEqual((agents["claude-code:s1"]["state"], agents["claude-code:s1"]["ended"]), ("idle", None))
+        self.assertEqual((agents["claude-code:s1:agent-a"]["state"], agents["claude-code:s1:agent-a"]["ended"]), ("done", START + 9))
+
+    def test_the_plan_pays_unless_there_is_a_key(self):
+        self.write(self.main, heard(0, "go"))
+        self.assertEqual(self.news()[0]["claude-code:s1"]["source"]["kind"], "claude")
+        self.write(self.main, {"type": "api-request-route", "provider": "customEndpoint", "credential": "key"})
+        self.assertEqual(self.news()[0]["claude-code:s1"]["source"]["kind"], "other")
+
+    def test_only_what_a_person_wrote_is_a_prompt(self):
+        reader = ClaudeReader(Agent("x", "claude-code", "session"))
+        for record in (heard(0, "skill text", isMeta=True), heard(0, "<task-notification>x"), heard(0, "summary", isCompactSummary=True)):
+            self.assertEqual(reader.take(record, START), [])
+        self.assertEqual(reader.agent.title, "")
+        reader.take({"type": "ai-title", "aiTitle": "Named"}, START)
+        reader.take(heard(1, "do it"), START)
+        self.assertEqual((reader.agent.title, reader.agent.state), ("Named", "working"))
+        reader.take({"type": "custom-title", "customTitle": "Mine"}, START)
+        reader.take({"type": "ai-title", "aiTitle": "Other"}, START)
+        reader.take(heard(2, [text("[Request interrupted by user]")]), START)
+        self.assertEqual((reader.agent.title, reader.agent.state), ("Mine", "idle"))
+
+    def test_an_error_that_ends_the_turn_is_a_failure(self):
+        reader = ClaudeReader(Agent("x", "claude-code", "session", model="m"))
+        events = reader.take(said(1, text("limit reached"), stop="stop_sequence", isApiErrorMessage=True), START)
+        self.assertEqual((events[0].ok, reader.agent.state, reader.agent.model), (False, "failed", "m"))
+
+    def test_an_agent_that_went_quiet_is_not_working_and_later_disappears(self):
+        self.write(self.main, heard(0, "go"))
+        self.assertEqual(self.news()[0]["claude-code:s1"]["state"], "working")
+        self.now += activity.QUIET_SECONDS + 1
+        self.assertEqual(self.news()[0]["claude-code:s1"]["state"], "idle")
+        self.now += activity.RECENT_SECONDS
+        self.assertEqual(self.feed.since(self.number)["gone"], ["claude-code:s1"])
+        self.assertEqual(Feed(self.home, self.claude, self.hermes, lambda: self.now).since(0)["agents"], [])
+
+
+class HermesTests(FeedSandbox):
+    def setUp(self):
+        super().setUp()
+        self.hermes.mkdir()
+        self.run_sql("CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, model TEXT, parent_session_id TEXT, started_at REAL, "
+                     "ended_at REAL, end_reason TEXT, input_tokens INT, output_tokens INT, cache_read_tokens INT, "
+                     "cache_write_tokens INT, billing_provider TEXT, cwd TEXT, title TEXT, hidden INT DEFAULT 0)")
+        self.run_sql("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, content TEXT, "
+                     "tool_calls TEXT, tool_name TEXT, tool_call_id TEXT, timestamp REAL, finish_reason TEXT, "
+                     "active INT DEFAULT 1, _compressed_summary INT DEFAULT 0, message_uid TEXT)")
+
+    def run_sql(self, statement, *values):
+        with closing(sqlite3.connect(self.hermes / "state.db")) as database, database:
+            database.execute(statement, values)
+
+    def add(self, table, **row):
+        self.run_sql(f"INSERT INTO {table} ({','.join(row)}) VALUES ({','.join('?' * len(row))})", *row.values())
+
+    def test_sessions_and_subagents(self):
+        self.add("sessions", id="a", source="cli", model="m", started_at=START, input_tokens=20, output_tokens=5, cwd="/w")
+        self.add("sessions", id="b", source="subagent", parent_session_id="a", started_at=START + 2)
+        self.add("messages", session_id="a", role="user", content="go", timestamp=START)
+        call = json.dumps([{"id": "c", "function": {"name": "delegate_task", "arguments": json.dumps({"goal": "look"})}}])
+        self.add("messages", session_id="a", role="assistant", content="", tool_calls=call, finish_reason="tool_calls", timestamp=START + 1)
+        self.add("messages", session_id="b", role="user", content="CONTEXT:\nx\n\nTASK:\nlook", timestamp=START + 2)
+        agents, events = self.news()
+        self.assertEqual(events, [("prompt", "", "go"), ("tool", "delegate_task", "look"), ("prompt", "", "look")])
+        self.assertEqual((agents["hermes:a"]["state"], agents["hermes:a"]["tokens"]["input"], agents["hermes:a"]["model"]), ("waiting", 20, "m"))
+        self.assertEqual((agents["hermes:b"]["parent"], agents["hermes:b"]["kind"], agents["hermes:b"]["title"]), ("hermes:a", "subagent", "look"))
+        self.add("messages", session_id="b", role="tool", tool_name="read_file", content='{"error": "gone"}', timestamp=START + 3)
+        self.add("messages", session_id="b", role="assistant", content="Nothing.", finish_reason="stop", timestamp=START + 4)
+        self.run_sql("UPDATE sessions SET ended_at = ? WHERE id = 'b'", START + 5)
+        failed = self.feed.since(self.number)["events"][0]
+        self.assertEqual((failed["type"], failed["ok"]), ("result", False))
+        self.assertEqual(self.news()[0]["hermes:b"]["state"], "done")
+        self.assertEqual(self.news(), ({}, []))
+
+    def test_who_pays(self):
+        self.home.mkdir()
+        local = {"id": "loc", "tier": "local", "provider": "litellm", "upstream": "l", "context_tokens": 65536,
+                 "limits": {"requests_per_window": 5, "window_seconds": 3600}}
+        free = {"id": "fre", "tier": "free", "provider": "litellm", "upstream": "zai/x", "secret": "zai"}
+        (self.home / "models.json").write_text(json.dumps([local, free, {"id": "sonnet", "tier": "sonnet", "provider": "anthropic"}]))
+        for number, (provider, model) in enumerate([
+                ("notostack", "loc"), ("notostack", "fre"), ("notostack", "notostack-free"), ("notostack", "notostack-auto"), ("nous", "fre")]):
+            self.add("sessions", id=str(number), source="cli", started_at=START, billing_provider=provider, model=model)
+            self.add("messages", session_id=str(number), role="user", content="x", timestamp=START)
+        agents, _ = self.news()
+        self.assertEqual([agents[f"hermes:{n}"]["source"]["kind"] for n in range(5)], ["local", "free", "free", "mixed", "other"])
+        self.assertEqual(agents["hermes:1"]["source"], {"kind": "free", "provider": "zai", "model": "fre"})
+
+    def test_a_shortened_conversation_is_not_told_twice(self):
+        self.add("sessions", id="a", source="cli", started_at=START)
+        for words, more in (("go", {}), ("go", {}), ("sum", {"_compressed_summary": 1}), ("old", {"active": 0})):
+            self.add("messages", session_id="a", role="user", content=words, timestamp=START, message_uid="u-" + words, **more)
+        self.assertEqual(self.news()[1], [("prompt", "", "go")])
+
+    def test_hidden_and_old_sessions_stay_out(self):
+        self.add("sessions", id="h", source="cli", started_at=START, hidden=1)
+        self.add("messages", session_id="h", role="user", content="x", timestamp=START)
+        self.add("sessions", id="o", source="cli", started_at=1.0)
+        self.add("messages", session_id="o", role="user", content="x", timestamp=1.0)
+        self.assertEqual(self.news(), ({}, []))
+
+    def test_other_databases_give_nothing(self):
+        self.assertEqual(HermesReader(self.root / "none.db", 0).poll(), [])
+        for name, content in (("empty.db", b""), ("text.db", b"not a database, but long enough to be read as one" * 30)):
+            (self.root / name).write_bytes(content)
+            self.assertEqual(HermesReader(self.root / name, 0).poll(), [])
+
+    def test_a_hermes_with_fewer_columns(self):
+        for column in ("hidden", "cache_read_tokens"):
+            self.run_sql(f"ALTER TABLE sessions DROP COLUMN {column}") if sqlite3.sqlite_version_info >= (3, 35) else self.skipTest("old SQLite")
+        self.run_sql("ALTER TABLE messages DROP COLUMN message_uid")
+        self.add("sessions", id="a", source="cli", started_at=START)
+        self.add("messages", session_id="a", role="user", content="go", timestamp=START)
+        self.assertEqual(self.news()[1], [("prompt", "", "go")])
+
+
+class RunTests(FeedSandbox):
+    def log(self, tool="claude-code"):
+        return RunLog(self.home, "1-a", Agent("handover:1-a", tool, "handover", "hermes:s"), lambda: self.now)
+
+    def test_a_handed_over_task_is_followed(self):
+        log = self.log()
+        log.note("prompt", "do it")
+        self.assertEqual(self.news()[1], [("prompt", "", "do it")])
+        take = log.claude_line()
+        for record in ({"type": "system"}, heard(1, "do it and report"), said(2, use("Read", path="a"), stop=None, output=1),
+                       {"type": "result", "usage": {"input_tokens": 20, "output_tokens": 9}}):
+            take(json.dumps(record) + "\n")
+        take("no json\n")
+        log.end(True, "All fine")
+        agents, events = self.news()
+        self.assertEqual(events, [("tool", "Read", "a"), ("end", "", "All fine")])
+        agent = agents["handover:1-a"]
+        self.assertEqual((agent["state"], agent["parent"], agent["title"], agent["tokens"]["output"]), ("done", "hermes:s", "do it", 9))
+
+    def test_a_folder_that_cannot_be_written_does_not_stop_the_task(self):
+        self.home.mkdir()
+        (self.home / "runs").write_bytes(b"")
+        self.log().end(False, "x")
+
+    def test_old_logs_are_removed_and_new_ones_are_private(self):
+        self.write(self.home / "runs" / "0-old.jsonl", {})
+        self.now += activity.RUN_KEEP_SECONDS + 1
+        self.log().note("prompt", "x")
+        self.assertEqual([path.name for path in (self.home / "runs").iterdir()], ["1-a.jsonl"])
+        if os.name != "nt":
+            self.assertEqual((self.home / "runs" / "1-a.jsonl").stat().st_mode & 0o777, 0o600)
+
+    def test_a_log_from_another_version_is_read_as_far_as_possible(self):
+        self.write(self.home / "runs" / "2.jsonl", {"agent": {"id": "h", "tool": "x", "kind": "handover", "updated": START, "new": 1}},
+                   {"event": {"unknown": 1}}, {"agent": None}, [], {"event": {"time": START, "agent": "h", "type": "text"}})
+        agents, events = self.news()
+        self.assertEqual((list(agents), events), (["h"], [("text", "", "")]))
+
+
+if __name__ == "__main__":
+    unittest.main()

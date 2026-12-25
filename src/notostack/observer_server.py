@@ -6,9 +6,11 @@ each start. The key comes in the part of the address after #, which browsers do 
 can see the command line that opens the browser, so the key in that address works once.
 """
 
+import asyncio
+import json
 import secrets
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import replace
 from importlib.resources import files
 from pathlib import Path
@@ -17,10 +19,13 @@ from typing import TYPE_CHECKING, Any
 
 import uvicorn
 from fastapi import Body, FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from notostack import __version__, gateway
+from notostack.activity import POLL_SECONDS, Feed
+from notostack.agents import AGENTS, HERMES
 from notostack.catalog import LOCAL_TIER, load_models
+from notostack.claude_hooks import claude_dir
 from notostack.gateway_resume import choose_options, local_models
 from notostack.secretstore import default_passphrase, open_store
 from notostack.settings import COMMAND, SETTINGS_FILENAME, SettingsError, check, describe, find, read
@@ -34,6 +39,7 @@ WEB = files("notostack").joinpath("data", "observer", "web")
 PAGES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/server.js": ("server.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/hanken-grotesk.woff2": ("hanken-grotesk.woff2", "font/woff2"),
 }
@@ -98,10 +104,11 @@ def without_terminal(ctx: "Context") -> "Context":
                    secret_store=lambda home: open_store(home, default_passphrase(is_tty=lambda: False)))
 
 
-def create_app(ctx: "Context", keys: Keys, port: int) -> FastAPI:
+def create_app(ctx: "Context", keys: Keys, port: int, is_stopping: Callable[[], bool] = lambda: False) -> FastAPI:
     app = FastAPI(title="notostack observer", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     lock = threading.Lock()
+    feed = Feed(ctx.home(), claude_dir(), AGENTS[HERMES].root())
 
     def answer(request: Request) -> Response | None:
         """What to refuse before any route runs."""
@@ -143,6 +150,20 @@ def create_app(ctx: "Context", keys: Keys, port: int) -> FastAPI:
         with lock:
             return apply_changes(ctx, changes)
 
+    async def follow(number: int) -> AsyncIterator[str]:
+        is_first = True
+        while not is_stopping():  # else the open stream would hold up the end
+            news = await asyncio.to_thread(feed.since, number)
+            if is_first or news["number"] > number:
+                yield json.dumps(news, ensure_ascii=False) + "\n"
+            is_first, number = False, news["number"]
+            await asyncio.sleep(POLL_SECONDS)
+
+    @app.get("/api/live")
+    def live(since: int = 0) -> Response:
+        """One line of JSON for each moment in which something happened, as long as the page listens. See docs/OBSERVER.md."""
+        return StreamingResponse(follow(since), media_type="application/x-ndjson")
+
     def page(name: str, media_type: str) -> Callable[[], Response]:
         return lambda: Response(WEB.joinpath(name).read_bytes(), media_type=media_type)
 
@@ -153,12 +174,13 @@ def create_app(ctx: "Context", keys: Keys, port: int) -> FastAPI:
 
 def serve(ctx: "Context", listener: socket, open_browser: Callable[[str], bool] | None) -> None:
     port, keys = listener.getsockname()[1], Keys()
-    app = create_app(without_terminal(ctx), keys, port)
+    app = create_app(without_terminal(ctx), keys, port, lambda: server.should_exit)
     base = f"http://127.0.0.1:{port}/#"
     print(f"observer: {base}key={keys.session}\nThis address opens your settings, so do not share it. Ctrl+C stops the observer.", flush=True)
     if open_browser is not None:
         open_browser(f"{base}once={keys.once()}")
-    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False, server_header=False))
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False, server_header=False,
+                                           timeout_graceful_shutdown=1))
     try:
         server.run(sockets=[listener])
     except KeyboardInterrupt:  # uvicorn raises it again after a clean stop

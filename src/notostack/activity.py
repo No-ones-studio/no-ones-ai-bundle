@@ -1,0 +1,579 @@
+"""What the agents on this computer do, for `notostack observe`: one format for Claude Code, Hermes and the tasks handed over
+with `notostack delegate`. Reads the logs that the agents keep anyway; writes only the logs of handed-over tasks.
+
+- Claude Code: ``projects/<project>/<session>.jsonl``, subagents in ``<session>/subagents/agent-*.jsonl``.
+- Hermes: its database ``state.db``, where subagents are sessions too. Opened read-only.
+- Handed-over tasks: ``<home>/runs/<name>.jsonl``, written by `RunLog`, because neither agent keeps a log of them.
+"""
+
+import json
+import os
+import sqlite3
+import threading
+import time
+from collections import deque
+from collections.abc import Callable, Iterable, Mapping
+from contextlib import closing
+from dataclasses import asdict, dataclass, field, fields, replace
+from pathlib import Path
+from typing import Any
+
+from notostack.agent_models import PROVIDER
+from notostack.agents import CLAUDE_CODE, HERMES
+from notostack.catalog import LOCAL_TIER, CatalogError, load_models
+from notostack.fileio import make_private_dir
+from notostack.gateway import OWN_MODELS, ROTATING_MODEL
+from notostack.gateway import TOOL as GATEWAY
+from notostack.transcripts import META_SUFFIX, SUBAGENT_DIRNAME, model_name, parse_timestamp, transcript_paths, usage_counts
+
+RUNS_DIRNAME = "runs"
+RUN_KEEP_SECONDS = 7 * 86_400
+RECENT_SECONDS = 86_400  # what the page shows
+QUIET_SECONDS = 900  # an agent that wrote nothing for this long is not called working any more
+SEARCH_SECONDS = 2.0  # between two looks for new files
+POLL_SECONDS = 0.5
+MAX_EVENTS = 5000
+MAX_TEXT = 300
+MAX_TITLE = 120
+
+SESSION, SUBAGENT, HANDOVER = "session", "subagent", "handover"
+# WAITING: for an agent it started. IDLE: it finished its turn, and the next one is the person's.
+WORKING, WAITING, IDLE, DONE, FAILED = "working", "waiting", "idle", "done", "failed"
+PROMPT, TEXT, TOOL, RESULT, END = "prompt", "text", "tool", "result", "end"
+HANDOFF, RETURN = "handoff", "return"  # one agent started another, and that one ended
+# Who pays for the tokens. MIXED: a gateway model that picks free or local ones by itself; the logs do not say which.
+CLAUDE_PLAN, FREE, LOCAL, MIXED, OTHER = "claude", "free", "local", "mixed", "other"
+API_KEY = "api-key"
+
+SPAWN_TOOLS = ("Agent", "Task")
+INTERRUPTED = "[Request interrupted"
+# The argument that says best what a tool call is about, for both agents' tools.
+TELLING = ("file_path", "path", "command", "pattern", "query", "url", "goal", "description", "skill", "name", "prompt")
+HERMES_FAILED = ("error", "agent_error", "content_filter")
+HERMES_SESSION_COLUMNS = (
+    "id", "source", "model", "parent_session_id", "started_at", "ended_at", "end_reason", "input_tokens", "output_tokens",
+    "cache_read_tokens", "cache_write_tokens", "cwd", "title", "hidden", "billing_provider",
+)
+HERMES_MESSAGE_COLUMNS = (
+    "id", "session_id", "role", "content", "tool_calls", "tool_name", "tool_call_id", "timestamp", "finish_reason", "active",
+    "_compressed_summary", "message_uid",
+)
+
+
+@dataclass
+class Agent:
+    id: str
+    tool: str  # claude-code or hermes
+    kind: str  # SESSION, SUBAGENT or HANDOVER
+    parent: str | None = None  # the id of the agent that started it
+    title: str = ""
+    folder: str = ""
+    model: str = ""
+    provider: str = ""  # as the agent names it
+    state: str = WORKING
+    started: float = 0.0
+    updated: float = 0.0
+    now: str = ""  # the last thing it did
+    last: str = ""  # the type of its last event
+    tokens: dict[str, int] = field(default_factory=lambda: {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0})
+
+
+@dataclass(frozen=True)
+class Event:
+    time: float
+    agent: str
+    type: str
+    name: str = ""  # the tool
+    text: str = ""
+    ok: bool = True
+    to: str | None = None  # HANDOFF and RETURN: the other agent
+    tokens: int = 0  # what the agent had used by then, all kinds together
+
+
+def short(text: Any, limit: int = MAX_TEXT) -> str:
+    words = " ".join(str(text or "")[: limit * 4].split())
+    return words if len(words) <= limit else words[: limit - 1] + "…"
+
+
+def about(arguments: Any) -> str:
+    """One line on what a tool call does."""
+    if not isinstance(arguments, dict):
+        return short(arguments)
+    found = next((arguments[name] for name in TELLING if isinstance(arguments.get(name), str) and arguments[name]), None)
+    return short(found if found is not None else json.dumps(arguments, ensure_ascii=False) if arguments else "")
+
+
+def _plain(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    parts = content if isinstance(content, list) else []
+    return " ".join(str(part.get("text") or "") for part in parts if isinstance(part, dict) and part.get("type") == "text")
+
+
+def _note(agent: Agent, event: Event) -> Event:
+    """Bring the agent up to date with something it did."""
+    agent.started = agent.started or event.time
+    agent.updated = max(agent.updated, event.time)
+    if event.type == PROMPT:
+        agent.title = agent.title or short(event.text, MAX_TITLE)
+    elif event.type == TOOL:
+        agent.now = f"{event.name}: {event.text}" if event.text else event.name
+    elif event.type == TEXT:
+        agent.now = event.text
+    agent.state, agent.last = WORKING, event.type
+    return replace(event, tokens=sum(agent.tokens.values()))
+
+
+class ClaudeReader:
+    """Follows one Claude Code conversation, from its transcript or from `claude -p --output-format stream-json`."""
+
+    def __init__(self, agent: Agent) -> None:
+        self.agent = agent
+        self.spawned: set[str] = set()  # ids of the tool calls that started subagents
+        self._tools: dict[str, str] = {}
+        self._usage: dict[Any, tuple[int, int, int, int]] = {}
+        self._is_named = False
+
+    def take(self, record: Mapping[str, Any], now: float) -> list[Event]:
+        kind = record.get("type")
+        if kind in ("ai-title", "custom-title"):
+            title = record.get("customTitle") or record.get("aiTitle")
+            if title and (kind == "custom-title" or not self._is_named):
+                self.agent.title, self._is_named = short(title, MAX_TITLE), kind == "custom-title"
+            return []
+        if kind == "api-request-route" and record.get("credential") == "key":
+            self.agent.provider = API_KEY
+        message = record.get("message")
+        if kind not in ("user", "assistant") or not isinstance(message, dict) or record.get("isMeta"):
+            return []
+        moment = parse_timestamp(record.get("timestamp"))
+        moment = now if moment is None else moment
+        if isinstance(record.get("cwd"), str):
+            self.agent.folder = self.agent.folder or record["cwd"]
+        content = message.get("content")
+        blocks = [block for block in content if isinstance(block, dict)] if isinstance(content, list) else []
+        if kind == "user":
+            return self._user(content, blocks, moment, bool(record.get("isCompactSummary")))
+        return self._assistant(record, message, blocks, moment)
+
+    def _user(self, content: Any, blocks: list[dict[str, Any]], moment: float, is_summary: bool) -> list[Event]:
+        found = [
+            _note(self.agent, Event(moment, self.agent.id, RESULT, self._tools.pop(str(block.get("tool_use_id")), ""),
+                                    short(_plain(block.get("content"))), block.get("is_error") is not True))
+            for block in blocks if block.get("type") == "tool_result"
+        ]
+        text = _plain(content).strip()
+        if text.startswith(INTERRUPTED):
+            self.agent.state = IDLE
+        elif text and not found and not is_summary and not text.startswith("<"):  # < starts what Claude Code itself adds
+            found.append(_note(self.agent, Event(moment, self.agent.id, PROMPT, text=short(text))))
+        return found
+
+    def _assistant(self, record: Mapping[str, Any], message: dict[str, Any], blocks: list[dict[str, Any]],
+                   moment: float) -> list[Event]:
+        is_error = record.get("isApiErrorMessage") is True
+        if not is_error:
+            model = model_name(message)
+            self.agent.model = self.agent.model if model.startswith("<") else model  # <synthetic>: Claude Code wrote it itself
+            counts = usage_counts(message.get("usage"))
+            # Each part of an answer is a line of its own that repeats the counts.
+            key = (message.get("id"), record.get("requestId") or record.get("request_id"))
+            old = self._usage.get(key, (0, 0, 0, 0))
+            new = (counts.input, counts.output, counts.cache_read, counts.cache_write_5m + counts.cache_write_1h)
+            new = max(old, new, key=lambda count: count[1])
+            self._usage[key] = new
+            for name, before, after in zip(self.agent.tokens, old, new):
+                self.agent.tokens[name] += after - before
+        found = []
+        for block in blocks:
+            if block.get("type") == "text" and str(block.get("text") or "").strip():
+                found.append(Event(moment, self.agent.id, TEXT, text=short(block["text"]), ok=not is_error))
+            elif block.get("type") == "tool_use":
+                name, call = str(block.get("name") or ""), str(block.get("id"))
+                self._tools[call] = name
+                if name in SPAWN_TOOLS:
+                    self.spawned.add(call)
+                found.append(Event(moment, self.agent.id, TOOL, name, about(block.get("input"))))
+        found = [_note(self.agent, event) for event in found]
+        if is_error:
+            self.agent.state = FAILED
+        elif message.get("stop_reason") in ("end_turn", "stop_sequence", "max_tokens", "refusal"):
+            self.agent.state = DONE if self.agent.kind == SUBAGENT else IDLE
+        return found
+
+
+class HermesReader:
+    """Follows the sessions in one Hermes database."""
+
+    def __init__(self, path: Path, since: float, prefix: str = f"{HERMES}:") -> None:
+        self.path = path
+        self.agents: dict[str, Agent] = {}
+        self._since, self._prefix, self._last = since, prefix, 0
+        self._seen: set[Any] = set()
+        self._finish: dict[str, str] = {}
+
+    def poll(self) -> list[Event]:
+        """What is new. A database that is missing, locked or from another Hermes version gives nothing."""
+        if not self.path.is_file():
+            return []
+        try:
+            with closing(sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=1)) as database:
+                database.row_factory = sqlite3.Row
+                newest = database.execute("SELECT max(id) FROM messages").fetchone()[0] or 0
+                start = self._last if newest >= self._last else 0  # less than before: it is another database now
+                rows = database.execute(
+                    f"SELECT {self._columns(database, 'messages', HERMES_MESSAGE_COLUMNS)} FROM messages "
+                    "WHERE id > ? AND id <= ? AND timestamp >= ? ORDER BY id", (start, newest, self._since)).fetchall()
+                wanted = sorted({str(row["session_id"]) for row in rows} | set(self.agents))
+                sessions = [
+                    session for first in range(0, len(wanted), 500) for part in [wanted[first:first + 500]]
+                    for session in database.execute(
+                        f"SELECT {self._columns(database, 'sessions', HERMES_SESSION_COLUMNS)} FROM sessions "
+                        f"WHERE id IN ({','.join('?' * len(part))})", part)
+                ]
+        except sqlite3.Error:
+            return []
+        self._last = newest
+        hidden = {session["id"] for session in sessions if session["hidden"]}
+        for session in sessions:
+            if session["id"] not in hidden:
+                self._session(session)
+        found: list[Event] = []
+        for row in rows:
+            if row["session_id"] in self.agents and row["active"] != 0 and not row["_compressed_summary"]:
+                found += self._message(row)
+        for session in sessions:
+            if session["id"] in self.agents:
+                self._state(session)
+        return found
+
+    @staticmethod
+    def _columns(database: sqlite3.Connection, table: str, wanted: Iterable[str]) -> str:
+        present = {row["name"] for row in database.execute(f"PRAGMA table_info({table})")}
+        return ", ".join(name if name in present else f"NULL AS {name}" for name in wanted)
+
+    def _session(self, row: sqlite3.Row) -> None:
+        is_subagent = row["source"] == SUBAGENT
+        agent = self.agents.setdefault(row["id"], Agent(
+            f"{self._prefix}{row['id']}", HERMES, SUBAGENT if is_subagent else SESSION,
+            f"{self._prefix}{row['parent_session_id']}" if is_subagent and row["parent_session_id"] else None,
+            started=row["started_at"] or 0.0, updated=row["started_at"] or 0.0,
+        ))
+        agent.folder, agent.model = row["cwd"] or agent.folder, row["model"] or agent.model
+        agent.provider = row["billing_provider"] or agent.provider
+        agent.title = short(row["title"], MAX_TITLE) or agent.title
+        for name in agent.tokens:
+            agent.tokens[name] = row[f"{name}_tokens"] or 0
+
+    def _message(self, row: sqlite3.Row) -> list[Event]:
+        key = row["message_uid"] or (row["session_id"], row["role"], row["timestamp"], row["tool_call_id"])
+        if key in self._seen:  # Hermes writes messages again when it shortens a conversation
+            return []
+        self._seen.add(key)
+        agent, moment = self.agents[row["session_id"]], float(row["timestamp"])
+        self._finish[row["session_id"]] = (row["finish_reason"] or "") if row["role"] == "assistant" else ""
+        found = []
+        if row["role"] == "user":
+            text = str(row["content"] or "")
+            found.append(Event(moment, agent.id, PROMPT, text=short(text.rpartition("TASK:\n")[2] if agent.kind == SUBAGENT else text)))
+        elif row["role"] == "tool":
+            found.append(Event(moment, agent.id, RESULT, row["tool_name"] or "", short(row["content"]), not _is_error(row["content"])))
+        elif row["role"] == "assistant":
+            if str(row["content"] or "").strip():
+                found.append(Event(moment, agent.id, TEXT, text=short(row["content"])))
+            for call in _loads(row["tool_calls"], list):
+                function = call.get("function") if isinstance(call, dict) else None
+                if isinstance(function, dict):
+                    found.append(Event(moment, agent.id, TOOL, str(function.get("name") or ""),
+                                       about(_loads(function.get("arguments"), dict))))
+        return [_note(agent, event) for event in found]
+
+    def _state(self, row: sqlite3.Row) -> None:
+        agent, finish = self.agents[row["id"]], self._finish.get(row["id"], "")
+        if finish in HERMES_FAILED:
+            agent.state = FAILED
+        elif row["ended_at"]:
+            agent.state, agent.updated = DONE, max(agent.updated, row["ended_at"])
+        elif finish and finish != "tool_calls":
+            agent.state = DONE if agent.kind == SUBAGENT else IDLE
+
+
+def _loads(text: Any, kind: type) -> Any:
+    try:
+        value = json.loads(text)
+    except (ValueError, TypeError):
+        return kind()
+    return value if isinstance(value, kind) else kind()
+
+
+def _is_error(result: Any) -> bool:
+    """Hermes keeps no flag for it: its tools answer with JSON that has an error text or an exit code."""
+    data = _loads(result, dict)
+    return bool(data.get("error")) or bool(data.get("exit_code"))
+
+
+class RunLog:
+    """The log of one handed-over task. A problem here never stops the task."""
+
+    def __init__(self, home: Path, name: str, agent: Agent, clock: Callable[[], float]) -> None:
+        self.agent, self._clock, self._path = agent, clock, home / RUNS_DIRNAME / f"{name}.jsonl"
+        self._lock, self._last = threading.Lock(), None
+        try:
+            make_private_dir(self._path.parent)
+            for old in self._path.parent.glob("*.jsonl"):
+                if clock() - old.stat().st_mtime > RUN_KEEP_SECONDS:
+                    old.unlink()
+        except OSError:
+            pass
+
+    def add(self, *events: Event) -> None:
+        with self._lock:
+            state = asdict(self.agent)
+            lines = [json.dumps({"agent": state}, ensure_ascii=False)] if state != self._last else []
+            lines += [json.dumps({"event": asdict(event)}, ensure_ascii=False) for event in events]
+            self._last = state
+            try:
+                with open(self._path, "a", encoding="utf-8", newline="\n",
+                          opener=lambda path, flags: os.open(path, flags, 0o600)) as file:
+                    file.writelines(line + "\n" for line in lines)
+            except OSError:
+                pass
+
+    def note(self, type_: str, text: str = "", ok: bool = True) -> None:
+        self.add(_note(self.agent, Event(self._clock(), self.agent.id, type_, text=short(text), ok=ok)))
+
+    def claude_line(self) -> Callable[[str], None]:
+        """What to call with each line of Claude's stream."""
+        reader = ClaudeReader(self.agent)
+
+        def take(line: str) -> None:
+            record = _loads(line, dict)
+            # The first line the agent gets is the task, which the log has already.
+            if record.get("type") in ("user", "assistant"):
+                events = [event for event in reader.take(record, self._clock()) if event.type != PROMPT]
+                self.agent.state = WORKING
+                self.add(*events)
+            elif record.get("type") == "result":  # the lines before it count only the start of each answer
+                counts = usage_counts(record.get("usage"))
+                self.agent.tokens = {"input": counts.input, "output": counts.output, "cache_read": counts.cache_read,
+                                     "cache_write": counts.cache_write_5m + counts.cache_write_1h}
+
+        return take
+
+    def hermes_poll(self, database: Path) -> Callable[[], None]:
+        """What to call again and again while Hermes works in a home of its own."""
+        reader = HermesReader(database, 0.0)
+
+        def poll() -> None:
+            events = [replace(event, agent=self.agent.id) for event in reader.poll() if event.type != PROMPT]
+            for agent in reader.agents.values():
+                if agent.kind == SESSION:
+                    self.agent.model, self.agent.tokens = agent.model or self.agent.model, dict(agent.tokens)
+                    self.agent.provider = agent.provider or self.agent.provider
+            self.add(*[_note(self.agent, event) for event in events])
+
+        return poll
+
+    def end(self, ok: bool, text: str = "") -> None:
+        event = _note(self.agent, Event(self._clock(), self.agent.id, END, text=short(text), ok=ok))
+        self.agent.state = DONE if ok else FAILED
+        self.add(event)
+
+
+@dataclass
+class _Tail:
+    path: Path
+    offset: int = 0
+
+    def lines(self) -> list[bytes]:
+        """The complete lines written since the last call."""
+        try:
+            size = self.path.stat().st_size
+            if size < self.offset:
+                self.offset = 0
+            if size == self.offset:
+                return []
+            with self.path.open("rb") as file:
+                file.seek(self.offset)
+                data = file.read()
+        except OSError:
+            return []
+        end = data.rfind(b"\n") + 1
+        self.offset += end
+        return data[:end].split(b"\n")[:-1]
+
+
+class Feed:
+    """Everything the agents did lately, numbered, so that a page can ask for what came after the last number it has."""
+
+    def __init__(self, home: Path, claude: Path, hermes: Path, clock: Callable[[], float] = time.time) -> None:
+        self._home, self._claude, self._hermes, self._clock = home, claude, hermes, clock
+        self._lock = threading.Lock()
+        self._number = 0
+        self._events: deque[tuple[int, Event]] = deque(maxlen=MAX_EVENTS)
+        self._sent: dict[str, tuple[int, dict[str, Any]]] = {}  # agent id -> the number of its last change, and how it was
+        self._gone: dict[str, int] = {}
+        self._claudes: dict[Path, tuple[_Tail, ClaudeReader]] = {}
+        self._parents: dict[Path, tuple[str, str]] = {}  # subagent file -> its session and the call that started it
+        self._runs: dict[Path, tuple[_Tail, dict[str, Agent]]] = {}
+        self._databases: dict[Path, HermesReader] = {}
+        self._handed: dict[str, bool] = {}  # started agents already told about -> whether their return was told too
+        self._sources: dict[str, dict[str, str]] = {}
+        self._searched = self._polled = float("-inf")
+
+    def since(self, number: int) -> dict[str, Any]:
+        with self._lock:
+            if time.monotonic() - self._polled >= POLL_SECONDS / 2:
+                self._poll()
+                self._polled = time.monotonic()
+            return {
+                "number": self._number,
+                "agents": [agent for changed, agent in self._sent.values() if changed > number],
+                "gone": [name for name, changed in self._gone.items() if changed > number],
+                "events": sorted((asdict(event) for added, event in self._events if added > number), key=lambda event: event["time"]),
+            }
+
+    def _poll(self) -> None:
+        now = self._clock()
+        if time.monotonic() - self._searched >= SEARCH_SECONDS:
+            self._search(now - RECENT_SECONDS)
+            self._searched = time.monotonic()
+        events = [event for tail, reader in self._claudes.values() for event in self._read_claude(tail, reader, now)]
+        events += [event for reader in self._databases.values() for event in reader.poll()]
+        events += [event for tail, agents in self._runs.values() for event in self._read_run(tail, agents)]
+        agents = {agent.id: agent for agent in self._agents() if now - agent.updated <= RECENT_SECONDS}
+        states = {name: self._state(agent, now) for name, agent in agents.items()}
+        busy = {agent.parent for name, agent in agents.items() if states[name] == WORKING}
+        events += self._handoffs(agents, states)
+        for event in sorted((event for event in events if event.agent in agents or event.to in agents), key=lambda event: event.time):
+            self._number += 1
+            self._events.append((self._number, event))
+        for name, agent in agents.items():
+            state = asdict(agent)
+            del state["provider"], state["last"]
+            state["source"] = self._source(agent)
+            is_waiting = name in busy and (states[name] == IDLE or states[name] == WORKING and agent.last == TOOL)
+            state["state"] = WAITING if is_waiting else states[name]
+            state["ended"] = agent.updated if states[name] in (DONE, FAILED) else None
+            if name not in self._sent or self._sent[name][1] != state:
+                self._number += 1
+                self._sent[name] = (self._number, state)
+                self._gone.pop(name, None)
+        for name in self._sent.keys() - agents.keys():
+            self._number += 1
+            self._gone[name] = self._number
+            del self._sent[name]
+
+    @staticmethod
+    def _state(agent: Agent, now: float) -> str:
+        return IDLE if agent.state == WORKING and now - agent.updated > QUIET_SECONDS else agent.state
+
+    def _source(self, agent: Agent) -> dict[str, str]:
+        if agent.tool == CLAUDE_CODE:
+            return {"kind": OTHER if agent.provider == API_KEY else CLAUDE_PLAN, "provider": "anthropic", "model": agent.model}
+        found = self._sources.get(agent.model) if agent.provider == PROVIDER else None
+        return found or {"kind": OTHER, "provider": agent.provider, "model": agent.model}
+
+    def _read_sources(self) -> dict[str, dict[str, str]]:
+        try:
+            models = [model for model in load_models(self._home) if model.provider == GATEWAY]
+        except (CatalogError, OSError):
+            return {}
+        found = {}
+        for model in models:
+            kind = LOCAL if model.tier == LOCAL_TIER else FREE
+            maker = (model.upstream or "").partition("/")[0] if kind == FREE else LOCAL
+            found[model.id] = {"kind": kind, "provider": maker, "model": model.id}
+        kinds = {source["kind"] for source in found.values()}
+        own = kinds.pop() if len(kinds) == 1 else MIXED
+        return {**found, **{name: {"kind": FREE if name == ROTATING_MODEL else own, "provider": GATEWAY, "model": name}
+                            for name in OWN_MODELS}}
+
+    def _handoffs(self, agents: Mapping[str, Agent], states: Mapping[str, str]) -> Iterable[Event]:
+        unnamed = {reader.agent.id for path, (_, reader) in self._claudes.items() if self._parents.get(path, ("", "x"))[1] == ""}
+        for name, agent in agents.items():
+            is_over = states[name] in (DONE, FAILED)
+            if agent.parent is None or (name in unnamed and not is_over):  # its parent can still change
+                continue
+            if name not in self._handed:
+                self._handed[name] = False
+                yield Event(agent.started, agent.parent, HANDOFF, text=agent.title, to=name)
+            if is_over and not self._handed[name]:
+                self._handed[name] = True
+                yield Event(agent.updated, name, RETURN, text=agent.now, ok=states[name] == DONE, to=agent.parent,
+                            tokens=sum(agent.tokens.values()))
+
+    def _agents(self) -> Iterable[Agent]:
+        owners = {call: reader.agent.id for _, reader in self._claudes.values() for call in reader.spawned}
+        for path, (_, reader) in self._claudes.items():
+            if path in self._parents:
+                session, call = self._parents[path]
+                reader.agent.parent = owners.get(call, session)
+            if reader.agent.updated:
+                yield reader.agent
+        for database in self._databases.values():
+            yield from database.agents.values()
+        for _, agents in self._runs.values():
+            yield from agents.values()
+
+    def _search(self, oldest: float) -> None:
+        def is_recent(path: Path) -> bool:
+            try:
+                return path.stat().st_mtime >= oldest
+            except OSError:
+                return False
+
+        self._sources = self._read_sources()
+        for path in transcript_paths(self._claude):
+            if path not in self._claudes and is_recent(path):
+                self._claudes[path] = (_Tail(path), ClaudeReader(self._claude_agent(path)))
+        for path, (_, call) in list(self._parents.items()):
+            if not call:
+                self._read_meta(path, self._claudes[path][1].agent)
+        for path in (self._home / RUNS_DIRNAME).glob("*.jsonl"):
+            if path not in self._runs and is_recent(path):
+                self._runs[path] = (_Tail(path), {})
+        for path in (self._hermes / "state.db", *self._hermes.glob("profiles/*/state.db")):
+            if path not in self._databases and path.is_file():
+                self._databases[path] = HermesReader(path, oldest)
+
+    def _claude_agent(self, path: Path) -> Agent:
+        if SUBAGENT_DIRNAME not in path.parts[len(self._claude.parts):]:
+            return Agent(f"{CLAUDE_CODE}:{path.stem}", CLAUDE_CODE, SESSION)
+        folder = next(parent for parent in path.parents if parent.name == SUBAGENT_DIRNAME)
+        session = f"{CLAUDE_CODE}:{folder.parent.name}"
+        self._parents[path] = (session, "")
+        return Agent(f"{session}:{path.stem}", CLAUDE_CODE, SUBAGENT, session)
+
+    def _read_meta(self, path: Path, agent: Agent) -> None:
+        """What the file beside a subagent's transcript says. It can appear after the transcript."""
+        try:
+            meta = _loads(path.with_name(path.stem + META_SUFFIX).read_text(encoding="utf-8"), dict)
+        except (OSError, ValueError):
+            return
+        self._parents[path] = (self._parents[path][0], str(meta.get("toolUseId") or ""))
+        agent.title = short(meta.get("description") or meta.get("agentType"), MAX_TITLE) or agent.title
+
+    @staticmethod
+    def _read_claude(tail: _Tail, reader: ClaudeReader, now: float) -> list[Event]:
+        found = []
+        for line in tail.lines():
+            # Most of a transcript is other kinds of lines, some of them large.
+            if b'"user"' in line or b'"assistant"' in line or b'-title"' in line or b'"api-request-route"' in line:
+                found += reader.take(_loads(line, dict), now)
+        return found
+
+    @staticmethod
+    def _read_run(tail: _Tail, agents: dict[str, Agent]) -> list[Event]:
+        names, found = {item.name for item in fields(Agent)}, []
+        for line in tail.lines():
+            record = _loads(line, dict)
+            try:
+                if "agent" in record:
+                    agent = Agent(**{name: value for name, value in record["agent"].items() if name in names})
+                    agents[agent.id] = agent
+                elif "event" in record:
+                    found.append(Event(**record["event"]))
+            except (TypeError, AttributeError):
+                continue
+        return found

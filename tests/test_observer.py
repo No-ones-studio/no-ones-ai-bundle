@@ -145,6 +145,37 @@ class ServerTests(ObserverSandbox):
             self.assertEqual(self.call(method, path, {"idle-minutes": 40}, key="wrong")[0], 401)
         self.assertIsNone(self.stored())
 
+    def test_the_live_stream_starts_with_everything_and_ends_with_the_page(self):
+        import asyncio
+
+        self.assertEqual(self.call("GET", "/api/live", key="wrong")[0], 401)
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "path": "/api/live",
+                 "raw_path": b"/api/live", "root_path": "", "scheme": "http", "query_string": b"since=0", "client": ("127.0.0.1", 1),
+                 "server": ("127.0.0.1", 4600), "headers": [
+                     (b"host", self.HOST.encode()), (b"authorization", f"Bearer {self.keys.session}".encode())]}
+        lines = []
+
+        async def listen():
+            has_line, is_read = asyncio.Event(), False
+
+            async def receive():
+                nonlocal is_read
+                if not is_read:
+                    is_read = True
+                    return {"type": "http.request", "body": b"", "more_body": False}
+                await has_line.wait()
+                return {"type": "http.disconnect"}
+
+            async def send(message):
+                if message.get("body"):
+                    lines.append(message["body"])
+                    has_line.set()
+
+            await asyncio.wait_for(self.app(scope, receive, send), 20)
+
+        asyncio.run(listen())
+        self.assertEqual(json.loads(lines[0]).keys(), {"number", "agents", "gone", "events"})
+
     def test_another_name_for_this_computer_is_refused(self):
         for host in ("evil.example:4600", "127.0.0.1:80", "evil.example"):
             self.assertEqual(self.call("GET", "/api/settings", host=host)[0], 421)

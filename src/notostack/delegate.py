@@ -16,12 +16,16 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TextIO
 
 from notostack import gateway
+from notostack.activity import HANDOVER, POLL_SECONDS, PROMPT, Agent, RunLog
 from notostack.adapters import AdapterError, Completion
 from notostack.agent_models import BLOCK_ID as GATEWAY_MODELS_BLOCK
 from notostack.agent_models import HERMES_PLUGIN, PROVIDER, gateway_models
@@ -127,13 +131,15 @@ def _kill(process: subprocess.Popen) -> None:
         except ProcessLookupError:
             pass
     try:
-        process.communicate(timeout=STOP_WAIT_SECONDS)
+        process.wait(timeout=STOP_WAIT_SECONDS)
     except subprocess.TimeoutExpired:
         pass
 
 
-def _run(command: Sequence[str], cwd: Path, env: Mapping[str, str], timeout: float, stdin: str = "") -> tuple[int, str, str]:
-    """Run the agent and wait. On a timeout or an interrupt, everything it started is stopped too."""
+def _run(command: Sequence[str], cwd: Path, env: Mapping[str, str], timeout: float, stdin: str = "",
+         on_line: Callable[[str], None] | None = None) -> tuple[int, str, str]:
+    """Run the agent and wait. On a timeout or an interrupt, everything it started is stopped too.
+    ``on_line`` gets each line it prints as it comes."""
     executable = shutil.which(command[0])
     if executable is None:
         raise AdapterError(f"{command[0]} not found on PATH")
@@ -141,31 +147,67 @@ def _run(command: Sequence[str], cwd: Path, env: Mapping[str, str], timeout: flo
         [executable, *command[1:]], cwd=cwd, env=dict(env), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", start_new_session=os.name != "nt",
     )
+    out, err, end = [], [], time.monotonic() + timeout
+
+    def write() -> None:
+        try:
+            with process.stdin:
+                process.stdin.write(stdin)
+        except OSError:
+            pass  # it ended, or closed its input, without reading everything
+
+    def read_lines(stream: TextIO, lines: list[str], tell: Callable[[str], None] | None) -> None:
+        with stream:
+            for line in stream:
+                lines.append(line)
+                if tell is not None:
+                    tell(line)
+
+    threads = [threading.Thread(target=target, args=args, daemon=True) for target, args in (
+        (write, ()), (read_lines, (process.stdout, out, on_line)), (read_lines, (process.stderr, err, None)))]
     try:
-        out, err = process.communicate(stdin, timeout=timeout)
+        for thread in threads:
+            thread.start()
+        for thread in threads:  # the output ends when everything the agent started has ended too
+            thread.join(max(0.0, end - time.monotonic()))
+        if any(thread.is_alive() for thread in threads):
+            raise subprocess.TimeoutExpired(command[0], timeout)
+        process.wait(max(0.0, end - time.monotonic()))
     except subprocess.TimeoutExpired:
         _kill(process)
         raise AdapterError(f"{command[0]} was stopped after {timeout:g} s") from None
     except BaseException:
         _kill(process)
         raise
-    return process.returncode, out, err
+    return process.returncode, "".join(out), "".join(err)
 
 
 def _snippet(text: str) -> str:
     return " ".join(text.split())[-300:]
 
 
-def ask_claude(task: str, cwd: Path, write: bool, model: str | None, timeout: float) -> tuple[str, Completion]:
+def _result(out: str) -> str:
+    """The last line of Claude's stream that is a result, or everything when there is none."""
+    for line in reversed(out.split("\n")):
+        try:
+            if json.loads(line)["type"] == "result":
+                return line
+        except (ValueError, TypeError, LookupError):
+            continue
+    return out
+
+
+def ask_claude(task: str, cwd: Path, write: bool, model: str | None, timeout: float, log: RunLog) -> tuple[str, Completion]:
     model = model or CLAUDE_MODEL
     # --restricted keeps the file tools inside the working directory and loads no hooks or project settings.
     command = [
-        "claude", "-p", "--model", model, "--output-format", "json", "--no-session-persistence", "--restricted",
-        "--strict-mcp-config", "--disable-slash-commands", "--tools", f"{READ_TOOLS},Edit,Write" if write else READ_TOOLS,
+        "claude", "-p", "--model", model, "--output-format", "stream-json", "--verbose", "--no-session-persistence",
+        "--restricted", "--strict-mcp-config", "--disable-slash-commands", "--tools", f"{READ_TOOLS},Edit,Write" if write else READ_TOOLS,
         *(["--permission-mode", "acceptEdits"] if write else []),
     ]
     env = {**child_environment(os.environ), RUNNING_ENV: "1"}
-    code, out, err = _run(command, cwd, env, timeout, stdin=task)
+    code, out, err = _run(command, cwd, env, timeout, stdin=task, on_line=log.claude_line())
+    out = _result(out)
     failure = f"claude exit {code}: {_snippet(err or out)}" if code else None
     try:
         said = json.loads(out).get("result") if code else None
@@ -262,7 +304,26 @@ def _separate_hermes() -> list[str] | None:
     raise DelegateError("this Hermes version cannot be kept inside the temporary copy, so it was not started")
 
 
-def _run_separately(command: list[str], cwd: Path, env: dict[str, str], timeout: float) -> tuple[int, str, str]:
+@contextmanager
+def _following(poll: Callable[[], None]) -> Iterator[None]:
+    """Call ``poll`` every moment meanwhile, and once at the end."""
+    is_over = threading.Event()
+
+    def follow() -> None:
+        while not is_over.wait(POLL_SECONDS):
+            poll()
+        poll()
+
+    thread = threading.Thread(target=follow, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        is_over.set()
+        thread.join(STOP_WAIT_SECONDS)
+
+
+def _run_separately(command: list[str], cwd: Path, env: dict[str, str], timeout: float, log: RunLog) -> tuple[int, str, str]:
     """Run Hermes in a home with the gateway plugin and none of the user's settings, memory or accounts."""
     home, is_done = Path(tempfile.mkdtemp(prefix="notostack-")), False
     try:
@@ -270,8 +331,9 @@ def _run_separately(command: list[str], cwd: Path, env: dict[str, str], timeout:
                         ignore=shutil.ignore_patterns("__pycache__"))
         state = home / "state"
         state.mkdir()
-        result = _run(command, cwd, {**env, "HERMES_HOME": str(home), "HERMES_INSTALL_STATE_DIR": str(state),
-                                     "HERMES_DISABLE_LAZY_INSTALLS": "1"}, timeout)
+        with _following(log.hermes_poll(home / "state.db")):
+            result = _run(command, cwd, {**env, "HERMES_HOME": str(home), "HERMES_INSTALL_STATE_DIR": str(state),
+                                         "HERMES_DISABLE_LAZY_INSTALLS": "1"}, timeout)
         is_done = True
         return result
     except AdapterError as exc:
@@ -283,7 +345,7 @@ def _run_separately(command: list[str], cwd: Path, env: dict[str, str], timeout:
 
 def ask_hermes(
     task: str, cwd: Path, project: Path, usage: Path, tools: str, model: str | None, routed: Model | None,
-    timeout: float,
+    timeout: float, log: RunLog,
 ) -> str:
     chosen = ["--provider", PROVIDER, "-m", routed.id] if routed else ["-m", model] if model else []
     # HERMES_WRITE_SAFE_ROOT: Hermes's own switch that keeps its file tools from writing anywhere else.
@@ -299,7 +361,7 @@ def ask_hermes(
             "this Hermes version can be kept inside the temporary copy only on the notostack gateway: run "
             "`notostack install --only agent-models`, start the gateway, and check `notostack gateway status`")
     else:
-        code, out, err = _run_separately([*separate, *options], cwd, env, timeout)
+        code, out, err = _run_separately([*separate, *options], cwd, env, timeout, log)
     if code or not out.strip() or _hermes_usage(usage)[3]:  # Hermes exits 0 even when its model never answered
         raise AdapterError(f"hermes exit {code}: {_snippet(err or out)}")
     return out.strip()
@@ -359,6 +421,15 @@ def _collect(worktree: Path, pointer: bytes, snapshot: Snapshot, patch: Path) ->
     return patch, files
 
 
+def _caller(peer: str) -> str | None:
+    """The conversation that hands the task over, as the observer names it. Each agent tells the commands it runs."""
+    names = {CLAUDE_CODE: "CLAUDE_CODE_SESSION_ID", HERMES: "HERMES_SESSION_ID"}
+    for agent in sorted(names, key=lambda agent: agent == peer):  # one started by the other passes on both
+        if os.environ.get(names[agent]):
+            return f"{agent}:{os.environ[names[agent]]}"
+    return None
+
+
 def delegate(
     home: Path, project: Path, peer: str, task: str, *, write: bool, shell: bool, model: str | None, timeout: float,
     clock: Callable[[], float],
@@ -373,6 +444,9 @@ def delegate(
     make_private_dir(base)
     worktree, usage = base / name, base / f"{name}.usage.json"
     asked = task + REPORT_REQUEST.format(rule=(WRITE_RULE if write else READ_RULE) + ("" if shell else NO_SHELL_RULE))
+    log = RunLog(home, name, Agent(f"{HANDOVER}:{name}", peer, HANDOVER, _caller(peer), folder=str(project), model=model or ""), clock)
+    log.note(PROMPT, task)
+    failure: str | None = "it was stopped"
     try:
         _git(snapshot.root, "worktree", "add", "--detach", "--quiet", str(worktree), snapshot.commit)
         pointer = (worktree / ".git").read_bytes()
@@ -380,7 +454,7 @@ def delegate(
         cwd = cwd if cwd.is_dir() else worktree
         if peer == CLAUDE_CODE:
             try:
-                model_id, answer = ask_claude(asked, cwd, write, model, timeout)
+                model_id, answer = ask_claude(asked, cwd, write, model, timeout, log)
             except AdapterError as exc:
                 if exc.completion:
                     _count(home, catalog, model or CLAUDE_MODEL, 1, exc.completion, clock)
@@ -391,7 +465,7 @@ def delegate(
             tools = "file,terminal" if shell else "file"
             before, answered = gateway.model_health(home), routed.id if routed else None
             try:
-                text = ask_hermes(asked, cwd, project, usage, tools, model, routed, timeout)
+                text = ask_hermes(asked, cwd, project, usage, tools, model, routed, timeout, log)
             finally:
                 ran, tokens, requests, _ = _hermes_usage(usage)
                 if routed and routed.id in gateway.OWN_MODELS:
@@ -400,13 +474,20 @@ def delegate(
                     _count(home, catalog, routed.id, requests, Completion("", ran, tokens), clock)
             answer = Completion(text, answered or ran, tokens)
         patch, files = _collect(worktree, pointer, snapshot, base / f"{name}.patch") if write else (None, ())
+        log.agent.model, failure = answer.model, None
+        log.agent.tokens["input"] = log.agent.tokens["input"] or answer.tokens
         return Report(answer.text, answer.model, answer.tokens, answer.cost_usd, patch, files)
     except AdapterError as exc:
+        failure = str(exc)
         patch = _collect(worktree, pointer, snapshot, base / f"{name}.patch")[0] if write else None
         if patch:
             raise DelegateError(f"{exc}; it may not have finished, but its changes so far are in {patch}") from exc
         raise
+    except Exception as exc:
+        failure = str(exc)
+        raise
     finally:
+        log.end(failure is None, failure or answer.text)
         usage.unlink(missing_ok=True)
         remove = ("worktree", "remove", "--force", "--force", str(worktree))
         try:

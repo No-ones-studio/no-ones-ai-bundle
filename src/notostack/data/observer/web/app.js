@@ -1,9 +1,11 @@
 // The settings page of `notostack observe`. Values from the server are only ever set as text, never as markup.
 
+import { api, follow, signIn } from "./server.js";
+
 const $ = (id) => document.getElementById(id);
 const draft = new Map(); // setting name -> new value, only where it differs from the saved one
 const errors = new Map();
-let state, localModels = [], key = "";
+let state, localModels = [];
 
 // Same as the setting's own default: null tells the server to forget the choice.
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -24,30 +26,6 @@ function el(tag, props = {}, ...children) {
 
 /** Text in which `backticks` mark code. */
 const prose = (text) => text.split("`").map((part, i) => i % 2 ? el("code", {}, part) : part);
-
-async function api(method, path, body) {
-  let response;
-  try {
-    response = await fetch(path, {
-      method, headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-  } catch {
-    throw new Error("The observer is not running any more. Start it again with `notostack observe`.");
-  }
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(typeof data.detail === "string" ? sentence(data.detail) : `The observer answered with error ${response.status}.`);
-  return data;
-}
-
-async function signIn() {
-  const given = new URLSearchParams(location.hash.slice(1));
-  if (given.has("key") || given.has("once")) history.replaceState(null, "", location.pathname);
-  if (given.has("once")) key = (await api("POST", "/api/session", { key: given.get("once") })).key;
-  else key = given.get("key") ?? sessionStorage.getItem("key") ?? "";
-  if (!key) throw new Error("Open the full address that `notostack observe` prints in the terminal.");
-  sessionStorage.setItem("key", key);
-}
 
 // Shorter than the labels of the terminal, which do not fit in a menu.
 const ORDERS = { "free-first": "Free first, then local", "local-first": "Local first, then free", "free-only": "Only free models", "local-only": "Only local models" };
@@ -305,6 +283,22 @@ function drawRoute() {
   box.replaceChildren(...nodes);
 }
 
+// ---- what the agents do now ----
+
+const TOOLS = { "claude-code": "Claude Code", hermes: "Hermes" };
+const KINDS = { session: "", subagent: "helper", handover: "handed-over task" };
+
+function drawAgents(agents) {
+  const shown = [...agents.values()].sort((a, b) => (b.state === "working") - (a.state === "working") || b.updated - a.updated).slice(0, 8);
+  $("agents").replaceChildren(...shown.map((a) => el("li", {},
+    el("b", {}, a.title || "Untitled"),
+    el("span", { className: `state ${a.state}` }, a.state),
+    el("p", { className: "help" }, [TOOLS[a.tool] ?? a.tool, KINDS[a.kind], a.model, a.folder.split(/[\\/]/).pop(),
+      `${Object.values(a.tokens).reduce((x, y) => x + y, 0).toLocaleString("en")} tokens`].filter(Boolean).join(" · ")),
+    el("p", { className: "now" }, a.now))));
+  $("no-agents").hidden = shown.length > 0;
+}
+
 $("settings").addEventListener("submit", save);
 $("discard").addEventListener("click", () => { draft.clear(); errors.clear(); render(); });
 addEventListener("beforeunload", (event) => { if (draft.size) event.preventDefault(); });
@@ -315,6 +309,7 @@ try {
   await signIn();
   state = await api("GET", "/api/settings");
   render();
+  follow(({ agents }) => drawAgents(agents), (problem) => { $("live-problem").textContent = problem; });
   localModels = await api("GET", "/api/local-models").catch(() => []);
   if (localModels.length && !draft.has("local-model")) {
     $("row-local-model").replaceWith(row(setting("local-model")));
