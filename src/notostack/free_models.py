@@ -12,7 +12,7 @@ import re
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -198,7 +198,9 @@ def model_id(provider: FreeProvider, name: str) -> str:
     return f"{provider.secret}-{short.removeprefix(f'{provider.secret}-')}"
 
 
-def save(home: Path, results: Iterable[tuple[FreeProvider, Tested]], now: float) -> None:
+def save(home: Path, results: Iterable[tuple[FreeProvider, Tested]], now: float, stored: Collection[str] = ()) -> None:
+    """Write the results. A provider in ``stored`` (the keys there are) without any, because its list was not available,
+    keeps the models of the last check, and the next `install` checks again."""
     results = list(results)
     models, seen, providers = [], set(), {provider.secret for provider, _ in results}
     ranked = sorted(results, key=lambda pair: (is_small(pair[1].upstream), -pair[1].score, not pair[1].has_tools, pair[1].seconds))
@@ -213,6 +215,8 @@ def save(home: Path, results: Iterable[tuple[FreeProvider, Tested]], now: float)
             entry["context_tokens"] = tested.context_tokens
         models.append({"model": entry, "is_usable": tested.is_usable, "tools": tested.has_tools, "score": tested.score,
                        "seconds": tested.seconds, "status": tested.status})
+    models += [item for item in read_found(home).get("models", ())
+               if item["model"].get("secret") in stored and item["model"]["secret"] not in providers]
     make_private_dir(home)
     atomic_write_text(home / FOUND_FILENAME, json.dumps({"checked_at": now, "providers": sorted(providers), "models": models}, indent=1, ensure_ascii=False) + "\n")
 

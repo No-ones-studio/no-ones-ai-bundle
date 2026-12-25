@@ -70,6 +70,16 @@ class CheckTests(unittest.TestCase):
         self.assertTrue({"one-best", "one-weak", "one-busy"} <= {model.id for model in load_models(self.home)})
         self.assertNotIn("one-gone", {model.id for model in load_models(self.home)})
 
+    def test_a_provider_whose_list_is_not_available_keeps_its_models(self):
+        save(self.home, self.run_check(), 5.0)
+        other = [(provider("two"), Tested("two", "x/new", 200, 1.0, True, 4))]
+        save(self.home, other, 6.0, {"one", "two"})
+        self.assertEqual({item["model"]["id"] for item in read_found(self.home)["models"] if item["is_usable"]},
+                         {"two-new", "one-best", "one-weak", "one-busy"})
+        self.assertTrue(is_due(self.home, [provider(), provider("two")], {"one", "two"}, 7.0))
+        save(self.home, other, 8.0, {"two"})
+        self.assertEqual([item["model"]["id"] for item in read_found(self.home)["models"]], ["two-new"], "its key is gone")
+
     def test_a_key_goes_only_to_its_own_provider_and_into_no_file(self):
         save(self.home, self.run_check(), 5.0)
         self.assertEqual({(url.split("/")[2], key) for url, key in self.calls}, {("one", "key-1")})
