@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
+from notostack.agent_models import AgentModelsError
 from notostack.cli import Context, main
 from notostack.claude_hooks import hook_group
 from notostack.doctor import DoctorInputs
@@ -95,6 +96,10 @@ class Sandbox(unittest.TestCase):
         no_claude = mock.patch("notostack.handoff.has_claude_command", lambda: False)
         no_claude.start()
         self.addCleanup(no_claude.stop)
+        no_hermes = mock.patch("notostack.agent_models._hermes", side_effect=AgentModelsError("not on PATH"))
+        for patch in (no_hermes, mock.patch("notostack.agent_models.has_hermes_command", lambda: False)):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     @property
     def settings(self):
@@ -724,6 +729,7 @@ class OnlyTests(Sandbox):
         named = self.run_cli(
             "install", "--dry-run", "--accept-license", "litellm",
             "--only", "hook", "--only", "rules", "--only", "gateway", "--only", "handoff",
+            "--only", "ponytail", "--only", "caveman",
         )
         self.assertEqual(named, plain)
 

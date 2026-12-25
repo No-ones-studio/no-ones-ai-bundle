@@ -54,6 +54,7 @@ SECRET_ENV_PREFIX = "NOTOSTACK_SECRET_"
 GUARD_ENV = "NOTOSTACK_GUARD"  # read by gateway_launcher.py
 ROTATION_FILENAME = "rotation.json"  # which free models work, written by gateway_launcher.Rotation
 ROTATING_MODEL = "notostack-free"  # the gateway's own model: whichever free model works
+AUTO_MODEL = "notostack-auto"  # the same, and the local models after it: the one that works in every project
 AGENT_CONTEXT_TOKENS = 64_000  # Hermes refuses a smaller window, and Codex's own prompt is about 10,000 tokens
 START_TIMEOUT_SECONDS = 120.0
 STOP_TIMEOUT_SECONDS = 10.0
@@ -251,7 +252,7 @@ def render_config(
     for model in catalog:
         if model.provider != TOOL:
             continue
-        if model.id == ROTATING_MODEL:
+        if model.id in (ROTATING_MODEL, AUTO_MODEL):
             raise GatewayError(f"model {model.id!r}: this id is the gateway's own; rename the entry in models.json")
         if model.tier in CLAUDE_TIERS:
             raise GatewayError(f"model {model.id!r}: Claude tiers never go through the gateway (subscription OAuth)")
@@ -278,14 +279,29 @@ def is_agent_sized(model: Model) -> bool:
     return model.context_tokens is None or model.context_tokens >= AGENT_CONTEXT_TOKENS
 
 
+def _agent_sized(catalog: Sequence[Model], *tiers: str) -> list[Model]:
+    return [m for m in catalog if m.provider == TOOL and m.tier in tiers and is_agent_sized(m)]
+
+
+def _smallest_window(models: Sequence[Model]) -> int | None:
+    return min((model.context_tokens for model in models if model.context_tokens), default=None)
+
+
 def rotating_model(catalog: Sequence[Model]) -> Model | None:
     """The model that stands for every free one with room for an agent, or None when there is none."""
-    free = [m for m in catalog if m.provider == TOOL and m.tier == FREE_TIER and is_agent_sized(m)]
+    free = _agent_sized(catalog, FREE_TIER)
     if not free:
         return None
-    windows = [model.context_tokens for model in free if model.context_tokens]
-    return Model(id=ROTATING_MODEL, tier=FREE_TIER, provider=TOOL, limits=None,
-                 context_tokens=min(windows) if windows else None)
+    return Model(id=ROTATING_MODEL, tier=FREE_TIER, provider=TOOL, limits=None, context_tokens=_smallest_window(free))
+
+
+def auto_model(catalog: Sequence[Model]) -> Model | None:
+    """The model that stands for the free ones where they are allowed, and then the local ones. None unless the
+    catalog has both. It counts as local, because without the free models it still answers."""
+    if not (_agent_sized(catalog, FREE_TIER) and _agent_sized(catalog, LOCAL_TIER)):
+        return None
+    return Model(id=AUTO_MODEL, tier=LOCAL_TIER, provider=TOOL, limits=None,
+                 context_tokens=_smallest_window(_agent_sized(catalog, FREE_TIER, LOCAL_TIER)))
 
 
 @dataclass(frozen=True)
@@ -310,10 +326,11 @@ def model_health(home: Path) -> dict[str, Health]:
 def served_models(catalog: Sequence[Model], rendered: GatewayConfig) -> list[dict]:
     """What the launcher needs to list the models and to keep the local key to the local ones."""
     names = {entry["model_name"] for entry in rendered.config["model_list"]}
-    rotating = rotating_model([model for model in catalog if model.id in names])
+    served = [model for model in catalog if model.id in names]
+    own = [model for model in (rotating_model(served), auto_model(served)) if model]
     return [
         {"id": model.id, "local": model.tier == LOCAL_TIER, "context_tokens": model.context_tokens}
-        for model in (*catalog, *([rotating] if rotating else [])) if model.id in names or model is rotating
+        for model in (*served, *own)
     ]
 
 
@@ -545,7 +562,8 @@ def start(
         served = {model["id"] for model in models}
         guard = {
             "local_key": local_key, "models": models, "rotating": ROTATING_MODEL, "state": str(base / ROTATION_FILENAME),
-            "rotate": [m.id for m in catalog if m.id in served and m.tier == FREE_TIER and is_agent_sized(m)],
+            "rotate": [m.id for m in _agent_sized(catalog, FREE_TIER) if m.id in served],
+            "auto": AUTO_MODEL, "auto_local": [m.id for m in _agent_sized(catalog, LOCAL_TIER) if m.id in served],
         }
         process = _spawn(home, listener, {**scrubbed_env(home, key, values), GUARD_ENV: json.dumps(guard)})
     # Our copy of the socket is closed now: only the launcher holds the port.

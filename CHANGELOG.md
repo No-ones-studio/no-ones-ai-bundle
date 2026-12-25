@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- `notostack install` now sets up Hermes completely. A Hermes without a provider gets the gateway's models as its default (`hermes config`; undone by `uninstall`), and a provider you chose stays.
+- New gateway model `notostack-auto`: the free models where the project is listed for them, then the local ones; elsewhere only the local ones.
+- New install items `ponytail` and `caveman` for Claude Code and Hermes, and `handoff-skill` for Hermes. Each is pinned to a commit and asks for its license. A plugin that is installed but switched off is switched on.
+- The menu preselects these, `cooperate` and `agent-models` when the agents and the gateway are there. A plain `--yes` still adds none of them.
+- The gateway starts at the end of an install and by itself after a reboot, when Codex CLI, Hermes or a handed-over task needs it. It stays stopped after `notostack gateway stop`.
+- `notostack gateway start` without `--profile` uses the profile and port of the last start.
+- `notostack delegate --to hermes` takes a free model first in projects listed for them, and a local one next.
+
 ## v0.11.1 - 2026-12-25, patch
 
 Merged to `main` as 03bad07 and tagged `v0.11.1`. GitHub Release: https://github.com/No-ones-studio/no-ones-ai-bundle/releases/tag/v0.11.1. CI: all 14 jobs green on `main` (https://github.com/No-ones-studio/no-ones-ai-bundle/actions/runs/51711973879); one macOS job needed a rerun, because GitHub had no runner for it at first.

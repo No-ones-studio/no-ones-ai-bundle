@@ -1,0 +1,141 @@
+"""The gateway starts by itself after a reboot and after an install, and stays stopped when the user stopped it."""
+
+import functools
+import io
+import json
+import os
+import signal
+import threading
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from unittest import mock
+
+from notostack import agent_models, gateway, gateway_resume
+from notostack.cli import Context, main
+from notostack.gateway import GatewayError, gateway_dir, status
+from test_gateway import NOW, POSIX_ONLY, LifecycleTests
+
+LOCAL = {"id": "qwen", "tier": "local", "provider": "litellm", "upstream": "q", "context_tokens": 65536}
+OTHER = {**LOCAL, "id": "gemma"}
+
+
+def no_secrets(home):
+    raise AssertionError("no secret is needed for local models")
+
+
+@POSIX_ONLY
+class ResumeTests(unittest.TestCase):
+    CATALOG, SECRET = LifecycleTests.CATALOG, LifecycleTests.SECRET
+    tearDown = LifecycleTests.tearDown
+
+    def setUp(self):
+        LifecycleTests.setUp(self)
+        self.catalog(LOCAL)
+        start = functools.partial(gateway.start, port=self.port)
+        for target in ("notostack.gateway_resume.start", "notostack.gateway_cli.start"):
+            patch = mock.patch(target, start)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def catalog(self, *models):
+        (self.home / "models.json").write_text(json.dumps(models), encoding="utf-8")
+
+    def cli(self, *argv):
+        context = Context(is_tty=lambda: False, ask=input, registry=lambda: (), environment=lambda t: None,
+                          clock=lambda: NOW, home=lambda: self.home, secret_store=no_secrets)
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            return main(["gateway", *argv], context)
+
+    def reboot(self):
+        pid = status(self.home).pid
+        os.killpg(pid, signal.SIGKILL)
+        gateway._CHILDREN.pop(pid).wait()
+
+    def test_after_a_reboot_it_starts_with_the_options_of_the_last_start(self):
+        self.assertEqual(self.cli("start", "--profile", "pc", "--local-port", "9292"), 0)
+        self.reboot()
+        self.assertFalse(status(self.home).running)
+        with mock.patch("notostack.gateway_resume.find_options", side_effect=AssertionError("not to be guessed")):
+            state = gateway_resume.resume(self.home)
+        self.assertTrue(state.healthy)
+        self.assertEqual(gateway_resume.last_options(self.home), ("pc", 9292))
+        self.assertEqual(gateway_resume.resume(self.home), state)
+
+    def test_two_callers_start_it_once(self):
+        states = []
+        threads = [threading.Thread(target=lambda: states.append(gateway_resume.resume(self.home))) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(len({state.pid for state in states}), 1)
+        self.assertEqual(len(states), 2)
+
+    def test_a_gateway_that_was_stopped_stays_stopped_until_it_is_started(self):
+        self.cli("start")
+        self.cli("stop")
+        self.assertFalse(gateway_resume.resume(self.home).running)
+        self.cli("start")
+        self.reboot()
+        self.assertTrue(gateway_resume.resume(self.home).running)
+
+    def test_a_start_without_a_profile_uses_the_last_one(self):
+        self.cli("start", "--profile", "pc", "--local-port", "9292")
+        self.cli("stop")
+        self.assertEqual(self.cli("start"), 0)
+        self.assertEqual(gateway_resume.last_options(self.home), ("pc", 9292))
+        self.assertEqual(gateway_resume.choose_options(self.home, None, 9393), ("pc", 9393))
+        self.assertEqual(gateway_resume.choose_options(self.home, "laptop", None), ("laptop", None))
+
+    def test_without_an_installed_gateway_nothing_starts(self):
+        gateway.uninstall(self.home)
+        self.assertFalse(gateway_resume.resume(self.home).running)
+        self.assertIsNone(gateway_resume.bring_up(self.home, no_secrets))
+        self.assertFalse(gateway_dir(self.home).exists())
+
+    def test_an_install_starts_it_then_restarts_it_only_for_a_new_model(self):
+        with mock.patch("notostack.gateway_resume.find_options", return_value=("pc", 8080)):
+            self.assertIn("started the gateway", gateway_resume.bring_up(self.home, no_secrets))
+        with mock.patch("notostack.gateway_resume._get_models", return_value=["qwen", "notostack-auto"]):
+            self.assertIsNone(gateway_resume.bring_up(self.home, no_secrets))
+            self.catalog(LOCAL, OTHER)
+            self.assertIn("restarted the gateway", gateway_resume.bring_up(self.home, no_secrets))
+        self.assertEqual(gateway_resume.last_options(self.home), ("pc", 8080))
+
+    def test_an_install_leaves_out_a_model_whose_secret_is_missing(self):
+        self.catalog({**LOCAL, "tier": "free", "secret": "none-stored"})
+        self.assertIsNone(gateway_resume.bring_up(self.home, no_secrets))
+
+    def test_a_start_that_fails_is_reported(self):
+        with mock.patch("notostack.gateway_resume.start", side_effect=GatewayError("port 4000 is in use")), \
+                self.assertRaisesRegex(GatewayError, "in use"):
+            gateway_resume.resume(self.home)
+
+
+class OptionTests(unittest.TestCase):
+    def test_the_program_that_answers_decides_the_profile(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"data": [{"id": "resident"}]}')
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        self.addCleanup(lambda: (server.shutdown(), thread.join(), server.server_close()))
+        ports = {"laptop": gateway.PORT, "pc": server.server_port}
+        with mock.patch.dict(gateway_resume.LOCAL_PORTS, ports), \
+                mock.patch("notostack.gateway_resume.PROBE_TIMEOUT_SECONDS", 0.5):
+            self.assertEqual(gateway_resume.find_options(), ("pc", server.server_port))
+
+    def test_an_agent_waits_longer_for_its_key_than_a_start_may_take(self):
+        self.assertGreater(agent_models.KEY_TIMEOUT_SECONDS, gateway_resume.RESUME_TIMEOUT_SECONDS)
+
+
+if __name__ == "__main__":
+    unittest.main()

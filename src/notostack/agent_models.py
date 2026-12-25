@@ -1,13 +1,14 @@
-"""Give Codex CLI and Hermes the gateway's models, as an extra choice beside the ones they have.
+"""Give Codex CLI and Hermes the gateway's models.
 
 Each gets files of its own, which only notostack writes: a Codex profile (`codex --profile notostack`) and a
-Hermes provider plugin (`hermes chat --provider notostack -m MODEL`). The user's config.toml and config.yaml are
-never opened, so uninstall is deleting the files. Both ask ``gateway_key`` for the key at each start, so no key
-is written into them.
+Hermes provider plugin (`hermes chat --provider notostack -m MODEL`). Both ask ``gateway_key`` for the key, so no key is
+written into them. The user's config.toml and config.yaml are never opened. A Hermes that has no provider of its own also
+gets ours as its default, through its own `hermes config` command; ``<home>/hermes-default.json`` keeps what was there.
 """
 
 import json
 import shutil
+import subprocess
 import sys
 from collections.abc import Sequence
 from dataclasses import replace
@@ -15,7 +16,8 @@ from pathlib import Path
 
 from notostack.agents import AGENTS, CODEX, HERMES
 from notostack.catalog import LOCAL_TIER, Model
-from notostack.gateway import AGENT_CONTEXT_TOKENS, HOST, PORT, TOOL, is_agent_sized, rotating_model
+from notostack.fileio import atomic_write_text
+from notostack.gateway import AGENT_CONTEXT_TOKENS, HOST, PORT, TOOL, auto_model, is_agent_sized, rotating_model
 from notostack.gateway_key import HOME_FLAG, MODULE
 from notostack.manifest import Manifest, OwnedBlock, update_manifest
 from notostack.markers import HASH_STYLE, upsert_block
@@ -26,10 +28,14 @@ BLOCK_ID = "gateway-models"
 PROVIDER = "notostack"
 KEY_ENV = "NOTOSTACK_GATEWAY_KEY"
 BASE_URL = f"http://{HOST}:{PORT}/v1"
-KEY_TIMEOUT_SECONDS = 10
+KEY_TIMEOUT_SECONDS = 60  # the first call after a reboot starts the gateway
 CODEX_PROFILE = f"{PROVIDER}.config.toml"
 HERMES_PLUGIN = Path("plugins", "model-providers", PROVIDER)
 SUPPORTED = (CODEX, HERMES)
+DEFAULT_FILENAME = "hermes-default.json"
+DEFAULT_KEYS = ("model.provider", "model.default", "model.base_url")
+NO_PROVIDER = (None, "auto")  # what Hermes has until its user picks one
+HERMES_TIMEOUT_SECONDS = 120
 
 
 class AgentModelsError(Exception):
@@ -37,10 +43,11 @@ class AgentModelsError(Exception):
 
 
 def gateway_models(catalog: Sequence[Model]) -> list[Model]:
-    """The gateway's models that can hold an agent's work: the local ones, the rotating one, then each free one."""
+    """The gateway's models that can hold an agent's work. The first is the default: the one that tries them all if there
+    is one, then the local ones, the rotating one and each free one."""
     fitting = [m for m in catalog if m.provider == TOOL and is_agent_sized(m)]
-    rotating = rotating_model(catalog)
-    return [*(m for m in fitting if m.tier == LOCAL_TIER), *([rotating] if rotating else []),
+    auto, rotating = auto_model(catalog), rotating_model(catalog)
+    return [*([auto] if auto else []), *(m for m in fitting if m.tier == LOCAL_TIER), *([rotating] if rotating else []),
             *(m for m in fitting if m.tier == FREE_TIER)]
 
 
@@ -75,7 +82,8 @@ def codex_profile(home: Path, model: Model, python: str) -> str:
     ])
 
 
-def hermes_plugin(home: Path, model: Model, python: str) -> str:
+def hermes_plugin(home: Path, models: Sequence[Model], python: str) -> str:
+    model, names = models[0], "".join(f"{_text(m.id)}, " for m in models)
     command = ", ".join(map(_text, _key_command(home, python)))
     return f'''# hermes chat --provider {PROVIDER} -m MODEL
 import os
@@ -119,10 +127,10 @@ if not hasattr(ProviderProfile, "resolve_api_key_secret"):  # Hermes 0.x asks fo
 register_provider(Gateway(
     name="{PROVIDER}",
     display_name="notostack gateway",
-    description="Local and free models (start it with: notostack gateway start)",
+    description="Local and free models (they need the gateway: notostack gateway start)",
     env_vars=("{KEY_ENV}",),
     base_url="{BASE_URL}",
-    fallback_models=({_text(model.id)},),
+    fallback_models=({names.rstrip()}),
     default_aux_model={_text(model.id)},
 ))'''
 
@@ -133,11 +141,11 @@ version: 1.0.0
 description: Local and free models through the notostack gateway"""
 
 
-def _contents(agent: str, root: Path, home: Path, model: Model, python: str) -> dict[Path, str]:
+def _contents(agent: str, root: Path, home: Path, models: Sequence[Model], python: str) -> dict[Path, str]:
     if agent == CODEX:
-        return {root / CODEX_PROFILE: codex_profile(home, model, python)}
+        return {root / CODEX_PROFILE: codex_profile(home, models[0], python)}
     plugin = root / HERMES_PLUGIN
-    return {plugin / "__init__.py": hermes_plugin(home, model, python), plugin / "plugin.yaml": HERMES_MANIFEST}
+    return {plugin / "__init__.py": hermes_plugin(home, models, python), plugin / "plugin.yaml": HERMES_MANIFEST}
 
 
 def _owned(manifest: Manifest) -> set[str]:
@@ -154,7 +162,7 @@ def plan(
             f"models.json has no gateway model with room for {AGENTS[agent].label} (a context window of at least "
             f"{AGENT_CONTEXT_TOKENS} tokens); add one, for example with `notostack keys`")
     planned = []
-    for path, body in _contents(agent, root, home, models[0], python).items():
+    for path, body in _contents(agent, root, home, models, python).items():
         before = path.read_bytes().decode("utf-8") if path.exists() else ""
         after = upsert_block("", BLOCK_ID, body, HASH_STYLE)
         if path.exists() and str(path) not in _owned(manifest) and before != after:
@@ -176,6 +184,76 @@ def install(home: Path, agent: str, root: Path, catalog: Sequence[Model], python
         return replace(manifest, blocks=(*kept, *added))
 
     update_manifest(home, change)
+
+
+def has_hermes_command() -> bool:
+    return shutil.which(AGENTS[HERMES].command) is not None
+
+
+def _hermes(*args: str) -> str | None:
+    """What `hermes config` prints, or None when it reports an error, such as a key that is not set."""
+    command = shutil.which("hermes")
+    if command is None:
+        raise AgentModelsError("the hermes command is not on PATH")
+    try:
+        done = subprocess.run([command, "config", *args], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=HERMES_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise AgentModelsError(f"cannot run hermes config: {type(exc).__name__}") from None
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def _set(key: str, value: str | None) -> None:
+    done = _hermes("unset", key) if value is None else _hermes("set", key, value)
+    if done is None and value is not None:
+        raise AgentModelsError(f"hermes config did not accept {key}")
+
+
+def _current() -> dict[str, str | None]:
+    return {key: _hermes("get", key) or None for key in DEFAULT_KEYS}
+
+
+def _saved_default(home: Path) -> dict | None:
+    path = home / DEFAULT_FILENAME
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+def plan_default(home: Path, catalog: Sequence[Model]) -> tuple[dict[str, str | None], dict[str, str | None]] | None:
+    """Hermes's default model settings before and after, or None when its user has chosen a provider or a model."""
+    before, saved = _current(), _saved_default(home)
+    wanted = {"model.provider": PROVIDER, "model.default": gateway_models(catalog)[0].id, "model.base_url": None}
+    is_ours = saved is not None and before["model.provider"] == PROVIDER and before["model.default"] == saved["set"]
+    return (before, wanted) if is_ours or before["model.provider"] in NO_PROVIDER else None
+
+
+def set_default(home: Path, catalog: Sequence[Model]) -> None:
+    planned = plan_default(home, catalog)
+    if planned is None:
+        return
+    before, after = planned
+    saved = _saved_default(home)
+    kept = saved["before"] if saved and before["model.provider"] == PROVIDER else before
+    atomic_write_text(home / DEFAULT_FILENAME, json.dumps({"set": after["model.default"], "before": kept}, indent=2) + "\n")
+    for key in ("model.provider", "model.default"):
+        if before[key] != after[key]:
+            _set(key, after[key])
+    if _hermes("get", "model.base_url"):  # the address of the provider before
+        _set("model.base_url", None)
+
+
+def restore_default(home: Path) -> list[str]:
+    """Put back what Hermes had, unless its user has chosen another provider since. Returns warnings."""
+    saved = _saved_default(home)
+    if saved is None:
+        return []
+    try:
+        if _hermes("get", "model.provider") == PROVIDER:
+            for key in DEFAULT_KEYS:  # the provider first: setting it can clear the address
+                _set(key, saved["before"][key])
+    except AgentModelsError as exc:
+        return [f"Hermes still has notostack as its provider ({exc}); choose another one with: hermes model"]
+    (home / DEFAULT_FILENAME).unlink()
+    return []
 
 
 def remove_leftovers(manifest: Manifest) -> None:

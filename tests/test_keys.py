@@ -29,6 +29,7 @@ class KeysTests(Sandbox):
             "gateway.status": lambda home: Status(self.running, self.running, None, None),
             "gateway.start": self.start, "gateway.stop": lambda home: self.sent.append("stop"),
             "current_project": lambda: self.project,
+            "choose_options": lambda home, profile, port: (profile or "laptop", port),
         }.items():
             patch = mock.patch(f"notostack.keys_cli.{name}", value)
             patch.start()

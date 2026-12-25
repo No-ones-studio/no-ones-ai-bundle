@@ -11,13 +11,14 @@ from pathlib import Path
 from unittest import mock
 
 from helpers_routing import model
-from notostack import gateway, gateway_key, gateway_launcher
+from notostack import gateway, gateway_key, gateway_launcher, gateway_resume
 from notostack.free_tier import allow_project
 from notostack.gateway import GatewayError, gateway_dir, render_config, served_models, status
 from notostack.gateway_launcher import Guard, Rotation
 from test_gateway import POSIX_ONLY, LifecycleTests
 
 MASTER, LOCAL = "sk-master", "sk-local"
+AUTO = gateway.AUTO_MODEL
 MODELS = [
     {"id": "qwen", "local": True, "context_tokens": 65536},
     {"id": "groq", "local": False, "context_tokens": None},
@@ -27,8 +28,9 @@ CHAT = "/v1/chat/completions"
 
 def guard(app, ids=("groq",), path=None, clock=lambda: 0, seconds=5):
     rotation = Rotation(list(ids), path or os.devnull + "/none", clock)
-    models = [*MODELS, *({"id": i, "local": False, "context_tokens": None} for i in ids if i != "groq")]
-    return Guard(app, MASTER, LOCAL, models, "notostack-free", rotation, seconds)
+    models = [*MODELS, *({"id": i, "local": False, "context_tokens": None} for i in ids if i != "groq"),
+              {"id": AUTO, "local": True, "context_tokens": 65536}]
+    return Guard(app, MASTER, LOCAL, models, "notostack-free", rotation, seconds, AUTO, ["home"])
 
 
 class RotationTests(unittest.TestCase):
@@ -135,6 +137,19 @@ class RotationTests(unittest.TestCase):
     def test_the_local_key_cannot_use_the_rotating_model(self):
         self.assertEqual((self.ask(key=LOCAL)[0], self.asked), (403, []))
 
+    def test_the_automatic_model_tries_the_free_ones_and_then_the_local_ones(self):
+        self.assertEqual((self.ask(AUTO), self.asked), ((200, b"a end"), ["a"]))
+        self.replies = {"a": 500, "b": 404, "c": 429}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual((self.ask(AUTO), self.asked), ((200, b"home end"), ["a", "b", "c", "home"]))
+        self.assertEqual(self.health()["home"].served, 1)
+
+    def test_with_the_local_key_the_automatic_model_never_leaves_this_machine(self):
+        self.assertEqual((self.ask(AUTO, LOCAL), self.asked), ((200, b"home end"), ["home"]))
+        self.replies = {"home": 500}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual((self.ask(AUTO, LOCAL), self.asked), ((500, b"home end"), ["home"]))
+
 
 class GuardTests(unittest.TestCase):
     def request(self, key, path=CHAT, method="POST", data=None, body=None, headers=None, kind="http"):
@@ -204,8 +219,8 @@ class GuardTests(unittest.TestCase):
             self.assertEqual(code, 200)
             return {entry["id"]: entry.get("context_length") for entry in answer["data"]}
 
-        self.assertEqual(listed(MASTER), {"qwen": 65536, "groq": None})
-        self.assertEqual(listed(LOCAL), {"qwen": 65536})
+        self.assertEqual(listed(MASTER), {"qwen": 65536, "groq": None, AUTO: 65536})
+        self.assertEqual(listed(LOCAL), {"qwen": 65536, AUTO: 65536})
 
     def test_the_launcher_and_the_gateway_agree(self):
         self.assertEqual(gateway_launcher.GUARD_ENV, gateway.GUARD_ENV)
@@ -215,10 +230,11 @@ class GuardTests(unittest.TestCase):
             {"id": "qwen", "local": True, "context_tokens": 65536},
             {"id": "open", "local": False, "context_tokens": None},
             {"id": "notostack-free", "local": False, "context_tokens": None},
+            {"id": "notostack-auto", "local": True, "context_tokens": 65536},
         ])
-        taken = model(gateway.ROTATING_MODEL, "free", provider="litellm")
-        with self.assertRaisesRegex(GatewayError, "rename"):
-            render_config((taken,), "laptop", set())
+        for name in (gateway.ROTATING_MODEL, gateway.AUTO_MODEL):
+            with self.assertRaisesRegex(GatewayError, "rename"):
+                render_config((model(name, "free", provider="litellm"),), "laptop", set())
 
 
 @POSIX_ONLY
@@ -245,7 +261,8 @@ class AgentKeyTests(unittest.TestCase):
         gateway.stop(self.home)
         self.assertFalse((base / "local.key").exists())
 
-    def test_without_a_running_gateway_it_fails_and_prints_no_key(self):
+    def test_when_the_gateway_was_stopped_it_fails_and_prints_no_key(self):
+        gateway_resume.mark_stopped(self.home, True)
         code, out, err = self.run_module(self.home)
         self.assertEqual((code, out), (1, ""))
         self.assertIn("error:", err)

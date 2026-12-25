@@ -9,6 +9,7 @@ from pathlib import Path
 
 from notostack.catalog import CatalogError, load_models
 from notostack.gateway import PROFILES, GatewayError, model_health, start, status, stop
+from notostack.gateway_resume import choose_options, mark_stopped
 from notostack.manifest import ManifestError
 from notostack.secretstore import SecretsError, SecretStore, get_secret
 
@@ -20,13 +21,14 @@ def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser
     actions = parser.add_subparsers(dest="gateway_command", required=True)
     starter = actions.add_parser("start", help="write the config and start the gateway on 127.0.0.1")
     starter.add_argument(
-        "--profile", choices=PROFILES, default=PROFILES[0], help="local models: laptop (Ollama) or pc (llama-swap)"
+        "--profile", choices=PROFILES,
+        help="local models: laptop (Ollama) or pc (llama-swap) (default: as at the last start, else the one that answers)"
     )
     starter.add_argument(
         "--local-port", type=int, metavar="PORT",
         help="where Ollama or llama-swap listens on 127.0.0.1 (default: 11434 for laptop, 8080 for pc)",
     )
-    actions.add_parser("stop", help="stop the gateway and its whole process group")
+    actions.add_parser("stop", help="stop the gateway and its whole process group; it stays stopped until `start`")
     checker = actions.add_parser("status", help="exit 0 when running and healthy, 1 otherwise")
     checker.add_argument("--json", action="store_true", help="print machine-readable output")
 
@@ -49,15 +51,19 @@ def run(args: argparse.Namespace, home: Path, open_store: Callable[[Path], Secre
                 print("not running")
             return 0 if state.running and state.healthy else FAILURE_EXIT_CODE
         if args.gateway_command == "stop":
-            print("stopped" if stop(home) else "not running")
+            is_stopped = stop(home)
+            mark_stopped(home, True)
+            print("stopped" if is_stopped else "not running")
             return 0
         store = cache(lambda: open_store(home))  # opened only when a model needs an API key
+        profile, local_port = choose_options(home, args.profile, args.local_port)
         state, rendered = start(
-            home, load_models(home), args.profile, lambda name: get_secret(store(), name), local_port=args.local_port
+            home, load_models(home), profile, lambda name: get_secret(store(), name), local_port=local_port
         )
+        mark_stopped(home, False)
         for reason in rendered.skipped:
             print(f"warning: skipped {reason}", file=sys.stderr)
-        print(f"gateway running on 127.0.0.1:{state.port} (pid {state.pid}), profile {args.profile}, "
+        print(f"gateway running on 127.0.0.1:{state.port} (pid {state.pid}), profile {profile}, "
               f"{len(rendered.config['model_list'])} models")
         return 0
     except (GatewayError, CatalogError, SecretsError, ManifestError, OSError) as exc:

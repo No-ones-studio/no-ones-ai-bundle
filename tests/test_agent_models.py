@@ -12,6 +12,7 @@ from unittest import mock
 
 from helpers_routing import model
 from notostack.agent_models import CODEX_PROFILE, HERMES_PLUGIN, codex_profile, gateway_models, hermes_plugin
+from notostack.gateway import GatewayError
 from notostack.manifest import read_manifest
 from test_agents import SOUL, AgentSandbox
 from test_setup import OFFERS_GATEWAY
@@ -24,11 +25,11 @@ AWKWARD_HOME = Path('/tmp/a "b" \\ é')
 
 
 class ContentTests(unittest.TestCase):
-    def test_only_gateway_models_with_room_are_offered_local_ones_first(self):
+    def test_only_gateway_models_with_room_are_offered_the_one_that_tries_them_all_first(self):
         catalog = [model("free", "free", provider="litellm"), model("small", "local", 32000, provider="litellm"),
                    model("big", "local", 64000, provider="litellm"), model("direct", "local", provider="ollama"),
                    model("haiku", "haiku", provider="anthropic")]
-        self.assertEqual([m.id for m in gateway_models(catalog)], ["big", "notostack-free", "free"])
+        self.assertEqual([m.id for m in gateway_models(catalog)], ["notostack-auto", "big", "notostack-free", "free"])
 
     @unittest.skipIf(sys.version_info < (3, 11), "tomllib came with Python 3.11")
     def test_the_codex_profile_is_valid_toml_with_no_key_in_it(self):
@@ -44,7 +45,7 @@ class ContentTests(unittest.TestCase):
                          ["/py", "-I", "-m", "notostack.gateway_key", "--home", str(AWKWARD_HOME)])
 
     def test_the_hermes_plugin_is_valid_python_that_asks_for_the_key(self):
-        text = hermes_plugin(AWKWARD_HOME, model("big", "local"), "/py")
+        text = hermes_plugin(AWKWARD_HOME, [model("big", "local")], "/py")
         lists = [ast.literal_eval(node) for node in ast.walk(ast.parse(text)) if isinstance(node, ast.List)]
         self.assertEqual(lists, [["/py", "-I", "-m", "notostack.gateway_key", "--home", str(AWKWARD_HOME)]])
         self.assertNotIn("sk-", text)
@@ -68,7 +69,7 @@ class HermesPluginTests(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         os.environ.pop("NOTOSTACK_GATEWAY_KEY", None)
-        exec(compile(hermes_plugin(Path("/h"), model("big", "local"), "/py"), "plugin", "exec"), {})
+        exec(compile(hermes_plugin(Path("/h"), [model("big", "local")], "/py"), "plugin", "exec"), {})
         return registered[0]
 
     class OldProfile:
@@ -125,13 +126,26 @@ class AgentModelsItemTests(ItemSandbox):
     def test_the_round_trip_restores_every_file(self):
         before = self.snapshot()
         self.install(*self.ONLY)
-        self.assertIn('model = "big"', (self.codex / CODEX_PROFILE).read_text(encoding="utf-8"))
+        self.assertIn('model = "notostack-auto"', (self.codex / CODEX_PROFILE).read_text(encoding="utf-8"))
         self.assertIn('"big"', (self.hermes / HERMES_PLUGIN / "__init__.py").read_text(encoding="utf-8"))
         cache = self.hermes / HERMES_PLUGIN / "__pycache__"
         cache.mkdir()
         (cache / "x.pyc").write_bytes(b"")
         self.uninstall()
         self.assertEqual(self.snapshot(), before)
+
+    def test_an_installed_gateway_is_started_and_a_failure_keeps_the_rest(self):
+        with mock.patch("notostack.setup_cli.gateway.is_installed", lambda home: True), \
+                mock.patch("notostack.setup_cli.bring_up", return_value="started the gateway") as bring_up:
+            self.assertIn("will be started", self.run_cli("install", "--dry-run", *self.ONLY)[1])
+            bring_up.assert_not_called()
+            self.assertIn("applied: started the gateway", self.install(*self.ONLY))
+            self.uninstall()
+            bring_up.side_effect = GatewayError("port 4000 is in use")
+            code, _, err = self.run_cli("install", "--yes", *self.ONLY)
+        self.assertEqual(code, 0)
+        self.assertIn("port 4000 is in use", err)
+        self.assertTrue((self.codex / CODEX_PROFILE).exists())
 
     def test_uninstall_keeps_another_provider_plugin(self):
         other = self.hermes / HERMES_PLUGIN.parent / "mine" / "plugin.yaml"

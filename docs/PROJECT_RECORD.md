@@ -159,7 +159,7 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 |---|---|---|---|
 | Codex CLI integration | Phase 1.x. Smallest free allowance. | Deferred, after V1. | locked; roadmap 1.x |
 | CLI-Anything skill | Phase 1.x. | Deferred, after V1. | roadmap 1.x |
-| Output-prose layer (Caveman, Ponytail) | Phase 1.x. | Deferred, after V1. | roadmap 1.x |
+| Output-prose layer (Caveman, Ponytail) | Phase 1.x. | Built after v0.11.1, as the install items `ponytail` and `caveman`. | roadmap 1.x; 2026-12-25 |
 | Sub-agents with their own context | Phase 1.x. CLI first in V1. | Deferred. | locked |
 | Symlinked shared rules | Generated copies are simpler for V1. | Deferred, after V1. | 2026-12-03, bh |
 | Codex or AGENTS.md shared-rules target | Only the Claude Code target was in V1. | Built after v0.9.7: `--agent codex` and `--agent hermes`. | 2026-12-03, bh; 2026-12-24, hh |

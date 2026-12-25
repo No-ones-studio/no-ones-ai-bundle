@@ -32,6 +32,7 @@ from notostack.fileio import make_private_dir
 from notostack.free_tier import current_project, is_allowed
 from notostack.gateway import GatewayError
 from notostack.gateway_key import PROJECT_ENV
+from notostack.gateway_resume import resume
 from notostack.ledger import LEDGER_FILENAME, LedgerTooNew, load_ledger, record, remaining, warn_stderr
 from notostack.manifest import ManifestError, read_manifest
 
@@ -175,20 +176,20 @@ def ask_claude(task: str, cwd: Path, write: bool, model: str | None, timeout: fl
 
 
 def pick_gateway_model(home: Path, project: Path, now: float, wanted: str | None = None) -> Model | None:
-    """The first local gateway model with budget left, else the rotating free one where allowed; or the one ``wanted``.
+    """The rotating free model where allowed, else the first local gateway model with budget left; or the one ``wanted``.
     None: Hermes uses its own providers."""
     recorded = {block.path for block in read_manifest(home).blocks if block.block_id == GATEWAY_MODELS_BLOCK}
     plugin = AGENTS[HERMES].root() / HERMES_PLUGIN / "__init__.py"
-    if str(plugin) not in recorded or not gateway.is_supported() or not gateway.status(home).healthy:
+    if str(plugin) not in recorded or not gateway.is_supported() or not resume(home).healthy:
         return None
     if wanted:  # the gateway itself refuses a free model in a project that is not listed
         return next((model for model in gateway_models(load_models(home)) if model.id == wanted), None)
     ledger = load_ledger(home / LEDGER_FILENAME)
     is_free_allowed = is_allowed(home, project, warn_stderr)
-    return next((
-        model for model in gateway_models(load_models(home))
-        if (model.tier == LOCAL_TIER or is_free_allowed) and remaining(ledger, model, now).usable
-    ), None)
+    models = [model for model in gateway_models(load_models(home)) if model.id != gateway.AUTO_MODEL]
+    free = [model for model in models if model.tier != LOCAL_TIER] if is_free_allowed else []
+    local = [model for model in models if model.tier == LOCAL_TIER]
+    return next((model for model in (*free, *local) if remaining(ledger, model, now).usable), None)
 
 
 def _hermes_usage(path: Path) -> tuple[str, int, int, bool]:
@@ -390,7 +391,7 @@ def delegate(
                 text = ask_hermes(asked, cwd, project, usage, tools, model, routed, timeout)
             finally:
                 ran, tokens, requests, _ = _hermes_usage(usage)
-                if routed and routed.id == gateway.ROTATING_MODEL:
+                if routed and routed.id in (gateway.ROTATING_MODEL, gateway.AUTO_MODEL):
                     answered = _count_rotated(home, catalog, before, tokens, clock) or answered
                 elif routed and requests:
                     _count(home, catalog, routed.id, requests, Completion("", ran, tokens), clock)

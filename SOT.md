@@ -102,7 +102,7 @@ The current test count is in the snapshot line at the top. At v0.9.0: 459 locall
 | `notostack delegate --to claude-code\|hermes [--write] [--shell] [--model M] [--timeout S] [--json] TASK` | Runs the other agent on a throwaway copy of the repository. Changes come back as a patch, never applied. Exit 1 on failure, 2 on usage or when nested. |
 | `notostack run --task-type T [--size N] [--json] PROMPT` | Routes, calls the model through its provider adapter, records the call in the ledger (through `ledger.record`, the only write path), escalates one tier on failure, at most 3 tiers; tries the other free models first (5.2). `-` reads the prompt from stdin. Prints the model that actually ran and, for a Claude tier, `total_cost_usd` as a list-price estimate. |
 | `doctor`, `consent`, `version` | Phase 0. |
-| `notostack install [--dry-run] [--yes] [--agent AGENT]... [--only ITEM]... [--accept-license TOOL]...` | In a terminal: a menu of agents, a menu of items, one plan with a diff per item, one question, then each license (DECISIONS hj). Ends with the doctor checks when something was applied. `--agent` limits it to `claude-code`, `codex` or `hermes` (default: ask among those found; with `--yes` Claude Code if found, otherwise all found); `--only` limits it to `hook`, `rules`, `gateway`, `handoff`, `ccusage`, `agent-models` or `cooperate` (the last two are never part of a plain `--yes`). Hook group in `settings.json`, `routing` block in each agent's instructions file (hook and handoff are Claude Code only), gateway only with `--accept-license litellm` (not on Windows), idle handoff preselected in the menu, installed after its license question or with `--accept-license auto-handoff` (5.4c), ccusage only with `--accept-license ccusage` (hl). Exit 0 done, up to date or dry run; 1 refused, failed or all declined; 2 unknown tool. |
+| `notostack install [--dry-run] [--yes] [--agent AGENT]... [--only ITEM]... [--accept-license TOOL]...` | In a terminal: a menu of agents, a menu of items, one plan with a diff per item, one question, then each license (DECISIONS hj). Ends with the doctor checks when something was applied. `--agent` limits it to `claude-code`, `codex` or `hermes` (default: ask among those found; with `--yes` Claude Code if found, otherwise all found); `--only` limits it to `hook`, `rules`, `gateway`, `handoff`, `ccusage`, `agent-models`, `cooperate`, `ponytail`, `caveman` or `handoff-skill` (the last five are never part of a plain `--yes`; the menu preselects them where they can work). Hook group in `settings.json`, `routing` block in each agent's instructions file (hook and handoff are Claude Code only), gateway only with `--accept-license litellm` (not on Windows), idle handoff preselected in the menu, installed after its license question or with `--accept-license auto-handoff` (5.4c), ccusage only with `--accept-license ccusage` (hl). Exit 0 done, up to date or dry run; 1 refused, failed or all declined; 2 unknown tool. |
 | `notostack uninstall [--dry-run] [--yes] [--purge-secrets]` | Reverse of the manifest: gateway, handoff, block, hook, then secrets only with `--purge-secrets`; deletes an empty manifest and `<home>`; asks once. `--dry-run` shows the diffs. A recorded item that is gone is a warning. |
 | `notostack report [--days N] [--baseline TIER] [--json]` | Read-only. Claude Code usage from its transcripts, hook decisions matched to their subagents, and the ledger, at list price. Exit 0; 1 on a broken catalog or a newer ledger. |
 
@@ -154,9 +154,11 @@ Ties follow catalog order; in tier `free` the least recently used model (`update
 
 ### 5.4d Other agents on the gateway, and cooperation (2026-12-24, v0.11.0)
 
-- `agent_models.py` writes files only notostack owns (a Codex profile, a Hermes provider plugin). The user's TOML and YAML are never opened. No key is in them: both run `gateway_key.py` at each start (Hermes newer than 0.19: for each session, in its directory).
+- `agent_models.py` writes files only notostack owns (a Codex profile, a Hermes provider plugin). The user's TOML and YAML are never opened by notostack; a Hermes without a provider gets `notostack` as its default through `hermes config`, and `uninstall` restores it (owner, 2026-12-25). No key is in them: both run `gateway_key.py` at each start (Hermes newer than 0.19: for each session, in its directory).
 - Two gateway keys: `master.key` opens every model, `local.key` only the local ones. An agent gets the master key only in a project listed in `free_tier.json`. `Guard` in `gateway_launcher.py` enforces it.
 - Rotation (owner, 2026-12-24: keep models that fail, and try them again): `notostack-free` is the gateway's own model id. There a failed free model rests 5 min to 6 h; `run` rotates by the ledger (5.2).
+- `notostack-auto` (not released): free models where the project is listed, then local; elsewhere local only. `gateway_resume.py` (not released) starts the gateway at the end of an install and when an agent needs it, unless the user stopped it.
+- `skills.py` (not released; owner asked for these tools on Hermes, 2026-12-25): Ponytail, Caveman and the handoff skill for Claude Code and Hermes, each pinned to a commit, with its own license question.
 - `delegate.py`: the other agent works in a detached worktree; the result is a report and, with `--write`, a patch that is never applied. No nesting (`NOTOSTACK_DELEGATED`). Claude Code runs under the user's own login, never through the gateway. Hermes newer than 0.19 runs in a temporary home of its own, never on the user's background process, and is refused without the gateway.
 - Run with the real programs on Linux only: with a stand-in model server, and once or twice each with real models on one-line bugs (README, status).
 
@@ -206,6 +208,8 @@ The CLI rejects unknown task type and negative size at argument parsing (exit 2)
 | `free_tier.py` | The allow list for free models: `is_allowed`, `current_project`, `allow_project`. |
 | `keys_cli.py`, `delegate.py` | The `keys` and `delegate` commands. |
 | `agent_models.py`, `gateway_key.py` | Gateway models in Codex CLI and Hermes; the key they ask for. |
+| `gateway_resume.py` | Starting the gateway without being asked. |
+| `skills.py` | Ponytail, Caveman and the handoff skill. |
 | `ollama.py` | `checked`, `configured_window`, `loaded_models`, `fetch_json`, `OllamaError`. |
 | `runner.py` | `run_task`, `RunResult`, `Attempt`, `TaskFailed`, `estimate_tokens`. |
 | `secretstore.py` | `open_store`, `select_backend`, `open_file_backend`, `set_secret`, `get_secret`, `delete_secret`, `list_secrets`, `default_passphrase`, `SecretsError`. |
@@ -255,7 +259,7 @@ Done when: a task routed to a local model returns a result, the ledger records i
 
 ### Phase 1.x: after V1
 
-Codex CLI integration beyond the rules block, CLI-Anything skill, output-prose layer (Caveman, Ponytail), sub-agents with own context, symlinked shared rules, more gateways and local servers, more code-navigation and memory tools. (ccusage: built after v0.9.7, DECISIONS hl.)
+Codex CLI integration beyond the rules block, CLI-Anything skill, sub-agents with own context, symlinked shared rules, more gateways and local servers, more code-navigation and memory tools. (ccusage: built after v0.9.7, DECISIONS hl. Output-prose layer, Caveman and Ponytail: built after v0.11.1.)
 
 ## 8. Open items
 

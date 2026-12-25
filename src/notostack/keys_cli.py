@@ -21,6 +21,7 @@ from notostack.consent import is_accepted_answer
 from notostack.fileio import atomic_write_text, make_private_dir
 from notostack.free_tier import FREE_TIER_FILENAME, allow_project, current_project, is_allowed
 from notostack.gateway import PROFILES, GatewayError
+from notostack.gateway_resume import choose_options, mark_stopped
 from notostack.ledger import LEDGER_FILENAME, LedgerTooNew, record, warn_stderr
 from notostack.manifest import ManifestError, read_manifest
 from notostack.menu import choose
@@ -82,8 +83,8 @@ def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser
                         help="send one short request to each free model of the running gateway, and exit")
     parser.add_argument("--list", action="store_true", help="show the providers, their limits and links, and exit")
     parser.add_argument(
-        "--profile", choices=PROFILES, default=PROFILES[0],
-        help="for the test at the end: local models from laptop (Ollama) or pc (llama-swap)",
+        "--profile", choices=PROFILES,
+        help="for the test at the end: local models from laptop (Ollama) or pc (llama-swap); default as for `gateway start`",
     )
     parser.add_argument("--local-port", type=int, metavar="PORT", help="as for `notostack gateway start`")
 
@@ -151,13 +152,13 @@ def _test(ctx: "Context", home: Path, ids: Sequence[str]) -> bool:
 
 
 def _offer_test(ctx: "Context", args: argparse.Namespace, home: Path, ready: Sequence[FreeProvider]) -> bool:
-    start = f"notostack gateway start --profile {args.profile}" + (
-        f" --local-port {args.local_port}" if args.local_port else "")
     if not gateway.is_supported() or not gateway.is_installed(home):
         print("\nThe models need the gateway: notostack install --only gateway (Linux and macOS)")
         return True
+    profile, local_port = choose_options(home, args.profile, args.local_port)
+    start = f"notostack gateway start --profile {profile}" + (f" --local-port {local_port}" if local_port else "")
     is_running = gateway.status(home).running
-    print(f"\nA test {'restarts' if is_running else 'starts'} the gateway (profile {args.profile}) and sends "
+    print(f"\nA test {'restarts' if is_running else 'starts'} the gateway (profile {profile}) and sends "
           f"{TEST_PROMPT!r} once to each of: {', '.join(p.model['id'] for p in ready)}")
     if not _yes(ctx, "Run the test?"):
         print(f"to use the models, {'stop and start' if is_running else 'start'} the gateway: {start}")
@@ -165,8 +166,9 @@ def _offer_test(ctx: "Context", args: argparse.Namespace, home: Path, ready: Seq
     if is_running:
         gateway.stop(home)
     store = cache(lambda: ctx.secret_store(home))
-    gateway.start(home, load_models(home), args.profile, lambda name: get_secret(store(), name),
-                  local_port=args.local_port)
+    gateway.start(home, load_models(home), profile, lambda name: get_secret(store(), name),
+                  local_port=local_port)
+    mark_stopped(home, False)
     return _test(ctx, home, [provider.model["id"] for provider in ready])
 
 

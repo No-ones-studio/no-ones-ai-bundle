@@ -208,11 +208,11 @@ class DefaultInstallTests(HandoffSandbox):
     def install_with_enter(self, *answers):
         with mock.patch("notostack.setup_cli.GATEWAY_SUPPORTED", False), \
                 mock.patch("notostack.handoff.has_claude_command", lambda: True):
-            return self.run_cli("install", tty=True, answers=("", *answers))
+            return self.run_cli("install", tty=True, answers=("", *answers, *(("n", "n") if answers else ())))
 
     def test_enter_sets_up_the_handoff_with_the_hook_and_the_rules(self):
         code, out, _ = self.install_with_enter("y", "y")
-        self.assertIn("[1 2 3]", self.asked[0])
+        self.assertIn("[1 2 3 4 5]", self.asked[0])
         self.assertIn("License: MIT", out)
         manifest = read_manifest(self.home)
         self.assertEqual((code, len(manifest.hooks), len(manifest.blocks)), (0, 1, 1))
@@ -223,9 +223,8 @@ class DefaultInstallTests(HandoffSandbox):
         self.settings.write_text(json.dumps({"model": "sonnet"}, indent=2) + "\n", encoding="utf-8")
         self.install_with_enter("y", "y")
         before = self.snapshot()
-        code, out, _ = self.install_with_enter()  # the menu only
-        self.assertEqual((code, len(self.asked), self.snapshot()), (0, 1, before))
-        self.assertIn("nothing to change", out)
+        self.install_with_enter("y")
+        self.assertEqual(self.snapshot(), before)
 
     def test_declining_the_license_keeps_the_hook_and_the_rules(self):
         code, _, _ = self.install_with_enter("y", "n")

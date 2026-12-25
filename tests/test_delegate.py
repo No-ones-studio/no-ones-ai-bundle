@@ -164,8 +164,8 @@ class AgentTests(DelegateSandbox):
         plugin = self.root / "h" / HERMES_PLUGIN / "__init__.py"
         os.environ["HERMES_HOME"] = str(self.root / "h")
         update_manifest(self.home, lambda m: delegate_replace(m, OwnedBlock(str(plugin), BLOCK_ID, True)))
-        for name, value in {"is_supported": lambda: True, "status": lambda home: Status(True, True, 1, 4000)}.items():
-            patch = mock.patch(f"notostack.delegate.gateway.{name}", value)
+        for name, value in {"gateway.is_supported": lambda: True, "resume": lambda home: Status(True, True, 1, 4000)}.items():
+            patch = mock.patch(f"notostack.delegate.{name}", value)
             patch.start()
             self.addCleanup(patch.stop)
 

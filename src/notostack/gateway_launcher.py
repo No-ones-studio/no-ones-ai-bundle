@@ -11,7 +11,8 @@ these and rerunning the live handoff check.
 Around the app sits ``Guard``. The gateway has two keys: the master key, and a local key that opens
 the local models only. An agent working in a project that is not listed for free models gets the
 local key, so its code cannot reach a free API. It also serves one model of its own, which stands for
-whichever free model works (``Rotation``).
+whichever free model works (``Rotation``), and one that tries the local models after those. With the local key the
+second one is the local models alone.
 """
 
 import asyncio
@@ -94,7 +95,8 @@ class Guard:
     """ASGI wrapper: lists the models with their context windows, holds the local key to the local models, and
     passes a request for the rotating model on to the first free model that answers."""
 
-    def __init__(self, app, master_key, local_key, models, rotating, rotation, answer_seconds=ANSWER_SECONDS):
+    def __init__(self, app, master_key, local_key, models, rotating, rotation, answer_seconds=ANSWER_SECONDS,
+                 auto=None, auto_local=()):
         self._app = app
         self._master = master_key.encode()
         self._local = local_key.encode()
@@ -104,6 +106,8 @@ class Guard:
         self._rotating = rotating
         self._rotation = rotation
         self._answer_seconds = answer_seconds
+        self._auto = auto
+        self._auto_local = list(auto_local)
 
     async def __call__(self, scope, receive, send):
         key = self._key(scope)
@@ -132,16 +136,19 @@ class Guard:
         scope = {**scope, "headers": [*headers, (b"authorization", b"Bearer " + self._master)]}
         model = data.get("model") if isinstance(data, dict) else None
         if model == self._rotating:
-            return await self._rotate(scope, receive, send, data)
+            return await self._rotate(scope, receive, send, data, self._rotation.order())
+        if model is not None and model == self._auto:
+            free = [] if is_local else self._rotation.order()
+            return await self._rotate(scope, receive, send, data, [*free, *self._auto_local])
         attempt = Attempt(self._app, scope, receive, send, body, None)
         await attempt.run()
         if isinstance(model, str) and model in self._ids and attempt.status is not None:
             self._rotation.note(model, attempt.status, attempt.retry_after())
 
-    async def _rotate(self, scope, receive, send, data):
+    async def _rotate(self, scope, receive, send, data, order):
         first = None
         headers = [pair for pair in scope["headers"] if pair[0].lower() != b"content-length"]
-        for model_id in self._rotation.order():
+        for model_id in order:
             body = json.dumps({**data, "model": model_id}).encode()
             sized = {**scope, "headers": [*headers, (b"content-length", str(len(body)).encode())]}
             attempt = Attempt(self._app, sized, receive, send, body, self._answer_seconds)
@@ -152,12 +159,12 @@ class Guard:
             if attempt.status == CLIENT_GONE:
                 first = attempt
                 break
-            print(f"{model_id} failed (HTTP {attempt.status}); trying the next free model", file=sys.stderr)
+            print(f"{model_id} failed (HTTP {attempt.status}); trying the next model", file=sys.stderr)
             first = first or attempt
         for message in first.held if first and first.held else ():
             await send(message)
         if not first or not first.held:
-            await _reply(send, 503, {"error": {"message": "no free model answered", "type": "notostack", "code": "503"}})
+            await _reply(send, 503, {"error": {"message": "no model answered", "type": "notostack", "code": "503"}})
 
     @staticmethod
     def _key(scope):
@@ -286,7 +293,8 @@ def main(descriptor: int) -> None:
         _fail(f"LiteLLM {LITELLM_VERSION} internals are missing ({exc}); reinstall the gateway")
     guard = json.loads(os.environ.pop(GUARD_ENV))
     rotation = Rotation(guard["rotate"], guard["state"])
-    app = Guard(app, os.environ["LITELLM_MASTER_KEY"], guard["local_key"], guard["models"], guard["rotating"], rotation)
+    app = Guard(app, os.environ["LITELLM_MASTER_KEY"], guard["local_key"], guard["models"], guard["rotating"], rotation,
+                auto=guard["auto"], auto_local=guard["auto_local"])
     try:
         server(config(app)).run(sockets=[listener])
     finally:
