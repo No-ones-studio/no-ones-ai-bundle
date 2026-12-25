@@ -50,6 +50,7 @@ DEFAULT_FILENAME = "hermes-default.json"
 DEFAULT_KEYS = ("model.provider", "model.default", "model.base_url")
 BACKEND_KEY, NO_BACKEND = "delegation.backend", "default"  # Hermes 0.22.5 and newer has it, an older one prints nothing
 SUBAGENT_KEYS = ("delegation.provider", "delegation.model")  # unset: a subagent runs on the model of its parent
+SHORTENING_KEY = "compression.prepare_ahead"  # Hermes 1.1.1 ends its turn when a request outgrows the model meanwhile
 NO_PROVIDER = (None, "auto")  # what Hermes has until its user picks one
 HERMES_TIMEOUT_SECONDS = 120
 
@@ -331,7 +332,7 @@ def _set(key: str, value: str | None) -> None:
 
 
 def _current() -> dict[str, str | None]:
-    return {key: _hermes("get", key) or None for key in (*DEFAULT_KEYS, *SUBAGENT_KEYS, BACKEND_KEY)}
+    return {key: _hermes("get", key) or None for key in (*DEFAULT_KEYS, *SUBAGENT_KEYS, BACKEND_KEY, SHORTENING_KEY)}
 
 
 def _saved_default(home: Path) -> dict | None:
@@ -343,8 +344,10 @@ def plan_default(home: Path, catalog: Sequence[Model]) -> tuple[dict[str, str | 
     """Hermes's default model settings before and after, or None when its user has chosen a provider or a model."""
     before, saved, settings = _current(), _saved_default(home), read(home)
     wanted = {"model.provider": PROVIDER, "model.default": gateway_models(catalog, settings)[0].id, "model.base_url": None,
-              BACKEND_KEY: before[BACKEND_KEY]}
+              BACKEND_KEY: before[BACKEND_KEY], SHORTENING_KEY: before[SHORTENING_KEY]}
     is_ours = saved is not None and before["model.provider"] == PROVIDER and before["model.default"] == saved["set"]
+    if before[SHORTENING_KEY] == "true" and not (is_ours and SHORTENING_KEY in saved["before"]):  # not switched on again
+        wanted[SHORTENING_KEY] = "false"
     helper, subagents = helper_model(catalog, settings["helpers"]), [before[key] for key in SUBAGENT_KEYS]
     if helper and subagents in ([None, None], [PROVIDER, HELPER_MODEL]):
         wanted |= {"delegation.provider": PROVIDER, "delegation.model": helper.id}
@@ -364,7 +367,7 @@ def set_default(home: Path, catalog: Sequence[Model]) -> None:
     saved = _saved_default(home)
     kept = {**before, **saved["before"]} if saved and before["model.provider"] == PROVIDER else before
     atomic_write_text(home / DEFAULT_FILENAME, json.dumps({"set": after["model.default"], "before": kept}, indent=2) + "\n")
-    for key in ("model.provider", "model.default", *SUBAGENT_KEYS):
+    for key in ("model.provider", "model.default", *SUBAGENT_KEYS, SHORTENING_KEY):
         if before[key] != after[key]:
             _set(key, after[key])
     if after[BACKEND_KEY] != before[BACKEND_KEY]:
@@ -395,6 +398,8 @@ def restore_default(home: Path) -> list[str]:
                 _set(key, saved["before"][key])
             if _hermes("get", BACKEND_KEY) == PROVIDER:
                 _set_choice(False)
+            if saved["before"].get(SHORTENING_KEY) == "true" and _hermes("get", SHORTENING_KEY) == "false":
+                _set(SHORTENING_KEY, None)
             if [_hermes("get", key) for key in SUBAGENT_KEYS] == [PROVIDER, HELPER_MODEL]:
                 for key in SUBAGENT_KEYS:
                     _set(key, None)

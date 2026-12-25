@@ -45,7 +45,7 @@ class RotationTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.home = Path(directory.name)
         gateway_dir(self.home).mkdir()
-        self.now, self.asked, self.replies, self.delay = 1000.0, [], {}, 0
+        self.now, self.asked, self.replies, self.delay, self.errors = 1000.0, [], {}, 0, {}
         self.guard = guard(self.app, ("a", "b", "c"), str(gateway_dir(self.home) / gateway.ROTATION_FILENAME),
                            lambda: self.now, 0.2)
 
@@ -62,7 +62,8 @@ class RotationTests(unittest.TestCase):
             raise RuntimeError("upstream")
         headers = [(b"Retry-After", b"7")] if status == 429 else []
         await send({"type": "http.response.start", "status": status, "headers": headers})
-        await send({"type": "http.response.body", "body": f"{name} ".encode(), "more_body": True})
+        said = self.errors.get(name, f"{name} ") if status != 200 else f"{name} "
+        await send({"type": "http.response.body", "body": said.encode(), "more_body": True})
         await send({"type": "http.response.body", "body": b"end"})
 
     def ask(self, model="notostack-free", key=MASTER, **more):
@@ -121,6 +122,22 @@ class RotationTests(unittest.TestCase):
             self.assertEqual(self.health()["b"].retry_at, 1007.0)
             self.ask()
         self.assertEqual(self.asked, ["b", "c", "a"])
+
+    def test_a_days_limit_rests_the_model_until_it_ends(self):
+        self.replies, self.errors = {"a": 429}, {"a": json.dumps({"error": {"message": '{"retryDelay": "52000s"}'}})}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(self.ask(), (200, b"b end"))
+        self.assertEqual({name: health.retry_at for name, health in self.health().items()}, {"a": 53000.0, "b": 0})
+
+    def test_a_limit_for_all_free_models_of_a_provider_rests_them_all(self):
+        self.guard._rotation._facts = {"a": {"provider": "one"}, "b": {"provider": "one"}, "c": {"provider": "two"}}
+        reset = str(int((time.time() + 7200) * 1000))
+        limit = {"message": "Rate limit exceeded: free-models-per-day", "metadata": {"headers": {"X-RateLimit-Reset": reset}}}
+        self.replies, self.errors = {"a": 429}, {"a": json.dumps({"error": {"message": json.dumps(limit)}})}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual((self.ask(), self.asked), ((200, b"c end"), ["a", "c"]))
+        for name in "ab":
+            self.assertAlmostEqual(self.health()[name].retry_at, self.now + 7200, delta=5)
 
     def test_a_bad_request_rests_nobody(self):
         self.replies = {"a": 400, "b": 400, "c": 400}

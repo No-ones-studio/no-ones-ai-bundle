@@ -14,6 +14,8 @@
 - Work is spread over the providers: a conversation keeps its model, and tasks that run side by side get different providers. The best models of the last check come first.
 - Hermes's agent picks a model for each subagent (`run_on` in `delegate_task`, Hermes 0.22.5 or newer) from the list with test results. If that model fails, another one steps in.
 - An answer of a free model that does not end is cut after 5 minutes, and the model rests.
+- A model whose daily limit is used up rests until the time its provider gives, and OpenRouter's shared daily limit rests all its free models. Before, each was asked again many times a day.
+- `install` turns off Hermes's shortening of a conversation in the background (`compression.prepare_ahead`) when it sets Hermes's default model; `uninstall` turns it on again. With Hermes 1.1.1 and a model with a 64k window, a run could end in the middle of its work with "Context compression is already running". Hermes still shortens a long conversation, but waits for it.
 - The notes for Claude Code and Hermes say to work on a separate part while another agent has a task.
 - `notostack models` says why a model did not pass (busy, no answer, HTTP 404), a model that never stops cannot hold up the check, and models under 8 billion parameters are used last.
 - `notostack keys` adds several models per provider when its list names them.

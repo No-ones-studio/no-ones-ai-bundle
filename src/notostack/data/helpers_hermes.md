@@ -1,8 +1,9 @@
 ## Subagents on smaller models (notostack)
 
 `delegate_task` runs its subagents on a smaller model that costs nothing. When a task has two or more parts that do
-not depend on each other, hand them out in one call without asking the user: a module with its tests, a search, a
-summary, a document. Keep the plan, the interfaces between the parts and the last test run here.
+not depend on each other, hand them out without asking the user: a module with its tests, a search, a summary, a
+document. Put them all in the `tasks` of one `delegate_task` call, because a second call waits for the first.
+Keep the plan, the interfaces between the parts and the last test run here.
 
 A small model needs exact instructions. Every entry of `tasks` has a `goal` and a `context`, both full sentences, and
 no `output_schema`. Together they state the absolute path of the project folder (a subagent does not know it and may
