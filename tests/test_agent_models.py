@@ -29,7 +29,8 @@ class ContentTests(unittest.TestCase):
         catalog = [model("free", "free", provider="litellm"), model("small", "local", 32000, provider="litellm"),
                    model("big", "local", 64000, provider="litellm"), model("direct", "local", provider="ollama"),
                    model("haiku", "haiku", provider="anthropic")]
-        self.assertEqual([m.id for m in gateway_models(catalog)], ["notostack-auto", "big", "notostack-free", "free"])
+        self.assertEqual([m.id for m in gateway_models(catalog)], [
+            "notostack-auto", "big", "notostack-free", "free", "notostack-helper"])
 
     @unittest.skipIf(sys.version_info < (3, 11), "tomllib came with Python 3.11")
     def test_the_codex_profile_is_valid_toml_with_no_key_in_it(self):

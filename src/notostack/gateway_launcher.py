@@ -96,7 +96,7 @@ class Guard:
     passes a request for the rotating model on to the first free model that answers."""
 
     def __init__(self, app, master_key, local_key, models, rotating, rotation, answer_seconds=ANSWER_SECONDS,
-                 auto=None, auto_local=()):
+                 auto=None, auto_local=(), helper=None):
         self._app = app
         self._master = master_key.encode()
         self._local = local_key.encode()
@@ -108,6 +108,7 @@ class Guard:
         self._answer_seconds = answer_seconds
         self._auto = auto
         self._auto_local = list(auto_local)
+        self._helper = helper
 
     async def __call__(self, scope, receive, send):
         key = self._key(scope)
@@ -137,9 +138,10 @@ class Guard:
         model = data.get("model") if isinstance(data, dict) else None
         if model == self._rotating:
             return await self._rotate(scope, receive, send, data, self._rotation.order())
-        if model is not None and model == self._auto:
+        if model is not None and model in (self._auto, self._helper):
             free = [] if is_local else self._rotation.order()
-            return await self._rotate(scope, receive, send, data, [*free, *self._auto_local])
+            both = [*free, *self._auto_local] if model == self._auto else [*self._auto_local, *free]
+            return await self._rotate(scope, receive, send, data, both)
         attempt = Attempt(self._app, scope, receive, send, body, None)
         await attempt.run()
         if isinstance(model, str) and model in self._ids and attempt.status is not None:
@@ -294,7 +296,7 @@ def main(descriptor: int) -> None:
     guard = json.loads(os.environ.pop(GUARD_ENV))
     rotation = Rotation(guard["rotate"], guard["state"])
     app = Guard(app, os.environ["LITELLM_MASTER_KEY"], guard["local_key"], guard["models"], guard["rotating"], rotation,
-                auto=guard["auto"], auto_local=guard["auto_local"])
+                auto=guard["auto"], auto_local=guard["auto_local"], helper=guard["helper"])
     try:
         server(config(app)).run(sockets=[listener])
     finally:

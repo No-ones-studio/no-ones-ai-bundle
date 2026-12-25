@@ -26,7 +26,9 @@ BLOCK_ID = "routing"
 COOPERATION_BLOCK_ID = "cooperation"  # how Claude Code and Hermes hand work to each other
 COOPERATION_TEMPLATES = {CLAUDE_CODE: "cooperation_claude.md", HERMES: "cooperation_hermes.md"}
 CAVEMAN_BLOCK_ID = "caveman"  # Hermes has no start hook that would load the skill
-BLOCK_TEMPLATES = {COOPERATION_BLOCK_ID: COOPERATION_TEMPLATES, CAVEMAN_BLOCK_ID: {HERMES: "caveman_hermes.md"}}
+HELPERS_BLOCK_ID = "helpers"  # which work Hermes gives to subagents on its own, on a smaller model
+BLOCK_TEMPLATES = {COOPERATION_BLOCK_ID: COOPERATION_TEMPLATES, CAVEMAN_BLOCK_ID: {HERMES: "caveman_hermes.md"},
+                   HELPERS_BLOCK_ID: {HERMES: "helpers_hermes.md"}}
 CHEAP_TIERS = ("local", "free")
 NO_MODEL = "no model"  # shown for a rule no tier at or above its minimum can serve; names no tier
 

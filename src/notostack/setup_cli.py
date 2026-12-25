@@ -9,7 +9,7 @@ import argparse
 import difflib
 import os
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -20,7 +20,7 @@ from notostack.catalog import Model, load_models
 from notostack.consent import has_consent, is_accepted_answer, license_lines
 from notostack.delegate import DIRNAME as DELEGATE_DIRNAME
 from notostack.doctor import render_text, run_checks
-from notostack.gateway import GatewayError
+from notostack.gateway import HELPER_MODEL, GatewayError
 from notostack.gateway_resume import bring_up, is_outdated
 from notostack.hook_log import LOCK_FILENAME, LOG_FILENAME, ROTATED_FILENAME
 from notostack.ledger import LEDGER_FILENAME
@@ -203,7 +203,22 @@ def _plan_hermes_default(home: Path, root: Path, catalog: Sequence[Model]) -> li
         return []
     before, after = ("".join(f"{key}: {value}\n" for key, value in side.items() if value) for side in change)
     return [Item(f"{MODELS_ITEM} (Hermes's default, set with `hermes config`)", root / "config.yaml", before, after,
-                 lambda: agent_models.set_default(home, catalog))]
+                 lambda: agent_models.set_default(home, catalog)),
+            *_plan_helpers(home, root, change[1])]
+
+
+def _plan_helpers(home: Path, root: Path, settings: Mapping[str, str | None]) -> list[Item]:
+    """The note that makes Hermes use its subagents on its own, once they have the smaller model."""
+    if settings["delegation.model"] != HELPER_MODEL:
+        return []
+    block_id = shared_rules.HELPERS_BLOCK_ID
+    try:
+        path, before, after = shared_rules.plan(home, AGENTS[HERMES], root, block_id=block_id)
+    except shared_rules.SharedRulesError as exc:
+        print(f"note: Hermes gets no note about its subagents: {exc}")
+        return []
+    return [Item(f"{MODELS_ITEM} (Hermes's subagents)", path, before, after,
+                 lambda: shared_rules.install(home, {HERMES: root}, block_id))]
 
 
 def _plan_items(home: Path, claude: Path, wanted: frozenset[str], agents: tuple[Agent, ...]) -> list[Item]:

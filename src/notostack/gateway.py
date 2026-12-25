@@ -56,6 +56,8 @@ GUARD_ENV = "NOTOSTACK_GUARD"  # read by gateway_launcher.py
 ROTATION_FILENAME = "rotation.json"  # which free models work, written by gateway_launcher.Rotation
 ROTATING_MODEL = "notostack-free"  # the gateway's own model: whichever free model works
 AUTO_MODEL = "notostack-auto"  # the same, and the local models after it: the one that works in every project
+HELPER_MODEL = "notostack-helper"  # the local models first, then the free ones: for an agent's own subagents
+OWN_MODELS = (ROTATING_MODEL, AUTO_MODEL, HELPER_MODEL)
 AGENT_CONTEXT_TOKENS = 64_000  # Hermes refuses a smaller window, and Codex's own prompt is about 10,000 tokens
 START_TIMEOUT_SECONDS = 120.0
 STOP_TIMEOUT_SECONDS = 10.0
@@ -253,7 +255,7 @@ def render_config(
     for model in catalog:
         if model.provider != TOOL:
             continue
-        if model.id in (ROTATING_MODEL, AUTO_MODEL):
+        if model.id in OWN_MODELS:
             raise GatewayError(f"model {model.id!r}: this id is the gateway's own; rename the entry in models.json")
         if model.tier in CLAUDE_TIERS:
             raise GatewayError(f"model {model.id!r}: Claude tiers never go through the gateway (subscription OAuth)")
@@ -305,6 +307,13 @@ def auto_model(catalog: Sequence[Model]) -> Model | None:
                  context_tokens=_smallest_window(_agent_sized(catalog, FREE_TIER, LOCAL_TIER)))
 
 
+def helper_model(catalog: Sequence[Model]) -> Model | None:
+    """The same models the other way round, for an agent's own subagents: the local ones first, which cost nothing and
+    have no limit, then the free ones where they are allowed."""
+    auto = auto_model(catalog)
+    return replace(auto, id=HELPER_MODEL) if auto else None
+
+
 @dataclass(frozen=True)
 class Health:
     """How a model behaved since the gateway started."""
@@ -328,7 +337,7 @@ def served_models(catalog: Sequence[Model], rendered: GatewayConfig) -> list[dic
     """What the launcher needs to list the models and to keep the local key to the local ones."""
     names = {entry["model_name"] for entry in rendered.config["model_list"]}
     served = [model for model in catalog if model.id in names]
-    own = [model for model in (rotating_model(served), auto_model(served)) if model]
+    own = [model for model in (rotating_model(served), auto_model(served), helper_model(served)) if model]
     return [
         {"id": model.id, "local": model.tier == LOCAL_TIER, "context_tokens": model.context_tokens}
         for model in (*served, *own)
@@ -342,7 +351,7 @@ def guard_settings(home: Path, catalog: Sequence[Model], rendered: GatewayConfig
     return {
         "models": models, "rotating": ROTATING_MODEL, "state": str(gateway_dir(home) / ROTATION_FILENAME),
         "rotate": [m.id for m in _agent_sized(catalog, FREE_TIER) if m.id in served],
-        "auto": AUTO_MODEL, "auto_local": [m.id for m in _agent_sized(catalog, LOCAL_TIER) if m.id in served],
+        "auto": AUTO_MODEL, "helper": HELPER_MODEL, "auto_local": [m.id for m in _agent_sized(catalog, LOCAL_TIER) if m.id in served],
     }
 
 

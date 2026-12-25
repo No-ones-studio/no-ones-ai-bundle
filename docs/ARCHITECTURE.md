@@ -36,6 +36,7 @@
 | `report.py`, `report_render.py`, `report_cli.py` | `notostack report`: usage per model, hook decisions joined to their subagents with a counterfactual on the requested model (or an explicit `--baseline`, labelled as assumed), and the ledger; text and JSON output. Read-only. |
 | `agents.py` | The table of agents (Claude Code, Codex CLI, Hermes): directory, instructions file, label; which are found on this machine. |
 | `ccusage.py` | Optional third-party usage reader for Codex CLI and Hermes: download with a pinned SHA-512, `install`/`uninstall`, and `agent_usage`, which runs it offline with its telemetry off and parses its JSON for the report. |
+| `data/helpers_hermes.md` | The `helpers` block for Hermes's `SOUL.md`: when to use its subagents, which run on `notostack-helper`. |
 | `data/caveman_hermes.md` | The `caveman` block for Hermes's `SOUL.md`. |
 | `menu.py` | `choose`: a numbered menu on the terminal. |
 | `setup_cli.py` | `install` and `uninstall`. Plans each change as a diff (`claude_hooks.plan_hook`, the rendered CLAUDE.md block), asks with two menus (`DEFAULT_ITEMS` is what Enter takes: hook, rules, handoff) and one question, or applies with `--yes`, calls the pieces' own `install`, and on uninstall calls them in reverse order (`gateway`, `shared_rules`, `claude_hooks`), then deletes an empty manifest and `<home>`. `install` ends with the `doctor` checks. `GATEWAY_SUPPORTED` is false on Windows. |

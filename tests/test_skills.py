@@ -168,6 +168,8 @@ class HermesDefaultTests(ItemSandbox):
     ONLY = ("--only", "agent-models", "--agent", "hermes")
     STOCK = {"model.provider": "auto", "model.default": "anthropic/x", "model.base_url": "https://stock"}
 
+    OURS = {"model.provider": "notostack", "delegation.provider": "notostack", "delegation.model": "notostack-helper"}
+
     def setUp(self):
         super().setUp()
         self.with_hermes()
@@ -192,7 +194,8 @@ class HermesDefaultTests(ItemSandbox):
             self.config = dict(stock)
             before = self.snapshot()
             self.assertIn("+model.provider: notostack", self.install(*self.ONLY))
-            self.assertEqual(self.config, {"model.provider": "notostack", "model.default": "notostack-auto"})
+            self.assertEqual(self.config, {**self.OURS, "model.default": "notostack-auto"})
+            self.assertIn("`delegate_task`", (self.hermes / "SOUL.md").read_text(encoding="utf-8"))
             self.assertIn("nothing to change", self.install(*self.ONLY))
             self.uninstall()
             self.assertEqual((self.config, self.snapshot()), (stock, before))
@@ -215,7 +218,26 @@ class HermesDefaultTests(ItemSandbox):
         self.install(*self.ONLY)
         self.catalog(FREE, HAIKU)
         self.install(*self.ONLY)
-        self.assertEqual(self.config["model.default"], "notostack-free")
+        self.assertEqual(self.config, {"model.provider": "notostack", "model.default": "notostack-free"})
+        self.uninstall()
+        self.assertEqual(self.config, self.STOCK)
+
+    def test_subagents_the_user_configured_stay(self):
+        mine = {"delegation.provider": "openrouter", "delegation.model": "small"}
+        self.config |= mine
+        self.install(*self.ONLY)
+        self.assertEqual(self.config, {"model.provider": "notostack", "model.default": "notostack-auto", **mine})
+        self.assertNotIn("delegate_task", (self.hermes / "SOUL.md").read_text(encoding="utf-8"))
+        self.uninstall()
+        self.assertEqual(self.config, {**self.STOCK, **mine})
+
+    def test_an_older_install_gets_the_subagents_too(self):
+        self.install(*self.ONLY)
+        saved = self.home / agent_models.DEFAULT_FILENAME
+        saved.write_text(json.dumps({"set": "notostack-auto", "before": self.STOCK}), encoding="utf-8")
+        del self.config["delegation.provider"], self.config["delegation.model"]
+        self.install(*self.ONLY)
+        self.assertEqual(self.config, {**self.OURS, "model.default": "notostack-auto"})
         self.uninstall()
         self.assertEqual(self.config, self.STOCK)
 

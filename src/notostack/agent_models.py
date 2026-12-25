@@ -17,7 +17,17 @@ from pathlib import Path
 from notostack.agents import AGENTS, CODEX, HERMES
 from notostack.catalog import LOCAL_TIER, Model
 from notostack.fileio import atomic_write_text
-from notostack.gateway import AGENT_CONTEXT_TOKENS, HOST, PORT, TOOL, auto_model, is_agent_sized, rotating_model
+from notostack.gateway import (
+    AGENT_CONTEXT_TOKENS,
+    HELPER_MODEL,
+    HOST,
+    PORT,
+    TOOL,
+    auto_model,
+    helper_model,
+    is_agent_sized,
+    rotating_model,
+)
 from notostack.gateway_key import HOME_FLAG, MODULE
 from notostack.manifest import Manifest, OwnedBlock, update_manifest
 from notostack.markers import HASH_STYLE, upsert_block
@@ -34,6 +44,7 @@ HERMES_PLUGIN = Path("plugins", "model-providers", PROVIDER)
 SUPPORTED = (CODEX, HERMES)
 DEFAULT_FILENAME = "hermes-default.json"
 DEFAULT_KEYS = ("model.provider", "model.default", "model.base_url")
+SUBAGENT_KEYS = ("delegation.provider", "delegation.model")  # unset: a subagent runs on the model of its parent
 NO_PROVIDER = (None, "auto")  # what Hermes has until its user picks one
 HERMES_TIMEOUT_SECONDS = 120
 
@@ -44,11 +55,11 @@ class AgentModelsError(Exception):
 
 def gateway_models(catalog: Sequence[Model]) -> list[Model]:
     """The gateway's models that can hold an agent's work. The first is the default: the one that tries them all if there
-    is one, then the local ones, the rotating one and each free one."""
+    is one, then the local ones, the rotating one, each free one and the one for subagents."""
     fitting = [m for m in catalog if m.provider == TOOL and is_agent_sized(m)]
-    auto, rotating = auto_model(catalog), rotating_model(catalog)
+    auto, rotating, helper = auto_model(catalog), rotating_model(catalog), helper_model(catalog)
     return [*([auto] if auto else []), *(m for m in fitting if m.tier == LOCAL_TIER), *([rotating] if rotating else []),
-            *(m for m in fitting if m.tier == FREE_TIER)]
+            *(m for m in fitting if m.tier == FREE_TIER), *([helper] if helper else [])]
 
 
 def _text(value: str) -> str:
@@ -218,7 +229,7 @@ def _set(key: str, value: str | None) -> None:
 
 
 def _current() -> dict[str, str | None]:
-    return {key: _hermes("get", key) or None for key in DEFAULT_KEYS}
+    return {key: _hermes("get", key) or None for key in (*DEFAULT_KEYS, *SUBAGENT_KEYS)}
 
 
 def _saved_default(home: Path) -> dict | None:
@@ -231,6 +242,11 @@ def plan_default(home: Path, catalog: Sequence[Model]) -> tuple[dict[str, str | 
     before, saved = _current(), _saved_default(home)
     wanted = {"model.provider": PROVIDER, "model.default": gateway_models(catalog)[0].id, "model.base_url": None}
     is_ours = saved is not None and before["model.provider"] == PROVIDER and before["model.default"] == saved["set"]
+    helper, subagents = helper_model(catalog), [before[key] for key in SUBAGENT_KEYS]
+    if helper and subagents in ([None, None], [PROVIDER, HELPER_MODEL]):
+        wanted |= {"delegation.provider": PROVIDER, "delegation.model": helper.id}
+    else:
+        wanted |= dict.fromkeys(SUBAGENT_KEYS) if subagents == [PROVIDER, HELPER_MODEL] else dict(zip(SUBAGENT_KEYS, subagents))
     return (before, wanted) if is_ours or before["model.provider"] in NO_PROVIDER else None
 
 
@@ -240,9 +256,9 @@ def set_default(home: Path, catalog: Sequence[Model]) -> None:
         return
     before, after = planned
     saved = _saved_default(home)
-    kept = saved["before"] if saved and before["model.provider"] == PROVIDER else before
+    kept = {**before, **saved["before"]} if saved and before["model.provider"] == PROVIDER else before
     atomic_write_text(home / DEFAULT_FILENAME, json.dumps({"set": after["model.default"], "before": kept}, indent=2) + "\n")
-    for key in ("model.provider", "model.default"):
+    for key in ("model.provider", "model.default", *SUBAGENT_KEYS):
         if before[key] != after[key]:
             _set(key, after[key])
     if _hermes("get", "model.base_url"):  # the address of the provider before
@@ -258,6 +274,9 @@ def restore_default(home: Path) -> list[str]:
         if _hermes("get", "model.provider") == PROVIDER:
             for key in DEFAULT_KEYS:  # the provider first: setting it can clear the address
                 _set(key, saved["before"][key])
+            if [_hermes("get", key) for key in SUBAGENT_KEYS] == [PROVIDER, HELPER_MODEL]:
+                for key in SUBAGENT_KEYS:
+                    _set(key, None)
     except AgentModelsError as exc:
         return [f"Hermes still has notostack as its provider ({exc}); choose another one with: hermes model"]
     (home / DEFAULT_FILENAME).unlink()

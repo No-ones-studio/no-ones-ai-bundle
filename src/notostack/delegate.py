@@ -186,7 +186,7 @@ def pick_gateway_model(home: Path, project: Path, now: float, wanted: str | None
         return next((model for model in gateway_models(load_models(home)) if model.id == wanted), None)
     ledger = load_ledger(home / LEDGER_FILENAME)
     is_free_allowed = is_allowed(home, project, warn_stderr)
-    models = [model for model in gateway_models(load_models(home)) if model.id != gateway.AUTO_MODEL]
+    models = [model for model in gateway_models(load_models(home)) if model.id not in (gateway.AUTO_MODEL, gateway.HELPER_MODEL)]
     free = [model for model in models if model.tier != LOCAL_TIER] if is_free_allowed else []
     local = [model for model in models if model.tier == LOCAL_TIER]
     return next((model for model in (*free, *local) if remaining(ledger, model, now).usable), None)
@@ -391,7 +391,7 @@ def delegate(
                 text = ask_hermes(asked, cwd, project, usage, tools, model, routed, timeout)
             finally:
                 ran, tokens, requests, _ = _hermes_usage(usage)
-                if routed and routed.id in (gateway.ROTATING_MODEL, gateway.AUTO_MODEL):
+                if routed and routed.id in gateway.OWN_MODELS:
                     answered = _count_rotated(home, catalog, before, tokens, clock) or answered
                 elif routed and requests:
                     _count(home, catalog, routed.id, requests, Completion("", ran, tokens), clock)

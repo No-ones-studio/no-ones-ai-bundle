@@ -18,7 +18,7 @@ from notostack.gateway_launcher import Guard, Rotation
 from test_gateway import POSIX_ONLY, LifecycleTests
 
 MASTER, LOCAL = "sk-master", "sk-local"
-AUTO = gateway.AUTO_MODEL
+AUTO, HELPER = gateway.AUTO_MODEL, gateway.HELPER_MODEL
 MODELS = [
     {"id": "qwen", "local": True, "context_tokens": 65536},
     {"id": "groq", "local": False, "context_tokens": None},
@@ -29,8 +29,9 @@ CHAT = "/v1/chat/completions"
 def guard(app, ids=("groq",), path=None, clock=lambda: 0, seconds=5):
     rotation = Rotation(list(ids), path or os.devnull + "/none", clock)
     models = [*MODELS, *({"id": i, "local": False, "context_tokens": None} for i in ids if i != "groq"),
-              {"id": AUTO, "local": True, "context_tokens": 65536}]
-    return Guard(app, MASTER, LOCAL, models, "notostack-free", rotation, seconds, AUTO, ["home"])
+              {"id": AUTO, "local": True, "context_tokens": 65536},
+              {"id": HELPER, "local": True, "context_tokens": 65536}]
+    return Guard(app, MASTER, LOCAL, models, "notostack-free", rotation, seconds, AUTO, ["home"], HELPER)
 
 
 class RotationTests(unittest.TestCase):
@@ -144,6 +145,13 @@ class RotationTests(unittest.TestCase):
             self.assertEqual((self.ask(AUTO), self.asked), ((200, b"home end"), ["a", "b", "c", "home"]))
         self.assertEqual(self.health()["home"].served, 1)
 
+    def test_the_helper_model_tries_the_local_ones_and_then_the_free_ones(self):
+        self.assertEqual((self.ask(HELPER), self.asked), ((200, b"home end"), ["home"]))
+        self.replies = {"home": 500}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual((self.ask(HELPER), self.asked), ((200, b"a end"), ["home", "a"]))
+            self.assertEqual((self.ask(HELPER, LOCAL), self.asked), ((500, b"home end"), ["home"]))
+
     def test_with_the_local_key_the_automatic_model_never_leaves_this_machine(self):
         self.assertEqual((self.ask(AUTO, LOCAL), self.asked), ((200, b"home end"), ["home"]))
         self.replies = {"home": 500}
@@ -219,8 +227,8 @@ class GuardTests(unittest.TestCase):
             self.assertEqual(code, 200)
             return {entry["id"]: entry.get("context_length") for entry in answer["data"]}
 
-        self.assertEqual(listed(MASTER), {"qwen": 65536, "groq": None, AUTO: 65536})
-        self.assertEqual(listed(LOCAL), {"qwen": 65536, AUTO: 65536})
+        self.assertEqual(listed(MASTER), {"qwen": 65536, "groq": None, AUTO: 65536, HELPER: 65536})
+        self.assertEqual(listed(LOCAL), {"qwen": 65536, AUTO: 65536, HELPER: 65536})
 
     def test_the_launcher_and_the_gateway_agree(self):
         self.assertEqual(gateway_launcher.GUARD_ENV, gateway.GUARD_ENV)
@@ -231,8 +239,9 @@ class GuardTests(unittest.TestCase):
             {"id": "open", "local": False, "context_tokens": None},
             {"id": "notostack-free", "local": False, "context_tokens": None},
             {"id": "notostack-auto", "local": True, "context_tokens": 65536},
+            {"id": "notostack-helper", "local": True, "context_tokens": 65536},
         ])
-        for name in (gateway.ROTATING_MODEL, gateway.AUTO_MODEL):
+        for name in gateway.OWN_MODELS:
             with self.assertRaisesRegex(GatewayError, "rename"):
                 render_config((model(name, "free", provider="litellm"),), "laptop", set())
 
