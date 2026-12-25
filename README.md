@@ -608,11 +608,11 @@ The gateway is LiteLLM 1.110.1 in its own venv at `<home>/gateway/venv`. The lib
 - Free-API models use `upstream` as LiteLLM's model name. Their key is the secret named in `secret` (`notostack secret set groq`). A model whose secret is not stored is skipped with a warning. The config holds only an environment-variable reference, never the key.
 - Claude tiers are refused: subscription OAuth never goes through the gateway.
 
-The proxy listens on `127.0.0.1:4000` only. It runs with a scrubbed environment: `PATH`, `LANG`, `HOME` set to `<home>/gateway`, `CONFIG_FILE_PATH`, a master key and the secrets the config needs. Each start writes a new random master key to `<home>/gateway/master.key` (mode 0600), which `run` sends to the gateway, and a second key to `local.key`, with which the gateway answers only for local models (see "Codex CLI and Hermes on gateway models"). `stop` ends the whole process group and deletes both keys.
+The proxy listens on `127.0.0.1:4000` only (the port is the setting `gateway-port`). It runs with a scrubbed environment: `PATH`, `LANG`, `HOME` set to `<home>/gateway`, `CONFIG_FILE_PATH`, a master key and the secrets the config needs. Each start writes a new random master key to `<home>/gateway/master.key` (mode 0600), which `run` sends to the gateway, and a second key to `local.key`, with which the gateway answers only for local models (see "Codex CLI and Hermes on gateway models"). `stop` ends the whole process group and deletes both keys.
 
 How the port and the key are protected:
 
-- `start` refuses, with exit 1, if anything already answers on port 4000 (`127.0.0.1` or `::1`). It never moves to another port.
+- `start` refuses, with exit 1, if anything already answers on its port (`127.0.0.1` or `::1`). It never moves to another port.
 - notostack binds the port itself before a key exists and hands the open socket to the proxy, which holds it until it ends. LiteLLM's app is served by a small notostack launcher, not by LiteLLM's command line.
 - Before sending the key, `run` connects and then checks that the same process (pid and start time) is still running. The key is never sent to another address, even if `providers.json` says so.
 - The key and state files of a proxy that died are removed by the next `run`, `gateway status`, `gateway start` or `gateway stop`.
@@ -671,7 +671,7 @@ uv run python -m unittest discover -s tests
 
 - The gateway runs on Linux x86_64 and macOS arm64 only. It is not supported on Windows, a deliberate exception to "works on Windows, macOS and Linux": LiteLLM needs `pywin32` there, which installs a `.pth` file, and the install refuses `.pth` files. This will be revisited only if a Windows lock can be built and tested in CI, and then only `pywin32.pth` would be allowed, matched by its exact hash. Linux arm64 and Intel macOS have no lock. `gateway start`, `stop` and `status` are POSIX-only.
 - The gateway was run against real local models on Linux only: Ollama (`laptop` profile) and llama-swap (`pc` profile, one run). On macOS, real LiteLLM ran once, with a stub model server. The automatic tests use a stand-in proxy. CI runs the full suite on Ubuntu, macOS and Windows, and the install round trip on all three.
-- The gateway port is fixed at 4000. The profile and local port are remembered through `config.yaml`, so not when the last start had no local model. It is not checked that the program on that port is Ollama or llama-swap.
+- The gateway uses one port, 4000 unless you change `gateway-port`. The profile and local port are remembered through `config.yaml`, so not when the last start had no local model. It is not checked that the program on that port is Ollama or llama-swap.
 - The gateway venv uses Python 3.12, which uv downloads if it is missing. The install needs network access to PyPI. Every wheel is checked against its pinned hash.
 - `config.yaml` is JSON, which YAML readers accept. It is regenerated on every start, so edits to it are lost.
 - LiteLLM loads a `.env` file from its working directory, `<home>/gateway`. notostack never writes one there.

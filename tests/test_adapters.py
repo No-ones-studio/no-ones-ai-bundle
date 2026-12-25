@@ -18,6 +18,7 @@ from notostack.adapters import (
     openai_compatible,
     parse_providers,
 )
+from notostack.settings import save
 
 OK_BODY = {"model": "qwen-actual", "choices": [{"message": {"content": "hi"}}], "usage": {"total_tokens": 12}}
 
@@ -166,6 +167,17 @@ class ProviderConfigTests(unittest.TestCase):
     def test_refuses_remote_adapter(self):
         with self.assertRaises(ProviderConfigError):
             openai_compatible("https://api.example.com/v1")
+
+    def test_the_gateway_is_asked_at_the_port_of_the_settings(self):
+        with tempfile.TemporaryDirectory() as home:
+            save(Path(home), {"gateway-port": 4100})
+            urls = {name: provider.base_url for name, provider in load_providers(Path(home)).items()}
+            self.assertEqual(urls, {"ollama": "http://127.0.0.1:11434/v1", "litellm": "http://127.0.0.1:4100/v1"})
+            Path(home, "providers.json").write_text(
+                '{"gw": {"base_url": "http://127.0.0.1:5000/v1", "api_key_file": "gateway/master.key"}, '
+                '"mine": "http://127.0.0.1:4000/v1"}', encoding="utf-8")
+            urls = [provider.base_url for provider in load_providers(Path(home)).values()]
+            self.assertEqual(urls, ["http://127.0.0.1:5000/v1", "http://127.0.0.1:4000/v1"], "what the user wrote stays")
 
     def test_shipped_and_override(self):
         with tempfile.TemporaryDirectory() as home:
