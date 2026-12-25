@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **New command `notostack work`:** one failing agent no longer stops a job. A small model reads the job and chooses who begins, Hermes or Claude Code, and with which model. When a turn fails, runs out of time or leaves your `--check` command failing, another agent or a stronger model goes on from the files that are there. Settings `takeovers`, `takeover-model` and `turn-seconds`.
+- **New command `notostack work`:** one failing agent no longer stops a job. A small model reads the job and chooses who begins, Hermes or Claude Code, and with which model. When a turn fails, runs out of time or leaves your `--check` command failing, another agent or a stronger model goes on from the files that are there and from a handoff note in `docs/handoffs/`, which the agents keep while they work and notostack completes after each turn. Settings `takeovers`, `takeover-model` and `turn-seconds`.
 - **Settings.** Everything that was fixed in the code is now yours to choose, in a screen of `notostack install` and with `notostack settings`: which model leads and which one helps (free first, local first, only one kind, or one model by name), the local model and its context window, when Claude Code compacts and hands off, time limits and ports. `notostack install --set NAME=VALUE` does it in a script. The choices are in `<home>/settings.json`.
 - With a local model that can lead, `notostack settings lead local-first` puts it in charge. The screen offers a short test of the model first.
 - `install` finds the models that Ollama or llama-swap serves on this computer and offers them when you have none set up yet.

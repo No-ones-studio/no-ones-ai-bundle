@@ -5,6 +5,9 @@ happened so far, and says who goes on and with which model. When a turn fails, r
 failing, the next one starts from the files that are there, and never with a model that just failed. An agent's own
 "done" is not trusted: a check command decides, or without one, another turn looks over the result. The number of turns
 is limited.
+
+They pass each other a handoff note in the project's ``docs/handoffs/``. The agents keep its progress up to date while
+they work, because one that is stopped cannot write it any more; notostack adds after each turn what it saw itself.
 """
 
 import argparse
@@ -68,14 +71,35 @@ CHOICES = {
 }
 CLAUDE_TOOLS = ("Agent", "Read", "Glob", "Grep", "Write", "Edit", "Bash(git diff:*)", "Bash(git status:*)", "Bash(ls:*)")
 RULES = "Work in this directory and ask no questions: nobody is there to answer."
+NOTES = Path("docs", "handoffs")
+SHOWN_FILES = 40
+PROGRESS = "## Progress"
+OPEN, DONE = "Status: in progress", "Status: done, nothing is left to hand over"
+NOTE = """# Handoff: {title}
+
+{status}
+{check}
+## The job
+
+{task}
+
+{progress}
+
+Kept by the agents while they work.
+"""
+NOTE_RULE = (
+    " You may be stopped at any time, and then another agent goes on from the handoff note `{note}`. So after each finished "
+    "part, write there under `" + PROGRESS + "` in a few lines what is done, what is still open, and what you tried that "
+    "failed. Leave the rest of the note as it is."
+)
 CHECK_RULE = " The job is done when this command succeeds here: `{check}`"
 FIRST = "{task}\n\n{rules}"
 GO_ON = (
-    "{who} worked on the job below in this directory, but {why}. Go on from the files that are there: keep what is right, "
+    "{who} worked on the job below in this directory, but {why}.{note} Go on from the files that are there: keep what is right, "
     "repair what is wrong, add what is missing. Do not start over.\n{output}\n# The job\n\n{task}\n\n{rules}"
 )
 LOOK_OVER = (
-    "{who} worked on the job below in this directory and says that it is done. That may be wrong. Compare every point of "
+    "{who} worked on the job below in this directory and says that it is done. That may be wrong.{note} Compare every point of "
     "the job with the files, and the files it names with what exists. Repair what is wrong and add what is missing; "
     "leave the rest as it is.\n\n# The job\n\n{task}\n\n{rules}"
 )
@@ -140,6 +164,63 @@ def _allowed(check: str | None) -> tuple[str, ...]:
     return tuple(rule for part in parts for rule in (f"Bash({part})", f"Bash({part}:*)"))
 
 
+def _note_text(task: str, check: str | None) -> str:
+    title = " ".join(task.splitlines()[0].split())[:80]
+    return NOTE.format(title=title, status=OPEN, check=f"Done when this succeeds: `{check}`\n" if check else "", task=task,
+                       progress=PROGRESS)
+
+
+def _changed_files(project: Path) -> list[str]:
+    """New and changed files against the last commit. Empty outside a git repository."""
+    try:
+        done = subprocess.run(["git", "ls-files", "-z", "-m", "-o", "--exclude-standard"], cwd=project, capture_output=True,
+                              stdin=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    names = done.stdout.decode("utf-8", "replace").split("\0") if done.returncode == 0 else []
+    return sorted({name for name in names if name and not name.startswith(NOTES.as_posix())})
+
+
+class Note:
+    """The handoff note of one job. A note that cannot be written does not stop the job."""
+
+    def __init__(self, project: Path, task: str, check: str | None) -> None:
+        self.project, self.blank = project, _note_text(task, check)
+        self.name = NOTES / time.strftime("%Y-%m-%d-%H%M%S-notostack-work.md")
+        self.is_there = self._write(self.blank)
+
+    def _write(self, text: str) -> bool:
+        path = self.project / self.name
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        except OSError as exc:
+            warn_stderr(f"the handoff note was not written: {exc}")
+            return False
+        return True
+
+    def add(self, place: int, turn: Turn, output: str, is_done: bool) -> None:
+        """What notostack saw of a turn: how it ended, which files changed and what the check said."""
+        try:
+            text = (self.project / self.name).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = self.blank  # an agent removed it
+        lines = [f"## Turn {place}: {AGENTS[turn.agent].label} ({turn.model}), {turn.seconds} s", "",
+                 f"- How it ended: {turn.problem or 'by itself'}"]
+        if turn.is_checked is not None:
+            lines.append(f"- The check: {'succeeds' if turn.is_checked else 'fails'}")
+        files = _changed_files(self.project)
+        if files:
+            more = f" and {len(files) - SHOWN_FILES} more" if len(files) > SHOWN_FILES else ""
+            lines.append("- New or changed since the last commit: " + ", ".join(f"`{name}`" for name in files[:SHOWN_FILES]) + more)
+        if turn.text:
+            lines.append(f"- Its last words: {_snippet(turn.text)}")
+        if output and not turn.is_checked:
+            lines += ["", "```", output, "```"]
+        text = text.replace(OPEN, DONE, 1) if is_done else text
+        self.is_there = self._write(text.rstrip() + "\n\n" + "\n".join(lines) + "\n")
+
+
 def _history(turns: Sequence[Turn], output: str) -> str:
     lines = [f"- {AGENTS[turn.agent].label} ({turn.asked or 'its own model'}): {turn.problem or 'says it is done'}"
              + ("" if turn.is_checked is None else "; the check fails") for turn in turns]
@@ -197,6 +278,9 @@ def work(
 ) -> tuple[bool, list[Turn]]:
     """Let the agents work in turn until the job is done. Returns whether it is, and what each turn did."""
     rules = RULES + (CHECK_RULE.format(check=check) if check else "")
+    note = Note(project, task, check)
+    if note.is_there:
+        rules += NOTE_RULE.format(note=note.name.as_posix())
     prompt, done, output = FIRST.format(task=task, rules=rules), [], ""
     for place in range(turns):
         agent, model = pick(done, output)
@@ -211,9 +295,12 @@ def work(
         done.append(turn)
         tell(turn)
         # Without a check, one agent's word is not enough while another one can look.
-        if is_good or not check and problem is None and (place or is_alone):
+        is_done = bool(is_good or not check and problem is None and (place or is_alone))
+        note.add(place + 1, turn, output, is_done)
+        if is_done:
             return True, done
-        words = {"who": AGENTS[agent].label, "task": task, "rules": rules}
+        words = {"who": AGENTS[agent].label, "task": task, "rules": rules,
+                 "note": f" Read the handoff note `{note.name.as_posix()}` first." if note.is_there else ""}
         if problem is None and not check:
             prompt = LOOK_OVER.format(**words)
         else:

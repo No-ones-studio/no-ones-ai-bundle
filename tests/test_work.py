@@ -165,6 +165,42 @@ class WorkTests(unittest.TestCase):
         self.assertEqual(self.calls[1][2][work.WORKING_ENV], "1")
         self.assertEqual(len(err.strip().splitlines()), 3)
 
+    def note(self):
+        (path,) = (self.project / "docs" / "handoffs").glob("*.md")
+        return path, path.read_text(encoding="utf-8")
+
+    def test_the_agents_hand_over_with_a_note(self):
+        self.plan = ["hermes was stopped after 1800 s", "ok"]
+        self.start("--check", self.check)
+        path, text = self.note()
+        for _, prompt, _ in self.calls:
+            self.assertIn(f"docs/handoffs/{path.name}", prompt)
+        self.assertIn("Read the handoff note", self.calls[1][1])
+        self.assertNotIn("Read the handoff note", self.calls[0][1])
+        for words in ("## The job\n\nbuild it", work.PROGRESS, "## Turn 1: Hermes", "stopped after 1800 s", "no file",
+                      "## Turn 2: Claude Code (haiku)", work.DONE):
+            self.assertIn(words, text)
+        self.assertNotIn(work.OPEN, text)
+
+    def test_the_note_keeps_what_an_agent_wrote_and_comes_back_when_it_is_gone(self):
+        note = work.Note(self.project, "build it", None)
+        path = self.project / note.name
+        path.write_text(path.read_text(encoding="utf-8") + "- the parser works\n", encoding="utf-8")
+        note.add(1, turn(HERMES), "", False)
+        self.assertIn("- the parser works\n\n## Turn 1", self.note()[1])
+        path.unlink()
+        note.add(2, turn(CLAUDE_CODE, "haiku"), "", False)
+        self.assertIn("build it", self.note()[1])
+        self.assertIn(work.OPEN, self.note()[1])
+
+    def test_a_note_that_cannot_be_written_does_not_stop_the_job(self):
+        (self.project / "docs").write_text("a file", encoding="utf-8")
+        self.plan = ["ok"]
+        code, _, err = self.start("--check", self.check)
+        self.assertEqual(code, 0)
+        self.assertIn("handoff note was not written", err)
+        self.assertNotIn("docs/handoffs", self.calls[0][1])
+
     def test_a_check_that_passes_after_a_failure_is_enough(self):
         (self.project / "ok").touch()
         self.plan = ["it stopped"]
