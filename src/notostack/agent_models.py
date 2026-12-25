@@ -145,7 +145,7 @@ class Gateway(ProviderProfile):
 
     def get_model_context_length(self, model):
         # Else Hermes takes the window of whatever the gateway lists: outside listed projects, a local model's.
-        return WINDOWS.get((model or "").partition(":")[0])
+        return WINDOWS.get(model) or WINDOWS.get((model or "").partition(":")[0])  # notostack-helper:MODEL
 
 
 def ask_about_free_models():
@@ -423,7 +423,7 @@ def _set_choice(is_on: bool) -> None:
 
 
 def restore_default(home: Path) -> list[str]:
-    """Put back what Hermes had, unless its user has chosen another provider since. Returns warnings."""
+    """Put back what Hermes had; a provider that its user has chosen since stays. Returns warnings."""
     saved = _saved_default(home)
     if saved is None:
         return []
@@ -431,13 +431,14 @@ def restore_default(home: Path) -> list[str]:
         if _hermes("get", "model.provider") == PROVIDER:
             for key in DEFAULT_KEYS:  # the provider first: setting it can clear the address
                 _set(key, saved["before"][key])
-            if _hermes("get", BACKEND_KEY) == PROVIDER:
-                _set_choice(False)
-            if saved["before"].get(SHORTENING_KEY) == "true" and _hermes("get", SHORTENING_KEY) == "false":
-                _set(SHORTENING_KEY, None)
-            if [_hermes("get", key) for key in SUBAGENT_KEYS] == [PROVIDER, HELPER_MODEL]:
-                for key in SUBAGENT_KEYS:
-                    _set(key, None)
+        # These are undone in any case: Hermes starts no subagent on a provider or a backend that is gone.
+        if _hermes("get", BACKEND_KEY) == PROVIDER:
+            _set_choice(False)
+        if saved["before"].get(SHORTENING_KEY) == "true" and _hermes("get", SHORTENING_KEY) == "false":
+            _set(SHORTENING_KEY, None)
+        if [_hermes("get", key) for key in SUBAGENT_KEYS] == [PROVIDER, HELPER_MODEL]:
+            for key in SUBAGENT_KEYS:
+                _set(key, None)
     except AgentModelsError as exc:
         return [f"Hermes still has notostack as its provider ({exc}); choose another one with: hermes model"]
     (home / DEFAULT_FILENAME).unlink()

@@ -4,36 +4,49 @@
 
 - **`notostack observe`** opens a web app for the settings, on this computer only. The new install item `observer` adds it (FastAPI, hash-pinned, about 12 MB). It changes the same `settings.json` as the terminal and applies a change the same way. Its first view shows in 3D what Claude Code, Hermes and handed-over tasks do and what pays for them, with every message, command, edit and result of an agent on a click, a timeline to replay the last 24 hours, and a demo (docs/OBSERVER.md).
 - **`notostack delegate`** keeps a log of each run in `<home>/runs` for 7 days (each text and result up to 20,000 characters), so that the observer can show it.
-- **Settings.** Everything that was fixed in the code is now yours to choose, in a screen of `notostack install` and with `notostack settings`: which model leads and which one helps (free first, local first, only one kind, or one model by name), the local model and its context window, when Claude Code compacts and hands off, time limits and ports. `notostack install --set NAME=VALUE` does it in a script. The choices are in `<home>/settings.json`.
-- With a local model that can lead, `notostack settings lead local-first` puts it in charge. The screen offers a short test of the model first.
+
+## v0.12.0 - 2026-12-25, minor
+
+One `notostack install` sets up Hermes completely, notostack finds and tests the free models by itself, every setting is yours to choose, and `notostack work` goes on when an agent fails. The test behind it, with its failures: [docs/COOPERATION_TEST.md](docs/COOPERATION_TEST.md).
+
+### Agents that work together
+
+- **New command `notostack work`:** one failing agent no longer stops a job. A small model reads the job and chooses who begins, Hermes or Claude Code, and with which model. When a turn fails, runs out of time or leaves your `--check` command failing, another agent or a stronger model goes on from the files that are there. When the agents wrote the tests themselves, another turn compares the result with the job. They pass each other a handoff note in `docs/handoffs/`, which notostack completes after each turn. Claude Code's turns count in the ledger. Settings `takeovers`, `takeover-model` and `turn-seconds`.
+- `notostack delegate` takes files that are new to git into the copy when the task names them or their folder, and tells the other agent which ones are missing. Before, a review of new code found nothing to review.
+- `notostack delegate --to hermes` takes a free model first in projects listed for them, and a local one next. The setting `lead` changes that.
+- The notes for Claude Code and Hermes say to work on a separate part while another agent has a task.
+- New live test `tests/live/calculator_live.py`: Claude Code and Hermes build a small app on their own, together or alone, with hidden checks and token counts.
+
+### Hermes
+
+- `notostack install` sets up Hermes completely. A Hermes without a provider gets the gateway's models as its default (`hermes config`; undone by `uninstall`); a provider you chose stays.
+- Hermes hands independent parts of a task to subagents on a smaller model, without Claude Code: they use the new gateway model `notostack-helper`, and a note in `SOUL.md` explains when. With Hermes 0.22.5 or newer, its agent picks a model for each subagent from the list with test results (setting `agent-picks-model`).
+- Before a free or local model ends its work in Hermes, it is asked once to read the task again, to run its commands and tests, and to move files that it saved outside the project folder. Free models did one of these wrong in several test runs. Setting `final-check`.
+- `install` turns off Hermes's shortening of a conversation in the background (`compression.prepare_ahead`) when it sets Hermes's default model; `uninstall` turns it on again. With Hermes 1.1.1 and a model with a 64k window, a run could end in the middle of its work with "Context compression is already running". Hermes still shortens a long conversation, but waits for it.
+- Hermes is told the context window of each gateway model. Before, using it in a folder that is not listed for free models could make it take the window of a small local model for `notostack-free`, everywhere.
+- After a change of its files or settings, `install` stops an idle background process of Hermes, which would keep the old ones for ten minutes.
+- New install items `ponytail` and `caveman` for Claude Code and Hermes, and `handoff-skill` for Hermes. Each is pinned to a commit and asks for its license. A plugin that is installed but switched off is switched on.
+
+### Free and local models
+
+- **`notostack models --check`** finds the free models of the providers you have a key for (Z.ai, NVIDIA, OpenRouter, Gemini), sends each one a request with test questions, and records which can use tools, how many answers were right and how long it took. All that work are used, not one per provider. `install` does this by itself when a key is new or the last check is a week old. `notostack models` shows the list.
+- New gateway model `notostack-auto`: the free models where the project is listed for them, then the local ones; elsewhere only the local ones.
+- Work is spread over the providers: a conversation keeps its model, and tasks that run side by side get different providers. The best models of the last check come first. A free model with a name that says less than 70 billion parameters leads only while no larger one with as good a result is ready.
+- The rotation is quicker. A model that does not start to answer a streamed request within 45 seconds (before: 180) is left while another one is ready, an answer that does not end is cut after 5 minutes, and LiteLLM no longer repeats a refused request twice by itself.
+- A model whose daily limit is used up rests until the time its provider gives, and OpenRouter's shared daily limit rests all its free models. Before, each was asked again many times a day.
+- **notostack asks once per project whether free models may be used there**, names the providers, and remembers yes and no: in `install`, `keys`, `run`, `delegate`, `work` and at the start of Hermes, only in a terminal. `notostack free [yes|no]` shows or changes the answer. A script or an agent is never asked, and until you answer it is no.
+- The setting `local-check` names a command that says whether the local models may be used now, for example not during a game. While it says no, the gateway uses only free models, and only where they are allowed.
 - `install` finds the models that Ollama or llama-swap serves on this computer and offers them when you have none set up yet.
 - Ollama is asked for the context window that `context_tokens` states. Before, it could cut a long prompt without a word.
-- `notostack install` now sets up Hermes completely. A Hermes without a provider gets the gateway's models as its default (`hermes config`; undone by `uninstall`), and a provider you chose stays.
-- New gateway model `notostack-auto`: the free models where the project is listed for them, then the local ones; elsewhere only the local ones.
-- The rotation of free models is quicker. A model that does not start to answer a streamed request within 45 seconds is left while another one is ready (before: 180 seconds), and LiteLLM no longer repeats a refused request twice by itself.
-- New gateway model `notostack-helper`: the local models first, then the free ones. Hermes's own subagents use it, and a note in `SOUL.md` tells Hermes to hand them independent parts of a task. So Hermes splits work between a larger and a smaller model without Claude Code.
-- **`notostack models --check`** finds the free models of every provider you have a key for (Z.ai, NVIDIA, OpenRouter, Gemini), sends each one a request with test questions, and records which can use tools, how many answers were right and how long it took. All that work are used, not one per provider. `install` does this by itself when a key is new or the last check is a week old. `notostack models` shows the list.
-- Work is spread over the providers: a conversation keeps its model, and tasks that run side by side get different providers. The best models of the last check come first.
-- Hermes's agent picks a model for each subagent (`run_on` in `delegate_task`, Hermes 0.22.5 or newer) from the list with test results. If that model fails, another one steps in.
-- An answer of a free model that does not end is cut after 5 minutes, and the model rests.
-- A free model of less than 70 billion parameters (as far as its name says so) leads only while no larger one with as good a test result is ready; as a helper it is used as before. A lead model gets the full waiting time before a weaker one takes over.
-- A model whose daily limit is used up rests until the time its provider gives, and OpenRouter's shared daily limit rests all its free models. Before, each was asked again many times a day.
-- `install` turns off Hermes's shortening of a conversation in the background (`compression.prepare_ahead`) when it sets Hermes's default model; `uninstall` turns it on again. With Hermes 1.1.1 and a model with a 64k window, a run could end in the middle of its work with "Context compression is already running". Hermes still shortens a long conversation, but waits for it.
-- Before a free or local model ends its work in Hermes, it is asked once to read the task again, to run its commands and tests, and to move files that it saved outside the project folder. Free models forgot a file or saved one in the wrong folder in several test runs. Turn it off with `notostack settings final-check off`.
-- `notostack delegate` takes files that are new to git into the copy when the task names them or their folder, and tells both agents which ones are missing. Before, a review of new code found nothing to review.
-- The notes for Claude Code and Hermes say to work on a separate part while another agent has a task.
-- `notostack models` says why a model did not pass (busy, no answer, HTTP 404), a model that never stops cannot hold up the check, and models under 8 billion parameters are used last.
 - `notostack keys` adds several models per provider when its list names them.
-- notostack asks once per project whether free models may be used there, names the providers, and remembers yes and no: in `install`, `keys`, `run`, `delegate` and at the start of Hermes, only in a terminal. `notostack free [yes|no]` shows or changes the answer. A script or an agent is never asked, and until you answer it is no.
-- The setting `local-check` names a command that says whether the local models may be used now, for example not during a game. While it says no, the gateway uses only free models, and only where they are allowed.
-- New live test `tests/live/calculator_live.py`: Claude Code and Hermes build a small app on their own, together or alone, with hidden checks and token counts.
-- New install items `ponytail` and `caveman` for Claude Code and Hermes, and `handoff-skill` for Hermes. Each is pinned to a commit and asks for its license. A plugin that is installed but switched off is switched on.
-- The menu preselects these, `cooperate` and `agent-models` when the agents and the gateway are there. A plain `--yes` still adds none of them.
+
+### Settings, install and gateway
+
+- **Everything that was fixed in the code is now yours to choose**, in a screen of `notostack install` and with `notostack settings`: which model leads and which one helps, the local model and its context window, when Claude Code compacts and hands off, time limits and ports. A local model that is strong enough can lead (`notostack settings lead local-first`); the screen offers a short test of it first. `notostack install --set NAME=VALUE` does it in a script. The choices are in `<home>/settings.json`.
+- The menu preselects the new items, `cooperate` and `agent-models` when the agents and the gateway are there. A plain `--yes` still adds none of them.
 - The gateway starts at the end of an install and by itself after a reboot, when Codex CLI, Hermes or a handed-over task needs it. It stays stopped after `notostack gateway stop`.
-- After a change of its files or settings, `install` stops an idle background process of Hermes, which would keep the old ones for ten minutes.
-- Hermes is told the context window of each gateway model. Before, using it in a folder that is not listed for free models could make it take the window of a small local model for `notostack-free`, everywhere.
 - `notostack gateway start` without `--profile` uses the profile and port of the last start.
-- `notostack delegate --to hermes` takes a free model first in projects listed for them, and a local one next.
+- `notostack report` prices Claude Opus 5.6 and Sonnet 5.6 (list prices of 2026-12-25).
 
 ## v0.11.1 - 2026-12-25, patch
 

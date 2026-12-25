@@ -2,7 +2,7 @@
 
 What was decided while building notostack, what was built, and what was considered and not done. Written for the owner and for anyone who wants to know why the tool works the way it does. For how to use it, see the [README](../README.md); for every change per version, see [CHANGELOG.md](../CHANGELOG.md).
 
-State on 2026-12-25: v0.11.1 is the latest release, a public beta. The tool is feature-complete for its first version. What remains is measurement: the owner runs it on real work and records a weekly report (SOT section 14), and v1.0.0 waits for those results. Dates are when a decision was taken. The short ids in brackets (for example `ev`) point into the maintainers' private decision log; "locked" means one of the founding decisions of 2026-12-02.
+State on 2026-12-25: v0.12.0 is the latest release, a public beta. The tool is feature-complete for its first version. What remains is measurement: the owner runs it on real work and records a weekly report (SOT section 14), and v1.0.0 waits for those results. Dates are when a decision was taken. The short ids in brackets (for example `ev`) point into the maintainers' private decision log; "locked" means one of the founding decisions of 2026-12-02.
 
 ## What was built
 
@@ -28,8 +28,9 @@ State on 2026-12-25: v0.11.1 is the latest release, a public beta. The tool is f
 | v0.10.1 | 2026-12-24 | Security fix: the hook no longer runs code from the project it is used in. |
 | v0.11.0 | 2026-12-25 | Claude Code and Hermes hand each other tasks; Codex CLI and Hermes on the gateway; rotating free models; guided free API keys; the idle handoff fixed in the desktop app. |
 | v0.11.1 | 2026-12-25 | Security fix: a task handed to Hermes 1.x stays inside its copy, and each session gets its own project's key. |
+| v0.12.0 | 2026-12-25 | `notostack install` sets up Hermes completely; `notostack work` lets another agent go on when one fails; free models are found and tested by notostack; a question per project about free models; a screen for every workflow setting; Ponytail and Caveman. |
 
-In one paragraph: notostack routes a task to the cheapest model tier that can take it (`local`, `free`, `haiku`, `sonnet`, `opus`), keeps a local ledger of quota use per model, sets the model of Claude Code subagent calls through a hook, writes routing advice into `CLAUDE.md`, can run a loopback LiteLLM gateway for local and free models, stores API keys safely, and measures Claude Code usage and the hook's decisions. Everything it changes on a machine is recorded in a manifest and undone by `notostack uninstall`.
+In one paragraph: notostack routes a task to the cheapest model tier that can take it (`local`, `free`, `haiku`, `sonnet`, `opus`), keeps a local ledger of quota use per model, sets the model of Claude Code subagent calls through a hook, writes routing advice into `CLAUDE.md`, can run a loopback LiteLLM gateway for local and free models, stores API keys safely, lets Claude Code and Hermes hand each other work, and measures Claude Code usage and the hook's decisions. Everything it changes on a machine is recorded in a manifest and undone by `notostack uninstall`.
 
 What is proven by hand, what ran in CI only and what is not verified is listed at the top of the README.
 
@@ -73,6 +74,15 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 ### Idle handoff
 
 - **An idle session writes a note and moves to a new session before its prompt cache expires.** auto-handoff is installed unmodified and pinned by commit; the move is a separate plugin of ours, so the upstream one stays replaceable. Both are Claude Code plugins, unlike the routing hook (decision 10), because these hooks exist only as plugins; the leftovers after uninstall are documented. The compaction window is 300,000 tokens. It is part of the recommended setup: preselected in the menu of `notostack install`, with its license still asked. It was kept after a test in which work continued after a 65-minute break cost 69% less. Why, and the test: [CONTEXT_COST.md](CONTEXT_COST.md). (2026-12-23, hd, he; 2026-12-24, hn, ho)
+
+### Agents that work together
+
+- **Either agent can hand a task to the other, in a throwaway copy. The result is a report or a patch and is never applied by notostack.** (2026-12-24)
+- **A failing model must not stop a job.** `notostack work` lets another agent or a stronger model go on, in the project itself. A small Claude model proposes who does the next turn, within fixed rules. That is not the routing of decision 3: `route` and `run` stay deterministic. (2026-12-25)
+- **Hermes hands work to smaller models by itself, without Claude Code**, because some users have no Claude plan. (2026-12-25)
+- **notostack asks every user, once per project, whether free models may be used there.** Until the answer is yes, it is no. Agents and scripts are never asked. (2026-12-25)
+- **All free models that pass a test are used, spread over their providers**, and one that fails rests and is tried again. (2026-12-24, 2026-12-25)
+- **Every workflow setting is the user's choice**, because a computer with a strong local model needs other defaults than one without. (2026-12-25)
 
 ### Claude tiers (`claude -p`)
 
@@ -159,7 +169,7 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 |---|---|---|---|
 | Codex CLI integration | Phase 1.x. Smallest free allowance. | Deferred, after V1. | locked; roadmap 1.x |
 | CLI-Anything skill | Phase 1.x. | Deferred, after V1. | roadmap 1.x |
-| Output-prose layer (Caveman, Ponytail) | Phase 1.x. | Built after v0.11.1, as the install items `ponytail` and `caveman`. | roadmap 1.x; 2026-12-25 |
+| Output-prose layer (Caveman, Ponytail) | Phase 1.x. | Built for v0.12.0, as the install items `ponytail` and `caveman`. | roadmap 1.x; 2026-12-25 |
 | Sub-agents with their own context | Phase 1.x. CLI first in V1. | Deferred. | locked |
 | Symlinked shared rules | Generated copies are simpler for V1. | Deferred, after V1. | 2026-12-03, bh |
 | Codex or AGENTS.md shared-rules target | Only the Claude Code target was in V1. | Built after v0.9.7: `--agent codex` and `--agent hermes`. | 2026-12-03, bh; 2026-12-24, hh |
@@ -172,7 +182,7 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 | Hash-pinning the secrets extra beyond exact version | Only if uv allows it. | Deferred. | 2026-12-16, eu |
 | Routing rule tuning | Thresholds are untuned defaults until measured. | Deferred. | 2026-12-03, az; SOT 13.3 |
 | PyPI publication | GitHub is the distribution for now. Check the name first. | Deferred. | 2026-12-18, ev |
-| GitHub Release for versions before v0.9.7 | They have tags only. | v0.9.7 has the first one, v0.10.0 the second, v0.10.1 the third, v0.11.0 the fourth. | 2026-12-07, eb; 2026-12-23 |
+| GitHub Release for versions before v0.9.7 | They have tags only. | v0.9.7 has the first one, v0.10.0 the second, v0.10.1 the third, v0.11.0 the fourth, v0.11.1 the fifth, v0.12.0 the sixth. | 2026-12-07, eb; 2026-12-23 |
 
 ### Open
 
@@ -180,6 +190,8 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 |---|---|---|---|
 | Value measurement | No saving on a whole bill is measured; only the idle handoff after a long break is (2026-12-24). This is the largest open question. | Owner, before v1.0.0 | SOT 13.4 item 2, 13.5 |
 | v1.0.0 tag | Waits for the criteria in SOT 13.5. | Owner | 2026-12-18, ev |
+| Hermes alone on free models | It did not finish the test app without a mistake in 8 runs; the best had 63 of 64 checks: [COOPERATION_TEST.md](COOPERATION_TEST.md). | None set | 2026-12-25 |
+| Claude Code and Hermes together on macOS or Windows | Run on one Linux computer only. The gateway does not run on Windows. | None set | SOT 5.4e |
 | A real model behind the gateway on macOS | LiteLLM 1.110.1 ran for real on macOS arm64 on 2026-12-18, with a stub model server only. | None set | SOT 13.5 |
 | Claude Code on macOS or Windows | The hook and adapter were proven on Linux only. | Before v1.0.0, or state it in README | SOT 13.5 item 5 |
 | Native keychains on macOS and Windows | Tested with a fake backend only. | Before v1.0.0 | SOT 13.2 |
