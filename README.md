@@ -200,7 +200,7 @@ notostack uninstall --dry-run
 notostack uninstall [--purge-secrets]
 ```
 
-`install` changes only these, all recorded in `<home>/manifest.json` (which it creates, with a `manifest.json.lock` beside it): one hook group in `~/.claude/settings.json`, one marked `routing` block in `~/.claude/CLAUDE.md`, and with `--accept-license litellm` the gateway under `<home>/gateway` (Linux and macOS; it uses the network and takes about 600 to 700 MB of disk), and with `--accept-license auto-handoff` the idle handoff (below). It never edits shell profiles, `settings.local.json`, project settings or the ledger, and it does not reinstall notostack (use `--secrets` on the install script for the extra). Without a terminal and without `--yes` it changes nothing and exits 1. `--only ITEM` (repeatable: `hook`, `rules`, `gateway`, `handoff`, `ccusage`, `agent-models`, `cooperate`, `ponytail`, `caveman`, `handoff-skill`) limits every mode, `--dry-run`, `--yes` and the questions, to those items. A plain `--yes` never adds `agent-models`, `cooperate`, `ponytail`, `caveman` or `handoff-skill`; name them with `--only`. Blocks and files of ours that you chose before are kept up to date. A dry run that would install a third-party part also prints its license text, and records no consent. `uninstall` removes what the manifest records in reverse order, keeps your ledger and other files in `<home>`, keeps stored secrets unless you pass `--purge-secrets`, and removes `manifest.json` and an empty `<home>`. Exit codes: 0 done, up to date or dry run; 1 refused or failed; 2 unknown tool name or `--only` item. Run `uninstall` before removing the tool: the hook command points into the tool's own Python.
+`install` changes only these, all recorded in `<home>/manifest.json` (which it creates, with a `manifest.json.lock` beside it): one hook group in `~/.claude/settings.json`, one marked `routing` block in `~/.claude/CLAUDE.md`, and with `--accept-license litellm` the gateway under `<home>/gateway` (Linux and macOS; it uses the network and takes about 600 to 700 MB of disk), and with `--accept-license auto-handoff` the idle handoff (below). It never edits shell profiles, `settings.local.json`, project settings or the ledger, and it does not reinstall notostack (use `--secrets` on the install script for the extra). Without a terminal and without `--yes` it changes nothing and exits 1. `--only ITEM` (repeatable: `hook`, `rules`, `gateway`, `handoff`, `ccusage`, `observer`, `agent-models`, `cooperate`, `ponytail`, `caveman`, `handoff-skill`) limits every mode, `--dry-run`, `--yes` and the questions, to those items. A plain `--yes` never adds `agent-models`, `cooperate`, `ponytail`, `caveman` or `handoff-skill`; name them with `--only`. Blocks and files of ours that you chose before are kept up to date. A dry run that would install a third-party part also prints its license text, and records no consent. `uninstall` removes what the manifest records in reverse order, keeps your ledger and other files in `<home>`, keeps stored secrets unless you pass `--purge-secrets`, and removes `manifest.json` and an empty `<home>`. Exit codes: 0 done, up to date or dry run; 1 refused or failed; 2 unknown tool name or `--only` item. Run `uninstall` before removing the tool: the hook command points into the tool's own Python.
 
 ### Settings
 
@@ -214,6 +214,15 @@ notostack settings lead --reset         # back to the default; without a name: a
 notostack install --yes --set lead=local-first --set idle-minutes=40    # in a script
 notostack settings --json               # for other programs
 ```
+
+#### In the browser
+
+```
+notostack install --only observer       # shows the license (MIT) and asks
+notostack observe                       # opens the page; Ctrl+C stops it
+```
+
+`notostack observe` shows the same settings as a web page and applies a change the way the terminal does. `install` puts FastAPI and uvicorn (hash-pinned, about 12 MB) into `<home>/observer`, and `uninstall` deletes them. The page is served to this computer only (127.0.0.1) and loads nothing from the internet. It needs a key that is new at each start and is part of the address, so do not share the address. `local-check` holds a command, so the page shows it and only the terminal changes it. `--port` picks the port and `--no-browser` only prints the address.
 
 | Setting | Default | What it decides |
 |---|---|---|

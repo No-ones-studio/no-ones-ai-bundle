@@ -737,7 +737,7 @@ class OnlyTests(Sandbox):
         named = self.run_cli(
             "install", "--dry-run", "--accept-license", "litellm",
             "--only", "hook", "--only", "rules", "--only", "gateway", "--only", "handoff",
-            "--only", "ponytail", "--only", "caveman",
+            "--only", "observer", "--only", "ponytail", "--only", "caveman",
         )
         self.assertEqual(named, plain)
 

@@ -27,6 +27,8 @@ from notostack.gateway_cli import run as run_gateway
 from notostack.keys_cli import add_parsers as add_keys_parsers
 from notostack.keys_cli import run as run_keys
 from notostack.manifest import empty_manifest
+from notostack.observer import add_parsers as add_observer_parsers
+from notostack.observer import run as run_observer
 from notostack.paths import notostack_home
 from notostack.registry import ToolSpec, find_tool, load_bundled_registry
 from notostack.report_cli import add_parsers as add_report_parsers
@@ -92,6 +94,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_gateway_parsers(subcommands)
     add_delegate_parsers(subcommands)
     add_settings_parsers(subcommands)
+    add_observer_parsers(subcommands)
     add_setup_parsers(subcommands)
     return parser
 
@@ -148,6 +151,8 @@ def main(argv: list[str] | None = None, context: Context | None = None) -> int:
         return run_models(args, active)
     if args.command == "settings":
         return run_settings(args, active)
+    if args.command == "observe":
+        return run_observer(args, active)
     if args.command == "free":
         return run_free(args, active.home(), active.is_tty)
     if args.command in ("run", "delegate") and active.is_tty() and sys.stdout.isatty():

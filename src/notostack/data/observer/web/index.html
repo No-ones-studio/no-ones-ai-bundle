@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>notostack settings</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="top">
+    <b>notostack</b>
+    <span id="version"></span>
+  </div>
+  <h1>Who does the work</h1>
+  <p id="route-text"></p>
+  <svg id="route" aria-hidden="true"></svg>
+</header>
+<nav id="groups" aria-label="Groups of settings"></nav>
+<main>
+  <div id="notice" role="alert" hidden></div>
+  <div id="result" role="status" tabindex="-1" hidden></div>
+  <form id="settings" novalidate></form>
+  <p class="file" id="file"></p>
+</main>
+<footer id="bar" hidden>
+  <p id="count" role="status"></p>
+  <button type="button" id="discard">Discard</button>
+  <button type="submit" form="settings" id="save">Save and apply</button>
+</footer>
+<noscript>This page needs JavaScript.</noscript>
+<script type="module" src="app.js"></script>
+</body>
+</html>

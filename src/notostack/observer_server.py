@@ -1,0 +1,165 @@
+"""The web app of ``notostack observe``. It needs FastAPI, so only observer.run imports it.
+
+Three things keep other people and other web pages out: it listens on 127.0.0.1 only, it answers only to its own
+address (a page elsewhere that points its name at this computer gets nothing), and every call needs a key that is new at
+each start. The key comes in the part of the address after #, which browsers do not send. Other users of this computer
+can see the command line that opens the browser, so the key in that address works once.
+"""
+
+import secrets
+import threading
+from collections.abc import Callable, Mapping
+from dataclasses import replace
+from importlib.resources import files
+from pathlib import Path
+from socket import socket
+from typing import TYPE_CHECKING, Any
+
+import uvicorn
+from fastapi import Body, FastAPI, Request
+from fastapi.responses import JSONResponse, Response
+
+from notostack import __version__, gateway
+from notostack.catalog import LOCAL_TIER, load_models
+from notostack.gateway_resume import choose_options, local_models
+from notostack.secretstore import default_passphrase, open_store
+from notostack.settings import COMMAND, SETTINGS_FILENAME, SettingsError, check, describe, find, read
+from notostack.settings_cli import change, differences, shown, warnings
+from notostack.setup_cli import HANDLED_ERRORS
+
+if TYPE_CHECKING:
+    from notostack.cli import Context
+
+WEB = files("notostack").joinpath("data", "observer", "web")
+PAGES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/hanken-grotesk.woff2": ("hanken-grotesk.woff2", "font/woff2"),
+}
+HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; "
+                               "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
+
+
+class Keys:
+    def __init__(self) -> None:
+        self.session = secrets.token_urlsafe(32)
+        self._once: str | None = None
+
+    def once(self) -> str:
+        self._once = secrets.token_urlsafe(32)
+        return self._once
+
+    def is_session(self, header: str) -> bool:
+        return secrets.compare_digest(header.encode(), f"Bearer {self.session}".encode())
+
+    def exchange(self, key: str) -> str | None:
+        if self._once is None or not secrets.compare_digest(key.encode(), self._once.encode()):
+            return None
+        self._once = None
+        return self.session
+
+
+def view(home: Path) -> dict[str, Any]:
+    models = [model for model in load_models(home) if model.provider == gateway.TOOL]
+    return {
+        "version": __version__, "file": str(home / SETTINGS_FILENAME), "settings": describe(home), "warnings": warnings(home),
+        "models": [{"id": m.id, "local": m.tier == LOCAL_TIER, "can_lead": gateway.is_agent_sized(m)} for m in models],
+    }
+
+
+def apply_changes(ctx: "Context", changes: Mapping[str, Any]) -> dict[str, Any]:
+    """Check everything first, so a wrong value changes nothing. Raises SettingsError then."""
+    for name, value in changes.items():
+        if find(name).kind == COMMAND:
+            raise SettingsError(f"{name} holds a command, so it can be changed only with `notostack settings {name}`")
+        if value is not None:
+            check(name, value)
+    before, problem, done = read(ctx.home()), None, []
+    try:
+        done = [shown(line) for line in change(ctx, changes)]
+    except HANDLED_ERRORS as exc:
+        problem = str(exc)
+    changed = differences(before, read(ctx.home()))
+    return {"changed": changed, "done": done, "problem": problem, **view(ctx.home())}
+
+
+def without_terminal(ctx: "Context") -> "Context":
+    """Nobody looks at the terminal while they use the page, so nothing may ask there."""
+    def no_one(_: str) -> str:
+        raise EOFError
+
+    return replace(ctx, is_tty=lambda: False, ask=no_one, read_secret=no_one,
+                   secret_store=lambda home: open_store(home, default_passphrase(is_tty=lambda: False)))
+
+
+def create_app(ctx: "Context", keys: Keys, port: int) -> FastAPI:
+    app = FastAPI(title="notostack observer", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
+    hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    lock = threading.Lock()
+
+    def answer(request: Request) -> Response | None:
+        """What to refuse before any route runs."""
+        if request.headers.get("host") not in hosts:
+            return JSONResponse({"detail": "wrong address"}, 421)
+        path = request.url.path
+        if path.startswith("/api/") and path != "/api/session" and not keys.is_session(request.headers.get("authorization", "")):
+            return JSONResponse({"detail": "this page is from an earlier start; run `notostack observe` again"}, 401)
+        return None
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next: Callable) -> Response:
+        response = answer(request) or await call_next(request)
+        response.headers.update(HEADERS)
+        return response
+
+    async def refused(_: Request, exc: Exception) -> Response:
+        return JSONResponse({"detail": str(exc)}, 400 if isinstance(exc, SettingsError) else 500)
+
+    for kind in (SettingsError, ValueError, OSError):  # a wrong value, a broken settings or models file, a file that cannot be read
+        app.add_exception_handler(kind, refused)
+
+    @app.post("/api/session")
+    def session(key: str = Body(embed=True)) -> Response:
+        found = keys.exchange(key)
+        return JSONResponse({"key": found}) if found else JSONResponse({"detail": "this address was already used"}, 401)
+
+    @app.get("/api/settings")
+    def settings() -> dict[str, Any]:
+        return view(ctx.home())
+
+    @app.get("/api/local-models")
+    def names() -> list[str]:
+        profile, local_port = choose_options(ctx.home(), None, None)
+        return local_models(local_port or gateway.LOCAL_PORTS[profile])
+
+    @app.patch("/api/settings")
+    def update(changes: dict[str, Any] = Body()) -> dict[str, Any]:
+        with lock:
+            return apply_changes(ctx, changes)
+
+    def page(name: str, media_type: str) -> Callable[[], Response]:
+        return lambda: Response(WEB.joinpath(name).read_bytes(), media_type=media_type)
+
+    for path, (name, media_type) in PAGES.items():
+        app.get(path, include_in_schema=False)(page(name, media_type))
+    return app
+
+
+def serve(ctx: "Context", listener: socket, open_browser: Callable[[str], bool] | None) -> None:
+    port, keys = listener.getsockname()[1], Keys()
+    app = create_app(without_terminal(ctx), keys, port)
+    base = f"http://127.0.0.1:{port}/#"
+    print(f"observer: {base}key={keys.session}\nThis address opens your settings, so do not share it. Ctrl+C stops the observer.", flush=True)
+    if open_browser is not None:
+        open_browser(f"{base}once={keys.once()}")
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False, server_header=False))
+    try:
+        server.run(sockets=[listener])
+    except KeyboardInterrupt:  # uvicorn raises it again after a clean stop
+        pass
