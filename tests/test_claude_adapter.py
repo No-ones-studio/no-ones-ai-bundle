@@ -71,7 +71,7 @@ class ClaudeAdapterTests(unittest.TestCase):
             self.assertNotIn(name, env)
         self.assertEqual((env["HOME"], env["TMPDIR"], env["LANG"]), ("/fake/home", "/tmp/x", "C.UTF-8"))
         self.assertEqual(env["PATH"], USER_ENVIRON["PATH"])
-        extra = set(env) - {"PATH", "HOME", "LANG", "TMPDIR"} - ADDED_BY_PYTHON
+        extra = set(env) - {"PATH", "HOME", "LANG", "TMPDIR", "NOTOSTACK_STARTED"} - ADDED_BY_PYTHON
         self.assertLessEqual({name.upper() for name in extra}, {name.upper() for name in WINDOWS_ONLY})
 
     def test_prompt_goes_on_stdin_and_stdin_is_never_inherited(self):

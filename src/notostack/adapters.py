@@ -219,14 +219,14 @@ def _read_key(path: Path) -> str:
     return key
 
 
-def _gateway_credential(home: Path, url: str) -> tuple[str, Callable[[], bool]]:
+def _gateway_credential(home: Path, url: str, key_file: str) -> tuple[str, Callable[[], bool]]:
     from notostack.gateway import GatewayError, key_for  # imported here: gateway imports this module
 
     parts = urlsplit(url)
     if parts.scheme != "http":
         raise AdapterError(f"refusing to send the gateway key over {parts.scheme}; the gateway is plain http")
     try:
-        return key_for(home, parts.hostname or "", parts.port)
+        return key_for(home, parts.hostname or "", parts.port, key_file)
     except (GatewayError, OSError) as exc:
         raise AdapterError(str(exc)) from None
 
@@ -237,6 +237,7 @@ def openai_compatible(
     api_key_file: Path | None = None,
     gateway_home: Path | None = None,
     timeouts: Mapping[str, float] | None = None,
+    gateway_key: str = "master.key",
 ) -> Adapter:
     """Adapter for an OpenAI-compatible chat endpoint on localhost (Ollama, LiteLLM proxy).
 
@@ -250,7 +251,7 @@ def openai_compatible(
         headers = {"Content-Type": "application/json"}
         check = None
         if gateway_home is not None:
-            key, check = _gateway_credential(gateway_home, url)
+            key, check = _gateway_credential(gateway_home, url, gateway_key)
             headers["Authorization"] = f"Bearer {key}"
         elif api_key_file is not None:
             headers["Authorization"] = f"Bearer {_read_key(api_key_file)}"

@@ -1,6 +1,6 @@
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -75,6 +75,15 @@ class HookEntry:
     event: str
     group: dict[str, Any]
     created: str  # one of HOOK_CREATED
+
+
+def hook_module(group: Mapping[str, Any]) -> str | None:
+    """The part of notostack that the group runs: `python -I -m MODULE`. It tells two hooks for one event apart."""
+    try:
+        args = group["hooks"][0]["args"]
+        return args[args.index("-m") + 1]
+    except (LookupError, TypeError, ValueError, AttributeError):
+        return None
 
 
 @dataclass(frozen=True)
@@ -243,8 +252,8 @@ def manifest_from_dict(data: Any) -> Manifest:
     if len({entry.name for entry in secrets}) != len(secrets):
         raise ManifestError("secrets contains duplicate names")
     hooks = _list_of(top.get("hooks", []), "hooks", _parse_hook)
-    if len({(entry.path, entry.event) for entry in hooks}) != len(hooks):
-        raise ManifestError("hooks contains two groups for one file and event")
+    if len({(entry.path, entry.event, hook_module(entry.group)) for entry in hooks}) != len(hooks):
+        raise ManifestError("hooks contains two groups for one file, event and hook")
     blocks = _list_of(top.get("blocks", []), "blocks", _parse_block)
     if len({(entry.path, entry.block_id) for entry in blocks}) != len(blocks):
         raise ManifestError("blocks contains duplicates")

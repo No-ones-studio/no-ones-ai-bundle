@@ -164,15 +164,16 @@ def _ask_claude(prompt: str, project: Path, model: str | None, tools: tuple[str,
 ASK = {HERMES: _ask_hermes, CLAUDE_CODE: _ask_claude}
 
 
-def run_check(check: str, project: Path) -> tuple[bool, str]:
+def run_check(check: str, project: Path, timeout: float | None = None) -> tuple[bool, str]:
     """Whether the user's command succeeds, and the end of what it printed."""
+    timeout = timeout or CHECK_TIMEOUT_SECONDS
     process = subprocess.Popen(check, shell=True, cwd=project, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, start_new_session=os.name != "nt")
     try:
-        out, _ = process.communicate(timeout=CHECK_TIMEOUT_SECONDS)
+        out, _ = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         _kill(process)  # with what the shell started, else it runs on beside the next agent
-        return False, f"stopped after {CHECK_TIMEOUT_SECONDS} s"
+        return False, f"stopped after {timeout:g} s"
     except BaseException:
         _kill(process)
         raise

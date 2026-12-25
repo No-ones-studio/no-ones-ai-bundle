@@ -53,6 +53,9 @@ SUBAGENT_KEYS = ("delegation.provider", "delegation.model")  # unset: a subagent
 SHORTENING_KEY = "compression.prepare_ahead"  # Hermes 1.1.1 ends its turn when a request outgrows the model meanwhile
 NO_PROVIDER = (None, "auto")  # what Hermes has until its user picks one
 HERMES_TIMEOUT_SECONDS = 120
+REVIEW_MODULE = "notostack.reviews"
+WAIT_KEY = "plugins.hook_callback_timeout"  # how long Hermes waits for a plugin
+WAIT_SECONDS, WAIT_DEFAULT = 600, 30  # the most that Hermes accepts, for two checks, a review and a repair; its default
 
 
 class AgentModelsError(Exception):
@@ -193,17 +196,29 @@ OUTSIDE_PROJECT = """These files are outside the project folder {root}. Unless t
 {files}"""
 
 
-def hermes_choice(home: Path) -> str:
+def hermes_choice(home: Path, python: str = sys.executable) -> str:
+    settings = read(home)
+    review = ", ".join(map(_text, [python, "-I", "-m", REVIEW_MODULE, HOME_FLAG, str(home)]))
     return f'''# Lets Hermes's agent choose a model for each subagent. The list is from: notostack models --check
-# It also asks a model of the gateway to check its work once before it ends (`notostack settings final-check`).
+# It also asks a model of the gateway to check its work once before it ends (`notostack settings final-check`),
+# and lets Claude Code review it (`notostack settings claude-review`).
 import json
 import os
+import subprocess
+import threading
+import time
 
 from agent.delegation_provider import DelegationProvider
 
 FOUND = {_text(str(home / FOUND_FILENAME))}
 SHOWN = 10
-IS_CHECKED = {read(home)["final-check"]}
+IS_CHECKED = {settings["final-check"]}
+IS_REVIEWED = {settings["claude-review"]}
+TASKS = {{}}  # what the user asked last in each session
+ENDED = set()  # the sessions whose work has been reviewed
+ANSWERED = {{}}  # the last question of Hermes in each session that one of the callbacks took
+LOCK = threading.Lock()
+AT_ONCE = 4  # Hermes skips a callback that is still at work for another session, so there are several of them
 CHECK = {_text(FINAL_CHECK)}
 OUTSIDE = {_text(OUTSIDE_PROJECT)}
 
@@ -255,9 +270,86 @@ def project():
         return ""
 
 
-def check(model="", attempt=0, changed_paths=(), **_):
-    if attempt or not (model or "").startswith("{PROVIDER}-"):
+def remember(session_id="", user_message="", **_):
+    TASKS.pop(session_id, None)
+    ENDED.discard(session_id)
+    ANSWERED.pop(session_id, None)
+    if len(TASKS) > 100:
+        TASKS.clear()
+        ANSWERED.clear()
+    if isinstance(user_message, str):
+        TASKS[session_id] = user_message
+
+
+def seconds():
+    """How long Hermes waits for this plugin; afterwards it ends without the answer."""
+    try:
+        from hermes_cli.plugins import _resolve_hook_callback_timeout
+        return float(_resolve_hook_callback_timeout()) or {WAIT_SECONDS}
+    except Exception:
+        return {WAIT_DEFAULT}
+
+
+def is_stopped():
+    """Whether the user has stopped this turn. Hermes itself notices only when the plugin has answered."""
+    try:
+        from agent.subagent_lifecycle import get_active_subagent_parent
+        return bool(getattr(get_active_subagent_parent(), "_interrupt_requested", False))
+    except Exception:
+        return False
+
+
+def ask(request, limit):
+    """The review's answer, or None. Its input stays open while it works: when that closes, it stops, with Claude."""
+    done, end = [], time.monotonic() + limit
+    process = subprocess.Popen([{review}], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               text=True, encoding="utf-8")
+
+    def read():
+        with process.stdout as output:
+            done.append(output.read())
+
+    reader = threading.Thread(target=read, daemon=True)
+    try:
+        reader.start()
+        process.stdin.write(json.dumps(request) + "\\n")
+        process.stdin.flush()
+        while reader.is_alive() and time.monotonic() < end and not is_stopped():
+            reader.join(0.5)
+        return json.loads(done[0]) if done else None
+    finally:
+        try:
+            process.stdin.close()
+        except OSError:
+            pass
+        try:
+            process.wait(5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+
+
+def review(session_id, step, changed_paths):
+    if not IS_REVIEWED or session_id in ENDED or os.environ.get("NOTOSTACK_DELEGATED"):
         return None
+    limit = seconds()
+    asked = {{"project": project(), "task": TASKS.get(session_id), "files": list(changed_paths or ()), "step": step,
+             "seconds": limit - 12}}
+    try:
+        said = ask(asked, max(1, limit - 8))
+    except (OSError, ValueError):
+        return None
+    if said is None:
+        return None
+    if said["is_last"]:
+        ENDED.add(session_id)
+    return {{"action": "continue", "message": said["message"]}} if said["message"] else None
+
+
+def check(model="", attempt=0, changed_paths=(), session_id="", **_):
+    if not (model or "").startswith("{PROVIDER}-"):
+        return None
+    if attempt or not IS_CHECKED:
+        return review(session_id, attempt - IS_CHECKED, changed_paths)
     root, text = project(), CHECK
     outside = [path for path in changed_paths or () if root and os.path.isabs(path) and os.path.exists(path)
                and not os.path.realpath(path).startswith(root + os.sep)]
@@ -266,10 +358,22 @@ def check(model="", attempt=0, changed_paths=(), **_):
     return {{"action": "continue", "message": text}}
 
 
+def one_of_several():
+    def callback(session_id="", attempt=0, **more):
+        with LOCK:
+            if ANSWERED.get(session_id) == attempt:
+                return None
+            ANSWERED[session_id] = attempt
+        return check(session_id=session_id, attempt=attempt, **more)
+    return callback
+
+
 def register(ctx):
     ctx.register_delegation_provider(Choice())
-    if IS_CHECKED:
-        ctx.register_hook("pre_verify", check)'''
+    if IS_CHECKED or IS_REVIEWED:
+        ctx.register_hook("pre_llm_call", remember)
+        for _ in range(AT_ONCE):
+            ctx.register_hook("pre_verify", one_of_several())'''
 
 
 HERMES_CHOICE_MANIFEST = f"""name: {PROVIDER}
@@ -284,7 +388,7 @@ def _contents(agent: str, root: Path, home: Path, models: Sequence[Model], pytho
     plugin = root / HERMES_PLUGIN
     choice = root / HERMES_CHOICE
     return {plugin / "__init__.py": hermes_plugin(home, models, python), plugin / "plugin.yaml": HERMES_MANIFEST,
-            choice / "__init__.py": hermes_choice(home), choice / "plugin.yaml": HERMES_CHOICE_MANIFEST}
+            choice / "__init__.py": hermes_choice(home, python), choice / "plugin.yaml": HERMES_CHOICE_MANIFEST}
 
 
 def _owned(manifest: Manifest) -> set[str]:
@@ -367,7 +471,7 @@ def _set(key: str, value: str | None) -> None:
 
 
 def _current() -> dict[str, str | None]:
-    return {key: _hermes("get", key) or None for key in (*DEFAULT_KEYS, *SUBAGENT_KEYS, BACKEND_KEY, SHORTENING_KEY)}
+    return {key: _hermes("get", key) or None for key in (*DEFAULT_KEYS, *SUBAGENT_KEYS, BACKEND_KEY, SHORTENING_KEY, WAIT_KEY)}
 
 
 def _saved_default(home: Path) -> dict | None:
@@ -383,6 +487,7 @@ def plan_default(home: Path, catalog: Sequence[Model]) -> tuple[dict[str, str | 
     is_ours = saved is not None and before["model.provider"] == PROVIDER and before["model.default"] == saved["set"]
     if before[SHORTENING_KEY] == "true" and not (is_ours and SHORTENING_KEY in saved["before"]):  # not switched on again
         wanted[SHORTENING_KEY] = "false"
+    wanted[WAIT_KEY] = _wanted_wait(before[WAIT_KEY], saved["before"].get(WAIT_KEY) if is_ours else None, settings["claude-review"])
     helper, subagents = helper_model(catalog, settings["helpers"]), [before[key] for key in SUBAGENT_KEYS]
     if helper and subagents in ([None, None], [PROVIDER, HELPER_MODEL]):
         wanted |= {"delegation.provider": PROVIDER, "delegation.model": helper.id}
@@ -394,6 +499,18 @@ def plan_default(home: Path, catalog: Sequence[Model]) -> tuple[dict[str, str | 
     return (before, wanted) if is_ours or before["model.provider"] in NO_PROVIDER else None
 
 
+def _wanted_wait(now: str | None, first: str | None, is_reviewed: bool) -> str | None:
+    """Long enough for Claude's review. ``first`` is what Hermes had before notostack. 0 is no limit, and an old Hermes has none."""
+    if first and now not in (first, str(WAIT_SECONDS)):
+        return now  # its user has changed it since
+    if is_reviewed:
+        try:
+            return str(WAIT_SECONDS) if 0 < float(now or 0) < WAIT_SECONDS else now
+        except ValueError:
+            return now
+    return first if first and now == str(WAIT_SECONDS) else now
+
+
 def set_default(home: Path, catalog: Sequence[Model]) -> None:
     planned = plan_default(home, catalog)
     if planned is None:
@@ -402,7 +519,7 @@ def set_default(home: Path, catalog: Sequence[Model]) -> None:
     saved = _saved_default(home)
     kept = {**before, **saved["before"]} if saved and before["model.provider"] == PROVIDER else before
     atomic_write_text(home / DEFAULT_FILENAME, json.dumps({"set": after["model.default"], "before": kept}, indent=2) + "\n")
-    for key in ("model.provider", "model.default", *SUBAGENT_KEYS, SHORTENING_KEY):
+    for key in ("model.provider", "model.default", *SUBAGENT_KEYS, SHORTENING_KEY, WAIT_KEY):
         if before[key] != after[key]:
             _set(key, after[key])
     if after[BACKEND_KEY] != before[BACKEND_KEY]:
@@ -436,6 +553,9 @@ def restore_default(home: Path) -> list[str]:
             _set_choice(False)
         if saved["before"].get(SHORTENING_KEY) == "true" and _hermes("get", SHORTENING_KEY) == "false":
             _set(SHORTENING_KEY, None)
+        first = saved["before"].get(WAIT_KEY)
+        if first and first != str(WAIT_SECONDS) and _hermes("get", WAIT_KEY) == str(WAIT_SECONDS):
+            _set(WAIT_KEY, None if first == str(WAIT_DEFAULT) else first)
         if [_hermes("get", key) for key in SUBAGENT_KEYS] == [PROVIDER, HELPER_MODEL]:
             for key in SUBAGENT_KEYS:
                 _set(key, None)

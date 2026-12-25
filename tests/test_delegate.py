@@ -162,6 +162,50 @@ class CopyTests(DelegateSandbox):
         self.assertEqual((self.repo / "b.bin").read_bytes(), bytes(range(256)))
         self.assertEqual(self.left_over(), [Path(data["patch"]).name])
 
+    def test_apply_puts_the_changes_into_the_files_and_runs_the_check(self):
+        self.act = lambda cwd: (cwd / "a.txt").write_bytes(b"two\n")
+        code, out, _ = self.delegate("--apply", "x")
+        self.assertEqual((code, (self.repo / "a.txt").read_bytes(), self.left_over()), (0, b"two\n", []))
+        self.assertIn("no check is saved", out)
+        projects = self.home / "projects.json"
+        for check, expected, word in (("exit 0", 0, "succeeds"), ("exit 3", 1, "FAILS")):
+            with self.subTest(check=check):
+                (self.repo / "a.txt").write_bytes(b"one\n")
+                projects.write_text(json.dumps({"projects": {str(self.repo): {"check": check}}}), encoding="utf-8")
+                code, out, _ = self.delegate("--apply", "x")
+                self.assertEqual((code, (self.repo / "a.txt").read_bytes()), (expected, b"two\n"))
+                self.assertIn(word, out)
+        self.assertEqual(self.delegate("--apply", "--json", "x")[0], 2)
+
+    def test_apply_gives_the_agent_one_try_at_a_check_that_fails(self):
+        check = f'"{sys.executable}" -c "import pathlib, sys; sys.exit(pathlib.Path(\'new.txt\').read_text() != \'right\')"'
+        self.home.mkdir(exist_ok=True)
+        (self.home / "projects.json").write_text(json.dumps({"projects": {str(self.repo): {"check": check}}}), encoding="utf-8")
+        texts = ["wrong", "right"]
+        self.act = lambda cwd: (cwd / "new.txt").write_text(texts.pop(0))
+        code, out, err = self.delegate("--apply", "make it")
+        self.assertEqual((code, (self.repo / "new.txt").read_text(), len(self.calls)), (0, "right", 2), out + err)
+        self.assertIn("one more try", out)
+        self.assertIn("FAILS", self.calls[1][0][-1])
+        (self.repo / "new.txt").unlink()
+        texts[:] = ["wrong", "wrong again", "right"]
+        self.assertEqual((self.delegate("--apply", "make it")[0], len(self.calls)), (1, 4))
+        (self.repo / "new.txt").unlink()
+        texts[:] = ["wrong", "right"]
+        self.assertEqual((self.delegate("--apply", "--timeout", "50", "make it")[0], len(self.calls)), (1, 5), "no time is left")
+
+    def test_apply_changes_nothing_when_the_file_was_edited_meanwhile(self):
+        def act(cwd):
+            (cwd / "a.txt").write_bytes(b"two\n")
+            (cwd / "new.txt").write_bytes(b"new\n")
+            (self.repo / "a.txt").write_bytes(b"mine\n")
+
+        self.act = act
+        code, out, _ = self.delegate("--apply", "x")
+        self.assertEqual((code, (self.repo / "a.txt").read_bytes(), (self.repo / "new.txt").exists()), (1, b"mine\n", False))
+        self.assertIn("NOT applied", out)
+        self.assertEqual(len(self.left_over()), 1)
+
     def test_write_without_a_change_says_so(self):
         self.assertIn("no files were changed", self.delegate("--write", "x")[1])
         self.assertIn("no files were changed", json.loads(self.delegate("--write", "--json", "x")[1])["warning"])
