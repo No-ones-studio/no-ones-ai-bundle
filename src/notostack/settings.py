@@ -1,0 +1,230 @@
+"""Every setting of notostack in one list, and the one file that holds the user's choices: ``<home>/settings.json``.
+
+The file has only what differs from the defaults. `notostack install` and `notostack settings` (settings_cli.py) are the
+two screens for it; nothing here asks or prints, so that another program can use the same functions: ``describe`` for
+what there is, ``check`` for one value, ``save`` to write. ``settings_cli.change`` also puts a change into effect.
+"""
+
+import json
+import re
+import shlex
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from notostack.fileio import atomic_write_text, file_lock
+
+SETTINGS_FILENAME = "settings.json"
+LOCK_FILENAME = "settings.json.lock"
+FREE_FIRST, LOCAL_FIRST, FREE_ONLY, LOCAL_ONLY = ORDERS = ("free-first", "local-first", "free-only", "local-only")
+CHOICE, ORDER, NUMBER, SWITCH, TEXT, NAMES, COMMAND = "choice", "order", "number", "switch", "text", "names", "command"
+MODEL_NAME = re.compile(r"[^\s\"'\\]+")
+MODELS, LOCAL, SESSIONS, LIMITS = "models", "local model", "Claude Code sessions", "time and other limits"
+
+
+class SettingsError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Setting:
+    name: str
+    group: str
+    kind: str
+    default: Any
+    label: str
+    help: str
+    choices: tuple[tuple[str, str], ...] = ()
+    minimum: int | None = None
+    maximum: int | None = None
+    is_advanced: bool = False
+
+
+ORDER_CHOICES = (
+    (FREE_FIRST, "free models first, a local one when none of them answers"),
+    (LOCAL_FIRST, "the local model first, free ones when it cannot answer"),
+    (FREE_ONLY, "free models only"),
+    (LOCAL_ONLY, "local models only"),
+)
+SETTINGS = (
+    Setting("lead", MODELS, ORDER, FREE_FIRST, "Who leads the work in Hermes and Codex CLI",
+            "The models behind notostack-auto, their default. The name of one model puts that one first. A local model "
+            "has to be strong to lead: a 4B model failed our test, in which it had to plan and hand out work.",
+            ORDER_CHOICES),
+    Setting("helpers", MODELS, ORDER, LOCAL_FIRST, "Who does the tasks that Hermes hands to its subagents",
+            "The models behind notostack-helper. While the local model is at work for one task, the next one goes to a "
+            "free model.", ORDER_CHOICES),
+    Setting("agent-picks-model", MODELS, SWITCH, True, "Hermes picks a model for each subagent",
+            "Its agent sees the list of `notostack models` with the test results. Off: every subagent follows `helpers`. "
+            "Needs Hermes 0.22.5 or newer."),
+    Setting("spread", MODELS, SWITCH, True, "Spread tasks over the free providers",
+            "Tasks that run side by side go to different providers, so each limit lasts longer. Off: always the best "
+            "model that works.", is_advanced=True),
+    Setting("skip-models", MODELS, NAMES, (), "Models that are never used",
+            "Names from `notostack models`, separated by spaces.", is_advanced=True),
+    Setting("check-days", MODELS, NUMBER, 7, "Days until `install` tests the free models again",
+            "0: only when you run `notostack models --check`.", minimum=0, maximum=365, is_advanced=True),
+    Setting("local-model", LOCAL, TEXT, "", "Local model",
+            "Its name in Ollama or llama-swap. Empty: the local models of models.json."),
+    Setting("local-context", LOCAL, NUMBER, 65_536, "Context window of that local model, in tokens",
+            "What it is loaded with. With Ollama, notostack asks for this size; in llama-swap you set it yourself. Hermes "
+            "needs 64000 or more.", minimum=2_048, maximum=2_000_000),
+    Setting("local-server", LOCAL, CHOICE, "auto", "Program that serves the local models",
+            "auto: the one that answers, or the one used last.",
+            (("auto", "find it"), ("ollama", "Ollama"), ("llama-swap", "llama-swap, or another server like OpenAI's")),
+            is_advanced=True),
+    Setting("local-port", LOCAL, NUMBER, 0, "Port of that program on this computer",
+            "0: the usual one, 11434 for Ollama and 8080 for llama-swap.", minimum=0, maximum=65_535, is_advanced=True),
+    Setting("local-check", LOCAL, COMMAND, (), "Command that says whether local models may run now",
+            "For example a script that fails while a game runs. Exit code 0 means yes; anything else sends the work to "
+            "free models. Empty: always yes."),
+    Setting("compact-at", SESSIONS, NUMBER, 300_000, "Compact a Claude Code session at this many tokens",
+            "Smaller is cheaper, and Claude forgets details sooner. It is `autoCompactWindow` in Claude Code's settings.",
+            minimum=100_000, maximum=1_000_000),
+    Setting("idle-minutes", SESSIONS, NUMBER, 50, "Write a handoff note after this many idle minutes",
+            "Claude's prompt cache lasts 60 minutes; after that, going on in a long session costs much more.",
+            minimum=1, maximum=55),
+    Setting("handoff-at", SESSIONS, NUMBER, 0, "Also hand off to a new session at this many tokens",
+            "0: only after an idle break.", minimum=0, maximum=1_000_000),
+    Setting("patience-seconds", LIMITS, NUMBER, 45, "Wait for a free model to begin while another one is ready",
+            "", minimum=5, maximum=600, is_advanced=True),
+    Setting("answer-seconds", LIMITS, NUMBER, 180, "Wait for a model to begin when no other one is ready",
+            "", minimum=10, maximum=1_800, is_advanced=True),
+    Setting("whole-answer-seconds", LIMITS, NUMBER, 300, "Cut an answer of a free model after this time",
+            "Some free models never stop writing.", minimum=30, maximum=3_600, is_advanced=True),
+    Setting("rest-seconds", LIMITS, NUMBER, 300, "Leave a free model alone for this long after a failure",
+            "Six times as long after the second failure in a row, then 24 and 72 times.", minimum=10, maximum=3_600,
+            is_advanced=True),
+    Setting("delegate-seconds", LIMITS, NUMBER, 540, "Time for a task that one agent hands to the other",
+            "Claude Code stops a command after 10 minutes at most.", minimum=30, maximum=86_400, is_advanced=True),
+    Setting("run-tiers", LIMITS, NUMBER, 3, "Tiers that `notostack run` tries before it gives up",
+            "", minimum=1, maximum=5, is_advanced=True),
+    Setting("gateway-port", LIMITS, NUMBER, 4_000, "Port of the gateway on this computer",
+            "", minimum=1_024, maximum=65_535, is_advanced=True),
+)
+BY_NAME = {setting.name: setting for setting in SETTINGS}
+DEFAULTS: Mapping[str, Any] = {setting.name: setting.default for setting in SETTINGS}
+
+
+def find(name: str) -> Setting:
+    if name not in BY_NAME:
+        raise SettingsError(f"no setting is called {name!r}; `notostack settings` lists them")
+    return BY_NAME[name]
+
+
+def _number(setting: Setting, value: Any) -> int:
+    text = value.strip().replace(",", "").replace("_", "") if isinstance(value, str) else value
+    if isinstance(text, str) and text.isascii() and text.isdigit():
+        text = int(text)
+    if isinstance(text, bool) or not isinstance(text, int) or not setting.minimum <= text <= setting.maximum:
+        raise SettingsError(f"{setting.name} must be a whole number from {setting.minimum} to {setting.maximum}")
+    if setting.name == "handoff-at" and 0 < text < 50_000:  # what the plugin accepts
+        raise SettingsError("handoff-at must be 0 or at least 50000")
+    return text
+
+
+def _words(setting: Setting, value: Any) -> tuple[str, ...]:
+    try:
+        words = shlex.split(value) if isinstance(value, str) else value
+    except ValueError as exc:
+        raise SettingsError(f"{setting.name}: {exc}") from None
+    if not isinstance(words, (list, tuple)) or not all(isinstance(word, str) and word for word in words):
+        raise SettingsError(f"{setting.name} must be a list of words")
+    return tuple(words)
+
+
+def check(name: str, value: Any) -> Any:
+    """The value as notostack uses it, from text or from JSON. Raises SettingsError with what is allowed."""
+    setting = find(name)
+    if setting.kind == NUMBER:
+        return _number(setting, value)
+    if setting.kind in (NAMES, COMMAND):
+        return _words(setting, value)
+    if setting.kind == SWITCH:
+        text = {True: "on", False: "off"}.get(value, value) if isinstance(value, bool) else value
+        if text not in ("on", "off", "yes", "no"):
+            raise SettingsError(f"{name} must be on or off")
+        return text in ("on", "yes")
+    if not isinstance(value, str):
+        raise SettingsError(f"{name} must be text")
+    value = value.strip()
+    if setting.kind == CHOICE and value not in dict(setting.choices):
+        raise SettingsError(f"{name} must be one of: {', '.join(dict(setting.choices))}")
+    if (value or setting.kind == ORDER) and not MODEL_NAME.fullmatch(value):
+        raise SettingsError(f"{name} must be {'one of: ' + ', '.join(ORDERS) + ', or ' if setting.kind == ORDER else ''}"
+                            "the name of a model")
+    return value
+
+
+def _stored(home: Path) -> dict[str, Any]:
+    path = home / SETTINGS_FILENAME
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise SettingsError(f"cannot read {path}: {type(exc).__name__}") from None
+    if not isinstance(data, dict):
+        raise SettingsError(f"{path} must hold a JSON object")
+    try:
+        return {name: check(name, value) for name, value in data.items()}
+    except SettingsError as exc:
+        raise SettingsError(f"{path}: {exc}") from None
+
+
+def stored_text(home: Path) -> str | None:
+    """The file as it is, for ``restore``."""
+    path = home / SETTINGS_FILENAME
+    return path.read_text(encoding="utf-8-sig") if path.exists() else None
+
+
+def restore(home: Path, before: str | None) -> None:
+    """Undo what was saved since ``stored_text``."""
+    if before is not None:
+        atomic_write_text(home / SETTINGS_FILENAME, before)
+    else:
+        for name in (SETTINGS_FILENAME, LOCK_FILENAME):
+            (home / name).unlink(missing_ok=True)
+
+
+def read(home: Path) -> dict[str, Any]:
+    """Every setting: what the user chose, else the default."""
+    return {**DEFAULTS, **_stored(home)}
+
+
+def save(home: Path, changes: Mapping[str, Any]) -> dict[str, Any]:
+    """Check and store the changes; None puts a setting back to its default. Returns every setting as it is now."""
+    checked = {name: None if value is None else check(name, value) for name, value in changes.items()}
+    for name in checked:
+        find(name)
+    if all(read(home)[name] == (DEFAULTS[name] if value is None else value) for name, value in checked.items()):
+        return read(home)
+    with file_lock(home / LOCK_FILENAME):
+        kept = {name: value for name, value in {**_stored(home), **checked}.items()
+                if value is not None and value != DEFAULTS[name]}
+        path = home / SETTINGS_FILENAME
+        if kept:
+            atomic_write_text(path, json.dumps(kept, indent=2, ensure_ascii=False) + "\n")
+        else:
+            path.unlink(missing_ok=True)
+    return {**DEFAULTS, **kept}
+
+
+def text(name: str, value: Any) -> str:
+    """The value as the user types it."""
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    if isinstance(value, (list, tuple)):
+        return shlex.join(value)
+    return str(value)
+
+
+def describe(home: Path) -> list[dict[str, Any]]:
+    """The whole list with the present values, ready for JSON. ``runs_a_command``: a program that changes it can run
+    anything as the user, so a web page should show it only."""
+    values = read(home)
+    return [{"name": s.name, "group": s.group, "type": s.kind, "label": s.label, "help": s.help, "value": values[s.name],
+             "default": s.default, "choices": [{"value": value, "label": label} for value, label in s.choices],
+             "minimum": s.minimum, "maximum": s.maximum, "advanced": s.is_advanced, "runs_a_command": s.kind == COMMAND}
+            for s in SETTINGS]

@@ -12,7 +12,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from notostack import agent_models, ccusage, claude_hooks, gateway, handoff, shared_rules, skills
 from notostack.agents import AGENTS, CLAUDE_CODE, CODEX, CODEX_OVERRIDE, HERMES, Agent, agent_root, found_agents, missing_message
@@ -31,6 +31,9 @@ from notostack.jsonkey import parse_object, serialize_like
 from notostack.menu import choose
 from notostack.paths import MANIFEST_FILENAME
 from notostack.registry import ToolSpec, find_tool
+from notostack.settings import LIMITS, LOCAL, MODELS, SESSIONS, read, restore, save, stored_text
+from notostack.settings_cli import apply as apply_settings
+from notostack.settings_cli import differences, edit, offer_local_model, parse_pairs, warnings
 from notostack.secretstore import SecretsError, delete_secret
 
 if TYPE_CHECKING:
@@ -111,6 +114,10 @@ def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser
     install.add_argument(
         "--only", action="append", default=[], choices=ONLY_CHOICES, metavar="ITEM",
         help=f"plan only this item (repeatable; one of: {', '.join(ONLY_CHOICES)}; default: ask, or all of them)",
+    )
+    install.add_argument(
+        "--set", action="append", default=[], metavar="NAME=VALUE",
+        help="choose a setting, for example lead=local-first (repeatable; `notostack settings --list` shows them all)",
     )
     uninstall = subcommands.add_parser("uninstall", help="remove everything the manifest records, in reverse order")
     uninstall.add_argument("--dry-run", action="store_true", help="show what would be removed, with diffs, and write nothing")
@@ -332,6 +339,8 @@ def _choose_items(ctx: "Context", args: argparse.Namespace, agents: tuple[Agent,
         return frozenset(args.only)
     has_claude = AGENTS[CLAUDE_CODE] in agents
     left_out = frozenset() if has_claude else CLAUDE_ONLY_ITEMS
+    if asks and GATEWAY_SUPPORTED and {agent.name for agent in agents} & set(agent_models.SUPPORTED):
+        offer_local_model(ctx.home(), ctx.ask)
     if agents == (AGENTS[CLAUDE_CODE],) and ccusage.TOOL not in args.accept_license:
         left_out |= {CCUSAGE_ITEM}  # the report reads Claude Code itself
     blocks = {block.block_id for block in read_manifest(ctx.home()).blocks}
@@ -390,7 +399,7 @@ def _report_handoff(ctx: "Context", chosen: bool, home: Path) -> bool:
     if not planned.plugins and not planned.sets_window:
         print("handoff: already set up outside notostack; left alone")
         return False
-    window = (f"set {handoff.WINDOW_KEY} to {handoff.WINDOW_TOKENS}" if planned.sets_window
+    window = (f"set {handoff.WINDOW_KEY} to {read(home)[handoff.WINDOW_SETTING]}" if planned.sets_window
               else f"keep your {handoff.WINDOW_KEY}")
     how = "will" if chosen else f"pass --accept-license {handoff.TOOL} to"
     print(f"handoff: not installed; {how} copy its catalog to {home / handoff.DIRNAME}, install these plugins with "
@@ -504,6 +513,25 @@ def _apply(
     return any([bool(items), *[installers[name](ctx, accepted, interactive) for name in optional]])
 
 
+def refresh_agent_models(ctx: "Context") -> list[str]:
+    """After a changed setting: write the agents' files again where `agent-models` is installed."""
+    home, manifest = ctx.home(), read_manifest(ctx.home())
+    if not shared_rules.recorded_paths(manifest, agent_models.BLOCK_ID):
+        return []
+    items = [item for item in _plan_agent_models(home, ctx.claude_dir(), (), manifest) if item.before != item.after]
+    for item in items:
+        item.apply()
+    return [item.label for item in items]
+
+
+def _choose_settings(ctx: "Context", args: argparse.Namespace, wanted: frozenset[str], asks: bool) -> None:
+    """Save the settings of --set, and after the menu show the screen with the ones that matter for the chosen items."""
+    save(ctx.home(), parse_pairs(args.set))
+    groups = ((MODELS, LOCAL) if wanted & {MODELS_ITEM, GATEWAY_ITEM} else ()) + ((SESSIONS,) if HANDOFF_ITEM in wanted else ())
+    if asks and groups and not args.only:
+        edit(ctx.home(), ctx.ask, (*groups, LIMITS))
+
+
 def _starts_gateway(home: Path, wanted: frozenset[str], optional: list[str]) -> bool:
     return gateway.is_supported() and bool(wanted & {GATEWAY_ITEM, MODELS_ITEM}) and (
         GATEWAY_ITEM in optional or is_outdated(home))
@@ -517,6 +545,14 @@ def _bring_up_gateway(ctx: "Context") -> None:
         print(f"warning: the gateway was not started: {exc}\nStart it with `notostack gateway start`", file=sys.stderr)
     else:
         print(f"applied: {done}" if done else "gateway: runs with the current models, or has none to serve")
+
+
+def _apply_settings(ctx: "Context", before: Mapping[str, Any]) -> None:
+    try:
+        for line in apply_settings(ctx, before):
+            print(f"applied: {line}")
+    except HANDLED_ERRORS as exc:
+        print(f"warning: the settings are saved, but not all of them took effect: {exc}", file=sys.stderr)
 
 
 def _print_doctor(ctx: "Context") -> None:
@@ -536,7 +572,9 @@ def run_install(args: argparse.Namespace, ctx: "Context") -> int:
         return FAILURE_EXIT_CODE
     home = ctx.home()
     asks = interactive and not args.dry_run
+    is_kept, before, changed = False, None, []
     try:
+        before, before_text = read(home), stored_text(home)
         agents = _choose_agents(ctx, args.agent, asks, matters=not args.only or bool({RULES_ITEM, *skills.SETS} & set(args.only)))
         has_claude = AGENTS[CLAUDE_CODE] in agents
         claude_only = _asks_for_claude_only(args)
@@ -547,11 +585,16 @@ def run_install(args: argparse.Namespace, ctx: "Context") -> int:
         if not agents and (not args.only or set(args.only) & {HOOK_ITEM, RULES_ITEM}):
             raise claude_hooks.HooksError(_none_found_message(ctx.claude_dir()))
         wanted = _choose_items(ctx, args, agents, asks)
+        _choose_settings(ctx, args, wanted, asks)
+        changed = differences(before, read(home))
         if not args.dry_run and MODELS_ITEM in wanted:
             check_when_due(ctx, home)  # first, because the agents' files name the models
         planned = _plan_items(home, ctx.claude_dir(), wanted, agents)
         items = [item for item in planned if item.before != item.after or item.adopts]
         _show_items(planned, items)
+        print("".join(f"setting {line}\n" for line in changed), end="")
+        for warning in warnings(home):
+            print(f"warning: {warning}", file=sys.stderr)
         licensed = frozenset(item for item, tool in LICENSED_ITEMS.items() if asks or tool in accepted)
         optional = _report_optional(ctx, licensed, wanted, agents)
         starts_gateway = _starts_gateway(home, wanted, optional)
@@ -564,23 +607,29 @@ def run_install(args: argparse.Namespace, ctx: "Context") -> int:
                 _preview_license(ctx, home, LICENSED_ITEMS[item])
             print("dry run: nothing was written")
             return 0
-        if not items and not optional and not starts_gateway:
+        if not (items or optional or starts_gateway or changed):
             print("nothing to change")
             if asks:
                 ask_once(home, ctx.ask)
             return 0
         is_applied = (args.yes or _approved(ctx, APPLY_PROMPT)) and (
-            _apply(ctx, items, optional, accepted, interactive, agents) or starts_gateway)
+            _apply(ctx, items, optional, accepted, interactive, agents) or starts_gateway or bool(changed))
+        is_kept = is_applied
     except EOFError:
         is_applied = False
     except HANDLED_ERRORS as exc:
         print(f"error: {exc}", file=sys.stderr)
         return FAILURE_EXIT_CODE
+    finally:
+        if before is not None and not is_kept:
+            restore(home, before_text)
     if not is_applied:
         print("nothing was applied", file=sys.stderr)
         return FAILURE_EXIT_CODE
     if starts_gateway:
         _bring_up_gateway(ctx)
+    if changed:
+        _apply_settings(ctx, before)
     if asks:
         ask_once(home, ctx.ask)
     _print_doctor(ctx)

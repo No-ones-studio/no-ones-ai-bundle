@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from notostack import gateway
 from notostack.catalog import FOUND_FILENAME, LOCAL_TIER, CatalogError, load_models, read_found
-from notostack.free_models import QUESTIONS, check, is_due, save
+from notostack.free_models import BUSY, QUESTIONS, check, is_due, save
 from notostack.free_providers import load_free_providers
 from notostack.gateway import GatewayError
 from notostack.gateway_resume import bring_up
@@ -56,6 +56,12 @@ def check_when_due(ctx: "Context", home: Path) -> None:
         print(f"warning: the free models were not tested: {exc}\nTry it with `notostack models --check`", file=sys.stderr)
 
 
+def _result(found: dict) -> str:
+    if found["tools"]:
+        return "ok"
+    return {BUSY: "busy", 200: "no tools", 0: "no answer"}.get(found["status"], f"HTTP {found['status']}")
+
+
 def _rows(home: Path) -> list[dict]:
     tested = {item["model"].get("upstream"): item for item in read_found(home).get("models", ())}
     health = gateway.model_health(home)
@@ -68,6 +74,7 @@ def _rows(home: Path) -> list[dict]:
             "id": model.id, "tier": model.tier, "provider": model.secret, "context_tokens": model.context_tokens,
             "score": found["score"] if found and found["tools"] else None, "of": len(QUESTIONS),
             "seconds": found["seconds"] if found else None,
+            "result": _result(found) if found else NOT_TESTED,
             "failing": seen.error if seen and seen.retry_at > time.time() else None,
         })
     return sorted(rows, key=lambda row: (row["tier"] != LOCAL_TIER, row["score"] is None, -(row["score"] or 0), row["seconds"] or 0))
@@ -77,7 +84,7 @@ def _show(home: Path) -> None:
     print(f"{'model':<44} {'provider':<11} {'context':>9} {'test':>10} {'time':>6}")
     for row in _rows(home):
         context = f"{row['context_tokens'] // 1000}K" if row["context_tokens"] else "?"
-        score = f"{row['score']} of {row['of']}" if row["score"] is not None else NOT_TESTED
+        score = f"{row['score']} of {row['of']}" if row["score"] is not None else row["result"]
         seconds = f"{row['seconds']:.0f} s" if row["seconds"] is not None and row["score"] is not None else ""
         failing = f"  now failing: {row['failing']}" if row["failing"] else ""
         print(f"{row['id']:<44} {row['provider'] or row['tier']:<11} {context:>9} {score:>10} {seconds:>6}{failing}")

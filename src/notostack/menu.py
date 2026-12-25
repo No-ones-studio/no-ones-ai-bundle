@@ -3,6 +3,20 @@
 from collections.abc import Callable, Sequence
 
 
+def choose_one(ask: Callable[[str], str], title: str, options: Sequence[str], default: int) -> int:
+    """The chosen position (from 0). Enter takes the default. EOFError passes through."""
+    print(title)
+    for number, option in enumerate(options, start=1):
+        print(f"  {number}. {option}")
+    while True:
+        answer = ask(f"Number [{default + 1}]: ").strip()
+        if not answer:
+            return default
+        if answer.isdecimal() and 1 <= int(answer) <= len(options):
+            return int(answer) - 1
+        print(f"please answer with a number from 1 to {len(options)}")
+
+
 def choose(
     ask: Callable[[str], str], title: str, options: Sequence[str], default: Sequence[int],
 ) -> tuple[int, ...]:

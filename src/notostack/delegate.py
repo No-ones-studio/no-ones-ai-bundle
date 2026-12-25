@@ -35,10 +35,10 @@ from notostack.gateway_key import PROJECT_ENV
 from notostack.gateway_resume import resume
 from notostack.ledger import LEDGER_FILENAME, LedgerTooNew, load_ledger, record, remaining, warn_stderr
 from notostack.manifest import ManifestError, read_manifest
+from notostack.settings import FREE_ONLY, LOCAL_FIRST, LOCAL_ONLY, SettingsError, read
 
 DIRNAME = "delegate"
 RUNNING_ENV = "NOTOSTACK_DELEGATED"
-DEFAULT_TIMEOUT_SECONDS = 540  # Claude Code stops a command after 10 minutes at most
 MAX_TASK_CHARS = 100_000  # Hermes takes the task as one argument, and Linux allows 128 KiB for one
 MAX_REPORT_CHARS = 12_000  # the report goes into the caller's context, which is what this should save
 CLAUDE_MODEL = "sonnet"
@@ -183,13 +183,16 @@ def pick_gateway_model(home: Path, project: Path, now: float, wanted: str | None
     if str(plugin) not in recorded or not gateway.is_supported() or not resume(home).healthy:
         return None
     if wanted:  # the gateway itself refuses a free model in a project that is not listed
-        return next((model for model in gateway_models(load_models(home)) if model.id == wanted), None)
+        return next((model for model in gateway_models(load_models(home), read(home)) if model.id == wanted), None)
     ledger = load_ledger(home / LEDGER_FILENAME)
     is_free_allowed = is_allowed(home, project, warn_stderr)
     models = [model for model in gateway_models(load_models(home)) if model.id not in (gateway.AUTO_MODEL, gateway.HELPER_MODEL)]
     free = [model for model in models if model.tier != LOCAL_TIER] if is_free_allowed else []
     local = [model for model in models if model.tier == LOCAL_TIER]
-    return next((model for model in (*free, *local) if remaining(ledger, model, now).usable), None)
+    lead = read(home)["lead"]
+    order = {LOCAL_FIRST: (*local, *free), LOCAL_ONLY: local, FREE_ONLY: free}.get(lead, (*free, *local))
+    return next((model for model in sorted(order, key=lambda model: model.id != lead)
+                 if remaining(ledger, model, now).usable), None)
 
 
 def _hermes_usage(path: Path) -> tuple[str, int, int, bool]:
@@ -427,7 +430,7 @@ def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser
     )
     parser.add_argument("--model", help=f"the model to use (default: {CLAUDE_MODEL}; for Hermes, a gateway model "
                                         "with budget left, else Hermes's own default)")
-    parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS, metavar="SECONDS")
+    parser.add_argument("--timeout", type=float, metavar="SECONDS", help="default: the setting delegate-seconds")
     parser.add_argument("--json", action="store_true", help="print machine-readable output")
     parser.add_argument("task", help="the task text, or - to read it from stdin")
 
@@ -439,7 +442,7 @@ def run(args: argparse.Namespace, home: Path, clock: Callable[[], float]) -> int
         else "the task is empty" if not task.strip()
         else f"the task is longer than {MAX_TASK_CHARS} characters; name files instead" if len(task) > MAX_TASK_CHARS
         else "--shell is for Hermes only" if args.shell and args.to != HERMES
-        else "--timeout must be more than 0" if not args.timeout > 0
+        else "--timeout must be more than 0" if args.timeout is not None and not args.timeout > 0
         else None
     )
     if problem:
@@ -450,8 +453,8 @@ def run(args: argparse.Namespace, home: Path, clock: Callable[[], float]) -> int
         if project is None:
             raise DelegateError("the working directory no longer exists")
         report = delegate(home, project, args.to, task, write=args.write, shell=args.shell, model=args.model,
-                          timeout=args.timeout, clock=clock)
-    except (DelegateError, AdapterError, CatalogError, GatewayError, LedgerTooNew, ManifestError, OSError) as exc:
+                          timeout=args.timeout or read(home)["delegate-seconds"], clock=clock)
+    except (DelegateError, AdapterError, CatalogError, GatewayError, LedgerTooNew, ManifestError, SettingsError, OSError) as exc:
         if args.json:
             print(json.dumps({"error": str(exc)}))
         print(f"error: {exc}", file=sys.stderr)

@@ -10,9 +10,10 @@ import json
 import shutil
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from notostack.agents import AGENTS, CODEX, HERMES
 from notostack.catalog import FOUND_FILENAME, LOCAL_TIER, Model
@@ -21,7 +22,6 @@ from notostack.gateway import (
     AGENT_CONTEXT_TOKENS,
     HELPER_MODEL,
     HOST,
-    PORT,
     TOOL,
     auto_model,
     helper_model,
@@ -34,12 +34,12 @@ from notostack.gateway_key import HOME_FLAG, MODULE
 from notostack.manifest import Manifest, OwnedBlock, update_manifest
 from notostack.markers import HASH_STYLE, upsert_block
 from notostack.router import FREE_TIER
+from notostack.settings import DEFAULTS, read
 from notostack.textfile import write_user_file
 
 BLOCK_ID = "gateway-models"
 PROVIDER = "notostack"
 KEY_ENV = "NOTOSTACK_GATEWAY_KEY"
-BASE_URL = f"http://{HOST}:{PORT}/v1"
 QUESTION_TIMEOUT_SECONDS = 120  # nobody at the terminal: go on without an answer
 KEY_TIMEOUT_SECONDS = 60  # the first call after a reboot starts the gateway
 CODEX_PROFILE = f"{PROVIDER}.config.toml"
@@ -58,11 +58,16 @@ class AgentModelsError(Exception):
     pass
 
 
-def gateway_models(catalog: Sequence[Model]) -> list[Model]:
+def _base_url(home: Path) -> str:
+    return f"http://{HOST}:{read(home)['gateway-port']}/v1"
+
+
+def gateway_models(catalog: Sequence[Model], settings: Mapping[str, Any] = DEFAULTS) -> list[Model]:
     """The gateway's models that can hold an agent's work. The first is the default: the one that tries them all if there
     is one, then the local ones, the rotating one, each free one and the one for subagents."""
     fitting = [m for m in catalog if m.provider == TOOL and is_agent_sized(m)]
-    auto, rotating, helper = auto_model(catalog), rotating_model(catalog), helper_model(catalog)
+    auto, rotating = auto_model(catalog, settings["lead"]), rotating_model(catalog)
+    helper = helper_model(catalog, settings["helpers"])
     return [*([auto] if auto else []), *(m for m in fitting if m.tier == LOCAL_TIER), *([rotating] if rotating else []),
             *(m for m in fitting if m.tier == FREE_TIER), *([helper] if helper else [])]
 
@@ -88,7 +93,7 @@ def codex_profile(home: Path, model: Model, python: str) -> str:
         "",
         f"[model_providers.{PROVIDER}]",
         'name = "notostack gateway"',
-        f"base_url = {_text(BASE_URL)}",
+        f"base_url = {_text(_base_url(home))}",
         'wire_api = "responses"',
         "",
         f"[model_providers.{PROVIDER}.auth]",
@@ -166,7 +171,7 @@ register_provider(Gateway(
     display_name="notostack gateway",
     description="Local and free models (they need the gateway: notostack gateway start)",
     env_vars=("{KEY_ENV}",),
-    base_url="{BASE_URL}",
+    base_url="{_base_url(home)}",
     fallback_models=({names.rstrip()}),
     default_aux_model={_text(model.id)},
 ))'''
@@ -254,7 +259,7 @@ def plan(
     home: Path, agent: str, root: Path, catalog: Sequence[Model], manifest: Manifest, python: str = sys.executable,
 ) -> list[tuple[Path, str, str]]:
     """Each file with its text before and after. Raises when a file of that name is not notostack's."""
-    models = gateway_models(catalog)
+    models = gateway_models(catalog, read(home))
     if not models:
         raise AgentModelsError(
             f"models.json has no gateway model with room for {AGENTS[agent].label} (a context window of at least "
@@ -322,15 +327,15 @@ def _saved_default(home: Path) -> dict | None:
 
 def plan_default(home: Path, catalog: Sequence[Model]) -> tuple[dict[str, str | None], dict[str, str | None]] | None:
     """Hermes's default model settings before and after, or None when its user has chosen a provider or a model."""
-    before, saved = _current(), _saved_default(home)
-    wanted = {"model.provider": PROVIDER, "model.default": gateway_models(catalog)[0].id, "model.base_url": None,
+    before, saved, settings = _current(), _saved_default(home), read(home)
+    wanted = {"model.provider": PROVIDER, "model.default": gateway_models(catalog, settings)[0].id, "model.base_url": None,
               BACKEND_KEY: before[BACKEND_KEY]}
     is_ours = saved is not None and before["model.provider"] == PROVIDER and before["model.default"] == saved["set"]
-    helper, subagents = helper_model(catalog), [before[key] for key in SUBAGENT_KEYS]
+    helper, subagents = helper_model(catalog, settings["helpers"]), [before[key] for key in SUBAGENT_KEYS]
     if helper and subagents in ([None, None], [PROVIDER, HELPER_MODEL]):
         wanted |= {"delegation.provider": PROVIDER, "delegation.model": helper.id}
-        if before[BACKEND_KEY] == NO_BACKEND:
-            wanted[BACKEND_KEY] = PROVIDER
+        if before[BACKEND_KEY] in (NO_BACKEND, PROVIDER):
+            wanted[BACKEND_KEY] = PROVIDER if settings["agent-picks-model"] else NO_BACKEND
     else:
         wanted |= dict.fromkeys(SUBAGENT_KEYS) if subagents == [PROVIDER, HELPER_MODEL] else dict(zip(SUBAGENT_KEYS, subagents))
     wanted = {key: wanted[key] for key in before}  # the same order, so that no change shows as none
@@ -348,8 +353,8 @@ def set_default(home: Path, catalog: Sequence[Model]) -> None:
     for key in ("model.provider", "model.default", *SUBAGENT_KEYS):
         if before[key] != after[key]:
             _set(key, after[key])
-    if after[BACKEND_KEY] == PROVIDER != before[BACKEND_KEY]:
-        _set_choice(True)
+    if after[BACKEND_KEY] != before[BACKEND_KEY]:
+        _set_choice(after[BACKEND_KEY] == PROVIDER)
     if _hermes("get", "model.base_url"):  # the address of the provider before
         _set("model.base_url", None)
 

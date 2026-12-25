@@ -20,6 +20,7 @@ from notostack.ledger import (
 )
 from notostack.router import FREE_TIER, NoRoute, RouteError, route
 from notostack.runner import TaskFailed, run_task
+from notostack.settings import SettingsError, read
 
 FAILURE_EXIT_CODE = 1
 USAGE_EXIT_CODE = 2
@@ -161,7 +162,8 @@ def run_task_command(
         return USAGE_EXIT_CODE
     try:
         result = run_task(
-            prompt, args.task_type, home=home, adapters=build_adapters(home), clock=clock, size_tokens=args.size
+            prompt, args.task_type, home=home, adapters=build_adapters(home), clock=clock, size_tokens=args.size,
+            max_attempts=read(home)["run-tiers"],
         )
     except NoRoute as exc:
         if args.json:
@@ -173,7 +175,7 @@ def run_task_command(
             print(json.dumps({"error": "failed", "reason": exc.reason, "attempts": _attempts_json(exc.attempts)}))
         print(f"error: {exc.reason}", file=sys.stderr)
         return FAILURE_EXIT_CODE
-    except (CatalogError, ProviderConfigError, RouteError, LedgerTooNew, OSError) as exc:
+    except (CatalogError, ProviderConfigError, RouteError, LedgerTooNew, SettingsError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return FAILURE_EXIT_CODE
     if args.json:

@@ -31,12 +31,14 @@ from notostack.gateway import (
 )
 from notostack.manifest import read_manifest
 from notostack.secretstore import SecretStore, default_passphrase, get_secret, open_store
+from notostack.settings import read
 
 STOPPED_FILENAME = "stopped"
 LOCK_FILENAME = "resume.lock"
 RESUME_TIMEOUT_SECONDS = 50.0  # below the time an agent waits for its key (agent_models.KEY_TIMEOUT_SECONDS)
 PROBE_TIMEOUT_SECONDS = 1.0
 OLLAMA_PREFIX = "ollama_chat/"
+PROGRAMS = dict(zip(("ollama", "llama-swap"), PROFILES))  # the setting `local-server`
 
 OpenStore = Callable[[Path], SecretStore]
 
@@ -49,14 +51,14 @@ def mark_stopped(home: Path, is_stopped: bool) -> None:
         mark.touch()
 
 
-def _has_models(port: int) -> bool:
-    """Whether a model server answers on this port of this machine."""
+def local_models(port: int) -> list[str]:
+    """The names of the models that a server on this port of this machine lists; empty when none answers."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
         with opener.open(f"http://{HOST}:{port}/v1/models", timeout=PROBE_TIMEOUT_SECONDS) as answer:
-            return bool(json.load(answer)["data"])
+            return [str(model["id"]) for model in json.load(answer)["data"]]
     except (OSError, ValueError, KeyError, TypeError):
-        return False
+        return []
 
 
 def last_options(home: Path) -> tuple[str, int] | None:
@@ -74,12 +76,15 @@ def last_options(home: Path) -> tuple[str, int] | None:
 
 def find_options() -> tuple[str, int]:
     """The profile whose program answers at its default port, else the default profile."""
-    found = next((name for name in PROFILES if _has_models(LOCAL_PORTS[name])), PROFILES[0])
+    found = next((name for name in PROFILES if local_models(LOCAL_PORTS[name])), PROFILES[0])
     return found, LOCAL_PORTS[found]
 
 
 def choose_options(home: Path, profile: str | None, local_port: int | None) -> tuple[str, int | None]:
-    """What the user named; a profile left out is the last one used or the one found, with its port."""
+    """What the user named, in the command or in the settings; else the last one used or the one found, with its port."""
+    settings = read(home)
+    local_port = local_port or settings["local-port"] or None
+    profile = profile or PROGRAMS.get(settings["local-server"])
     if profile:
         return profile, local_port
     found, port = last_options(home) or find_options()
@@ -119,7 +124,7 @@ def is_outdated(home: Path) -> bool:
         return False
     catalog, stored = load_models(home), {entry.name for entry in read_manifest(home).secrets}
     profile, local_port = choose_options(home, None, None)
-    rendered = render_config(catalog, profile, stored, local_port)
+    rendered = render_config(catalog, profile, stored, local_port, read(home)["gateway-port"])
     if not rendered.config["model_list"]:
         return False
     return not status(home).running or running_fingerprint(home) != fingerprint(home, catalog, rendered)

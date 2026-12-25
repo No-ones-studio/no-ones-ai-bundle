@@ -18,17 +18,19 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from notostack.catalog import FOUND_FILENAME, read_found
+from notostack.adapters import local_opener
+from notostack.catalog import FOUND_FILENAME, is_small, read_found
 from notostack.fileio import atomic_write_text, make_private_dir
 from notostack.free_providers import FreeProvider
+from notostack.settings import read
 
 ANSWER_SECONDS = 60
+LOCAL_SECONDS = 300
 LIST_SECONDS = 20
 AT_ONCE = 3  # requests per provider
 MAX_CANDIDATES = 24  # per provider
 MAX_BYTES = 20_000_000
 MIN_CONTEXT_TOKENS = 64_000
-MAX_AGE_SECONDS = 7 * 86400
 BUSY = 429
 # Names of models that do something other than chat with tools.
 OTHER_KINDS = re.compile(
@@ -83,11 +85,23 @@ def fetch(url: str, key: str, body: dict | None, seconds: float) -> tuple[int, A
         "Authorization": f"Bearer {key}", "Content-Type": "application/json", "User-Agent": "notostack"})
     try:
         with urllib.request.build_opener(_NoRedirect()).open(request, timeout=seconds) as response:
-            return response.status, json.loads(response.read(MAX_BYTES))
+            return response.status, json.loads(_read(response, time.monotonic() + seconds))
     except urllib.error.HTTPError as exc:
         return exc.code, None
     except (OSError, ValueError):
         return 0, None
+
+
+def _read(response: Any, deadline: float) -> bytes:
+    """The whole body. The timeout of a request counts for each read only, and some providers send blanks to keep the
+    connection open, so a model that never ends would hold up the check."""
+    parts, size = [], 0
+    while part := response.read1(65536):
+        parts.append(part)
+        size += len(part)
+        if time.monotonic() > deadline or size > MAX_BYTES:
+            raise TimeoutError
+    return b"".join(parts)
 
 
 def candidates(check: Mapping[str, Any], listing: Any) -> dict[str, int | None]:
@@ -125,12 +139,32 @@ def _answer(data: Any) -> tuple[bool, int]:
 
 
 def test_model(provider: FreeProvider, name: str, window: int | None, key: str, ask: Fetch) -> Tested:
+    return _test(provider.check["chat_url"], provider.secret, name, window, key, ask, ANSWER_SECONDS)
+
+
+def _test(url: str, provider: str, name: str, window: int | None, key: str, ask: Fetch, seconds: float) -> Tested:
     started = time.monotonic()
-    status, data = ask(provider.check["chat_url"], key, {
+    status, data = ask(url, key, {
         "model": name, "messages": [{"role": "user", "content": TASK}], "tools": [TOOL], "max_tokens": 8000,
-    }, ANSWER_SECONDS)
+    }, seconds)
     has_tools, score = _answer(data)
-    return Tested(provider.secret, name, status, round(time.monotonic() - started, 1), has_tools, score if has_tools else 0, window)
+    return Tested(provider, name, status, round(time.monotonic() - started, 1), has_tools, score if has_tools else 0, window)
+
+
+def _fetch_local(url: str, key: str, body: dict | None, seconds: float) -> tuple[int, Any]:
+    request = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    try:
+        with local_opener().open(request, timeout=seconds) as response:
+            return response.status, json.loads(_read(response, time.monotonic() + seconds))
+    except urllib.error.HTTPError as exc:
+        return exc.code, None
+    except (OSError, ValueError):
+        return 0, None
+
+
+def test_local(port: int, name: str) -> Tested:
+    """The same questions for a model that a program on this computer serves. It has to be loaded first."""
+    return _test(f"http://127.0.0.1:{port}/v1/chat/completions", "local", name, None, "", _fetch_local, LOCAL_SECONDS)
 
 
 def check(providers: Iterable[FreeProvider], read_key: Callable[[str], str | None], ask: Fetch = fetch,
@@ -158,13 +192,14 @@ def check(providers: Iterable[FreeProvider], read_key: Callable[[str], str | Non
 
 
 def model_id(provider: FreeProvider, name: str) -> str:
-    return f"{provider.secret}-{re.sub(r'[^a-z0-9.]+', '-', name.lower().rpartition('/')[2].removesuffix(':free')).strip('-')}"
+    short = re.sub(r"[^a-z0-9.]+", "-", name.lower().rpartition("/")[2].removesuffix(":free")).strip("-")
+    return f"{provider.secret}-{short.removeprefix(f'{provider.secret}-')}"
 
 
 def save(home: Path, results: Iterable[tuple[FreeProvider, Tested]], now: float) -> None:
     results = list(results)
     models, seen, providers = [], set(), {provider.secret for provider, _ in results}
-    ranked = sorted(results, key=lambda pair: (-pair[1].score, not pair[1].has_tools, pair[1].seconds))
+    ranked = sorted(results, key=lambda pair: (is_small(pair[1].upstream), -pair[1].score, not pair[1].has_tools, pair[1].seconds))
     for provider, tested in ranked:
         name = model_id(provider, tested.upstream)
         if name in seen:
@@ -181,7 +216,8 @@ def save(home: Path, results: Iterable[tuple[FreeProvider, Tested]], now: float)
 
 
 def is_due(home: Path, providers: Iterable[FreeProvider], stored: set[str], now: float) -> bool:
-    """True when a provider with a key was never checked, or the last check is a week old."""
+    """True when a provider with a key was never checked, or the last check is older than the setting ``check-days``."""
+    days = read(home)["check-days"]
     can_check = {provider.secret for provider in providers if provider.check} & stored
     data = read_found(home)
-    return bool(can_check) and (not data or now - data["checked_at"] > MAX_AGE_SECONDS or bool(can_check - set(data["providers"])))
+    return bool(can_check and days) and (not data or now - data["checked_at"] > days * 86400 or bool(can_check - set(data["providers"])))

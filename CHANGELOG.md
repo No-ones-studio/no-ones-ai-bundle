@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Settings.** Everything that was fixed in the code is now yours to choose, in a screen of `notostack install` and with `notostack settings`: which model leads and which one helps (free first, local first, only one kind, or one model by name), the local model and its context window, when Claude Code compacts and hands off, time limits and ports. `notostack install --set NAME=VALUE` does it in a script. The choices are in `<home>/settings.json`.
+- With a local model that can lead, `notostack settings lead local-first` puts it in charge. The screen offers a short test of the model first.
+- `install` finds the models that Ollama or llama-swap serves on this computer and offers them when you have none set up yet.
+- Ollama is asked for the context window that `context_tokens` states. Before, it could cut a long prompt without a word.
 - `notostack install` now sets up Hermes completely. A Hermes without a provider gets the gateway's models as its default (`hermes config`; undone by `uninstall`), and a provider you chose stays.
 - New gateway model `notostack-auto`: the free models where the project is listed for them, then the local ones; elsewhere only the local ones.
 - The rotation of free models is quicker. A model that does not start to answer a streamed request within 45 seconds is left while another one is ready (before: 180 seconds), and LiteLLM no longer repeats a refused request twice by itself.
@@ -11,9 +15,10 @@
 - Hermes's agent picks a model for each subagent (`run_on` in `delegate_task`, Hermes 0.22.5 or newer) from the list with test results. If that model fails, another one steps in.
 - An answer of a free model that does not end is cut after 5 minutes, and the model rests.
 - The notes for Claude Code and Hermes say to work on a separate part while another agent has a task.
+- `notostack models` says why a model did not pass (busy, no answer, HTTP 404), a model that never stops cannot hold up the check, and models under 8 billion parameters are used last.
 - `notostack keys` adds several models per provider when its list names them.
 - notostack asks once per project whether free models may be used there, names the providers, and remembers yes and no: in `install`, `keys`, `run`, `delegate` and at the start of Hermes, only in a terminal. `notostack free [yes|no]` shows or changes the answer. A script or an agent is never asked, and until you answer it is no.
-- `<home>/local_check.json` names a command that says whether the local models may be used now, for example not during a game. While it says no, the gateway uses only free models, and only where they are allowed.
+- The setting `local-check` names a command that says whether the local models may be used now, for example not during a game. While it says no, the gateway uses only free models, and only where they are allowed.
 - New live test `tests/live/calculator_live.py`: Claude Code and Hermes build a small app on their own, together or alone, with hidden checks and token counts.
 - New install items `ponytail` and `caveman` for Claude Code and Hermes, and `handoff-skill` for Hermes. Each is pinned to a commit and asks for its license. A plugin that is installed but switched off is switched on.
 - The menu preselects these, `cooperate` and `agent-models` when the agents and the gateway are there. A plain `--yes` still adds none of them.

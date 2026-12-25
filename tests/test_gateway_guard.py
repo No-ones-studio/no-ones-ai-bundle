@@ -17,6 +17,7 @@ from notostack import gateway, gateway_key, gateway_launcher, gateway_resume
 from notostack.free_tier import allow_project
 from notostack.gateway import GatewayError, gateway_dir, render_config, served_models, status
 from notostack.gateway_launcher import Guard, Rotation
+from notostack.settings import save
 from test_gateway import POSIX_ONLY, LifecycleTests
 
 MASTER, LOCAL = "sk-master", "sk-local"
@@ -217,12 +218,49 @@ class RotationTests(unittest.TestCase):
                 await send({"type": "http.response.body", "body": b".", "more_body": True})
                 await asyncio.sleep(0.01)
 
-        self.guard._app = endless
-        with redirect_stderr(io.StringIO()), mock.patch.object(gateway_launcher, "WHOLE_ANSWER_SECONDS", 0.1):
+        self.guard._app, self.guard._whole = endless, 0.1
+        with redirect_stderr(io.StringIO()):
             self.assertEqual(self.ask()[0], 200)
             self.assertEqual(self.asked, ["a"])
             self.ask()
         self.assertEqual((self.asked, self.health()["a"].error), (["b"], "no answer in time"))
+
+    def order(self, model, key=MASTER, **rules):
+        """The models that are asked when each of them fails."""
+        self.guard._rules.update(rules)
+        self.guard._rotation = Rotation(["a", "b", "c"], os.devnull + "/none", lambda: self.now)
+        self.replies = {**dict.fromkeys("abc", 500), "home": 500}
+        with redirect_stderr(io.StringIO()):
+            status = self.ask(model, key)[0]
+        return "".join(name[0] for name in self.asked), status
+
+    def test_the_settings_say_who_leads_and_who_helps(self):
+        cases = {"free-first": "abch", "local-first": "habc", "free-only": "abc", "local-only": "h", "b": "bach", "home": "habc"}
+        for model in (AUTO, HELPER):
+            for rule, asked in cases.items():
+                with self.subTest(model=model, rule=rule):
+                    self.assertEqual(self.order(model, **{model: rule}), (asked, 500))
+        self.assertEqual(self.order(f"{HELPER}:c", **{HELPER: "local-first"}), ("chab", 500))
+        self.assertEqual(self.order(f"{HELPER}:c", **{HELPER: "local-only"}), ("h", 500), "the setting is stricter")
+
+    def test_a_rule_that_leaves_no_model_is_refused_with_the_reason(self):
+        self.assertEqual(self.order(AUTO, LOCAL, **{AUTO: "local-first"}), ("h", 500))
+        asked, status = self.order(AUTO, LOCAL, **{AUTO: "free-only"})
+        self.assertEqual((asked, status), ("", 503))
+        self.assertIn(b"notostack free yes", self.ask(AUTO, LOCAL)[1])
+
+    def test_without_spreading_every_conversation_gets_the_same_model(self):
+        for is_spread, expected in ((True, ["a", "b"]), (False, ["a", "a"])):
+            rotation = Rotation(["a", "b"], os.devnull + "/none", lambda: 0, is_spread=is_spread)
+            first = rotation.order("one")[0]
+            rotation.take("one", first)
+            self.assertEqual([first, rotation.order("two")[0]], expected)
+
+    def test_the_rest_after_a_failure_follows_the_setting(self):
+        rotation = Rotation(["a"], os.devnull + "/none", lambda: 0, rest_seconds=10)
+        with redirect_stderr(io.StringIO()):
+            rests = [rotation.note("a", 500) or rotation._retry_at("a") for _ in range(5)]
+            self.assertEqual(rests, [10, 60, 240, 720, 720])
 
     def pause(self, *command):
         self.guard._may_use_local = gateway_launcher.LocalCheck([sys.executable, "-c", *command], dict(os.environ))
@@ -300,16 +338,12 @@ class GuardTests(unittest.TestCase):
 
         self.assertEqual([asyncio.run(ask(model_id)) for model_id in ("qwen", "groq")], [503, 200])
 
-    def test_the_check_comes_from_the_users_file(self):
+    def test_the_check_comes_from_the_settings(self):
         with tempfile.TemporaryDirectory() as directory:
-            home, path = Path(directory), Path(directory, gateway.LOCAL_CHECK_FILENAME)
-            self.assertIsNone(gateway.local_check(home))
-            path.write_text('{"command": ["busy", "status"]}', encoding="utf-8")
-            self.assertEqual(gateway.local_check(home), ["busy", "status"])
-            for broken in ("", "[]", '{"command": "busy"}', '{"command": []}'):
-                path.write_text(broken, encoding="utf-8")
-                with self.assertRaises(GatewayError):
-                    gateway.local_check(home)
+            home, rendered = Path(directory), render_config((), "laptop", set())
+            self.assertEqual(gateway.guard_settings(home, (), rendered)["check"], [])
+            save(home, {"local-check": "busy 'status now'"})
+            self.assertEqual(gateway.guard_settings(home, (), rendered)["check"], ["busy", "status now"])
 
     def request(self, key, path=CHAT, method="POST", data=None, body=None, headers=None, kind="http"):
         """The status sent (None: the app got the request) and what the app or the client received."""

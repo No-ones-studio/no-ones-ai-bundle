@@ -72,6 +72,8 @@ def stub_environment(tools):
 
 
 class Sandbox(unittest.TestCase):
+    uses_settings = False
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -96,6 +98,9 @@ class Sandbox(unittest.TestCase):
         no_claude = mock.patch("notostack.handoff.has_claude_command", lambda: False)
         no_claude.start()
         self.addCleanup(no_claude.stop)
+        no_server = mock.patch("notostack.settings_cli.local_models", lambda port: [])
+        no_server.start()
+        self.addCleanup(no_server.stop)
         no_hermes = mock.patch("notostack.agent_models._hermes", side_effect=AgentModelsError("not on PATH"))
         for patch in (no_hermes, mock.patch("notostack.agent_models.has_hermes_command", lambda: False)):
             patch.start()
@@ -120,6 +125,8 @@ class Sandbox(unittest.TestCase):
         self.asked = []
 
         def ask(prompt):
+            if prompt.startswith("Number to change") and not self.uses_settings:
+                return ""  # the settings screen, which only test_settings.py is about
             self.asked.append(prompt)
             return next(replies)
 

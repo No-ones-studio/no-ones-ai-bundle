@@ -39,6 +39,8 @@ from notostack.secrets_cli import run as run_secrets
 from notostack.secretstore import SecretStore, default_passphrase, open_store
 from notostack.setup_cli import add_parsers as add_setup_parsers
 from notostack.setup_cli import run_install, run_uninstall
+from notostack.settings_cli import add_parsers as add_settings_parsers
+from notostack.settings_cli import run as run_settings
 
 FAILURE_EXIT_CODE = 1
 
@@ -89,6 +91,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_models_parsers(subcommands)
     add_gateway_parsers(subcommands)
     add_delegate_parsers(subcommands)
+    add_settings_parsers(subcommands)
     add_setup_parsers(subcommands)
     return parser
 
@@ -143,6 +146,8 @@ def main(argv: list[str] | None = None, context: Context | None = None) -> int:
         return run_keys(args, active)
     if args.command == "models":
         return run_models(args, active)
+    if args.command == "settings":
+        return run_settings(args, active)
     if args.command == "free":
         return run_free(args, active.home(), active.is_tty)
     if args.command in ("run", "delegate") and active.is_tty() and sys.stdout.isatty():

@@ -35,7 +35,10 @@ GUARD_ENV = "NOTOSTACK_GUARD"
 MODEL_PATHS = frozenset({"/v1/models", "/models"})
 CHAT_PATHS = frozenset({"/v1/chat/completions", "/chat/completions", "/v1/responses", "/responses"})
 BEARER = b"bearer "
-PAUSED = "the local models are paused (local_check.json)"
+PAUSED = "the local models are paused (`notostack settings local-check`)"
+NO_FREE = "this project is not listed for free models (`notostack free yes` there allows them; only the user may decide that)"
+# The values of the settings `lead` and `helpers` (settings.ORDERS); any other value is the name of a model.
+FREE_FIRST, LOCAL_FIRST, FREE_ONLY, LOCAL_ONLY = ORDERS = ("free-first", "local-first", "free-only", "local-only")
 
 
 # What a failed model does before it is tried again, longer after each failure in a row.
@@ -64,7 +67,9 @@ class Rotation:
     different providers and their limits. ``facts`` says for each model who provides it and how it did in the last
     check (free_models.py): the better one comes first, then the faster one."""
 
-    def __init__(self, ids, path, clock=time.time, facts=None):
+    def __init__(self, ids, path, clock=time.time, facts=None, rest_seconds=REST_SECONDS[0], is_spread=True):
+        self._rests = [rest_seconds * seconds // REST_SECONDS[0] for seconds in REST_SECONDS]
+        self._is_spread = is_spread
         self._facts = facts or {}
         self._talks = OrderedDict()  # conversation: (model, time of its last request)
         self._ids = ids
@@ -80,7 +85,7 @@ class Rotation:
         """Every model in the order to try; those that rest come last, the first to wake up first."""
         now = self._clock()
         busy = Counter(self._provider(model_id) for other, (model_id, last) in self._talks.items()
-                       if other != talk and now - last < TALK_SECONDS)
+                       if self._is_spread and other != talk and now - last < TALK_SECONDS)
         mine = self._talks.get(talk, (None, 0))[0]
 
         def place(model_id):
@@ -122,12 +127,12 @@ class Rotation:
         elif status in REQUEST_FAULTS or status == CLIENT_GONE:
             return
         else:
-            rest = REST_SECONDS[min(entry["failures"], len(REST_SECONDS) - 1)] if status else REST_SECONDS[0]
+            rest = self._rests[min(entry["failures"], len(self._rests) - 1)] if status else self._rests[0]
             if status == RATE_LIMITED:
                 # Without a hint: a minute, and then as long as after other failures, since it may be the day's limit.
-                hint = retry_after or (REST_SECONDS[min(entry["failures"], len(REST_SECONDS)) - 1] if entry["failures"]
+                hint = retry_after or (self._rests[min(entry["failures"], len(self._rests)) - 1] if entry["failures"]
                                        else RATE_LIMIT_REST_SECONDS)
-                rest = min(hint, REST_SECONDS[-1])
+                rest = min(hint, self._rests[-1])
             entry.update(failures=entry["failures"] + 1, retry_at=self._clock() + rest,
                          error=f"HTTP {status}" if status else "no answer in time")
         self._save()
@@ -182,7 +187,8 @@ class Guard:
     passes a request for the rotating model on to the first free model that answers."""
 
     def __init__(self, app, master_key, local_key, models, rotating, rotation, answer_seconds=ANSWER_SECONDS,
-                 auto=None, auto_local=(), helper=None, may_use_local=None, patience=PATIENCE_SECONDS):
+                 auto=None, auto_local=(), helper=None, may_use_local=None, patience=PATIENCE_SECONDS,
+                 whole=WHOLE_ANSWER_SECONDS, lead=FREE_FIRST, helpers=LOCAL_FIRST):
         self._app = app
         self._master = master_key.encode()
         self._local = local_key.encode()
@@ -196,6 +202,8 @@ class Guard:
         self._auto_local = list(auto_local)
         self._helper = helper
         self._patience = patience
+        self._whole = whole
+        self._rules = {auto: lead, helper: helpers}
         self._may_use_local = may_use_local or LocalCheck(None, None)
 
     async def __call__(self, scope, receive, send):
@@ -229,28 +237,37 @@ class Guard:
             return await self._rotate(scope, receive, send, data, self._rotation.order(talk), talk)
         wanted = self._wanted(model)
         if model is not None and (wanted or model in (self._auto, self._helper)):
-            free = [] if is_local else self._rotation.order(talk)
-            local = self._auto_local if await self._may_use_local() else []
+            rule = self._rules[model if model in self._rules else self._helper]
+            free = [] if is_local or rule == LOCAL_ONLY else self._rotation.order(talk)
+            local = self._auto_local if rule != FREE_ONLY and await self._may_use_local() else []
             if not (free or local):
-                return await _refuse(send, PAUSED + ", and this project is not listed for free models", 503)
-            if model == self._auto:  # a free model that just failed is not worth waiting for while a local one can answer
-                both = sorted([*free, *local], key=lambda i: 2 if i in free and self._rotation.rests(i) else i in local)
-            else:  # the local model first, unless it is at work for someone else and a free one is ready
-                mine = self._rotation.model_of(talk)
-
-                def place(i):
-                    rests = i in free and self._rotation.rests(i)
-                    is_taken = i in local and self._rotation.is_busy(i, talk)
-                    return (rests, i != wanted, i != mine, is_taken, i not in local)
-
-                both = sorted([*local, *free], key=place)
-            return await self._rotate(scope, receive, send, data, both, talk)
+                why = [NO_FREE] if is_local and rule != LOCAL_ONLY else []
+                why += [PAUSED] if rule != FREE_ONLY and self._auto_local else []
+                return await _refuse(send, "; ".join(why) or "no model fits the settings `lead` and `helpers`", 503)
+            order = self._order(rule, wanted, free, local, talk, is_lead=model == self._auto)
+            return await self._rotate(scope, receive, send, data, order, talk)
         if isinstance(model, str) and model in self._local_ids and not await self._may_use_local():
             return await _refuse(send, PAUSED, 503)
         attempt = Attempt(self._app, scope, receive, send, body, None)
         await attempt.run()
         if isinstance(model, str) and model in self._ids and attempt.status is not None:
             self._rotation.note(model, attempt.status, attempt.retry_after())
+
+    def _order(self, rule, wanted, free, local, talk, is_lead):
+        """A free model that just failed comes last, then the one asked for or named in the settings comes first."""
+        if rule not in ORDERS:
+            wanted, rule = wanted or rule, LOCAL_FIRST if rule in local else FREE_FIRST
+        if rule in (FREE_FIRST, FREE_ONLY):
+            return sorted([*free, *local], key=lambda i: (i in free and self._rotation.rests(i), i != wanted, i in local))
+        mine = self._rotation.model_of(talk)
+
+        def place(i):
+            rests = i in free and self._rotation.rests(i)
+            # A task for a subagent does not queue behind another one while a free model is ready.
+            is_taken = not is_lead and i in local and self._rotation.is_busy(i, talk)
+            return (rests, i != wanted, not is_lead and i != mine, is_taken, i not in local)
+
+        return sorted([*local, *free], key=place)
 
     def _wanted(self, model):
         """The model behind ``notostack-helper:MODEL``: tried first, and the others when it fails."""
@@ -267,7 +284,7 @@ class Guard:
             body = json.dumps({**data, "model": model_id}).encode()
             sized = {**scope, "headers": [*headers, (b"content-length", str(len(body)).encode())]}
             attempt = Attempt(self._app, sized, receive, send, body, seconds,
-                              None if model_id in self._local_ids else WHOLE_ANSWER_SECONDS)
+                              None if model_id in self._local_ids else self._whole)
             self._rotation.take(talk, model_id)
             await attempt.run()
             self._rotation.note(model_id, attempt.status, attempt.retry_after())
@@ -425,9 +442,13 @@ def main(descriptor: int) -> None:
     except (ImportError, AttributeError) as exc:
         _fail(f"LiteLLM {LITELLM_VERSION} internals are missing ({exc}); reinstall the gateway")
     guard = json.loads(os.environ.pop(GUARD_ENV))
-    rotation = Rotation(guard["rotate"], guard["state"], facts=guard["facts"])
+    limits = guard["limits"]
+    rotation = Rotation(guard["rotate"], guard["state"], facts=guard["facts"], rest_seconds=limits["rest"],
+                        is_spread=guard["is_spread"])
     app = Guard(app, os.environ["LITELLM_MASTER_KEY"], guard["local_key"], guard["models"], guard["rotating"], rotation,
-                auto=guard["auto"], auto_local=guard["auto_local"], helper=guard["helper"], may_use_local=LocalCheck(guard["check"], guard["check_env"]))
+                answer_seconds=limits["answer"], patience=limits["patience"], whole=limits["whole"], auto=guard["auto"],
+                auto_local=guard["auto_local"], helper=guard["helper"], lead=guard["lead"], helpers=guard["helpers"],
+                may_use_local=LocalCheck(guard["check"], guard["check_env"]))
     try:
         server(config(app)).run(sockets=[listener])
     finally:

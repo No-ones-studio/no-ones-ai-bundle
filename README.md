@@ -202,6 +202,38 @@ notostack uninstall [--purge-secrets]
 
 `install` changes only these, all recorded in `<home>/manifest.json` (which it creates, with a `manifest.json.lock` beside it): one hook group in `~/.claude/settings.json`, one marked `routing` block in `~/.claude/CLAUDE.md`, and with `--accept-license litellm` the gateway under `<home>/gateway` (Linux and macOS; it uses the network and takes about 600 to 700 MB of disk), and with `--accept-license auto-handoff` the idle handoff (below). It never edits shell profiles, `settings.local.json`, project settings or the ledger, and it does not reinstall notostack (use `--secrets` on the install script for the extra). Without a terminal and without `--yes` it changes nothing and exits 1. `--only ITEM` (repeatable: `hook`, `rules`, `gateway`, `handoff`, `ccusage`, `agent-models`, `cooperate`, `ponytail`, `caveman`, `handoff-skill`) limits every mode, `--dry-run`, `--yes` and the questions, to those items. A plain `--yes` never adds `agent-models`, `cooperate`, `ponytail`, `caveman` or `handoff-skill`; name them with `--only`. Blocks and files of ours that you chose before are kept up to date. A dry run that would install a third-party part also prints its license text, and records no consent. `uninstall` removes what the manifest records in reverse order, keeps your ledger and other files in `<home>`, keeps stored secrets unless you pass `--purge-secrets`, and removes `manifest.json` and an empty `<home>`. Exit codes: 0 done, up to date or dry run; 1 refused or failed; 2 unknown tool name or `--only` item. Run `uninstall` before removing the tool: the hook command points into the tool's own Python.
 
+### Settings
+
+`notostack install` shows the settings after its first menu, and `notostack settings` shows them at any time. Pick a number to change one, or press Enter to keep them all.
+
+```
+notostack settings                      # the screen (without a terminal: the list)
+notostack settings lead local-first     # change one
+notostack settings lead                 # what it does and what it can be
+notostack settings lead --reset         # back to the default; without a name: all of them
+notostack install --yes --set lead=local-first --set idle-minutes=40    # in a script
+notostack settings --json               # for other programs
+```
+
+| Setting | Default | What it decides |
+|---|---|---|
+| `lead` | `free-first` | who leads the work in Hermes and Codex CLI (`notostack-auto`): `free-first`, `local-first`, `free-only`, `local-only`, or the name of one model, which then comes first |
+| `helpers` | `local-first` | the same for the tasks Hermes hands to its subagents (`notostack-helper`) |
+| `agent-picks-model` | on | Hermes picks a model for each subagent |
+| `local-model`, `local-context` | none, 65536 | a local model from Ollama or llama-swap, without writing `models.json`, and its context window |
+| `local-check` | none | a command that says whether local models may run now |
+| `compact-at` | 300000 | when Claude Code compacts a session (`autoCompactWindow`) |
+| `idle-minutes` | 50 | when an idle session writes its handoff note |
+| `handoff-at` | 0 (off) | also hand off at this many tokens |
+| `spread`, `skip-models`, `check-days` | on, none, 7 | spreading over the providers, models never to use, how often `install` tests the free ones |
+| `local-server`, `local-port`, `gateway-port` | `auto`, 0, 4000 | which program serves the local models, and the ports |
+| `patience-seconds`, `answer-seconds`, `whole-answer-seconds`, `rest-seconds`, `delegate-seconds`, `run-tiers` | 45, 180, 300, 300, 540, 3 | time limits and retries |
+
+- **A local model as leader** has to plan, use tools and check results. When you choose one, the screen offers a short test with five questions. A 4B model failed our test project as leader (23 of 64 checks), and did fine as helper. The test gives a hint; the choice stays yours.
+- A change takes effect at once: the gateway restarts, and the agents' files and the plugin options follow. Restart open Claude Code and Hermes sessions.
+- Your choices are in `<home>/settings.json`, which holds only what differs from the defaults. A later install keeps them, and so does `uninstall`.
+- **Set elsewhere:** the agents and parts to install (the menu of `install`), the projects where free models are allowed (`notostack free`), keys (`notostack keys`), and which tier gets which kind of task (`<home>/rules.json`, see "Routing and quota ledger").
+
 ### Agents
 
 | Agent | What `install` can add | Its directory |
@@ -234,7 +266,8 @@ adds the gateway's `local` and `free` models to Codex CLI and Hermes, in files o
 - **Which models:** those with provider `litellm` and a `context_tokens` of at least 64,000 or none given. Hermes refuses a smaller window. The default is `notostack-auto` when you have both kinds, else the local or the rotating free one.
 - **`notostack-auto` tries them all:** in a project listed for free models the free ones first, then the local ones, and last the free ones that failed a short while ago; everywhere else only the local ones, so Hermes works in any folder.
 - **Hermes hands work to a smaller model by itself.** With both kinds of models, its own subagents (`delegate_task`) get `notostack-helper`: a local model that is not at work for another conversation, else a free one where that is allowed. From Hermes 0.22.5 on, its agent can also pick a model for each subagent from the list of `notostack models`. A short note in `SOUL.md` tells Hermes when to use them. This needs no Claude Code. Subagent settings (`delegation.provider`, `delegation.model`) that you made yourself stay. `hermes -z` starts at most two subagents, a Hermes default (`delegation.oneshot_max_children`).
-- **Keep the GPU free while you play.** Put a command in `<home>/local_check.json`, for example `{"command": ["/home/me/bin/gpu-is-free"]}`, and restart the gateway. The gateway runs it before it uses a local model (the answer counts for 2 seconds). Exit code 0 means the local models may be used. Any other code, or no answer within 5 seconds, means they may not: `notostack-auto` and `notostack-helper` then use only free models, and a local model named directly is refused. In a project that is not listed for free models nothing is left to use, and the agent is told so. A request that has already started is not stopped, and programs that call your local server directly are not affected.
+- **Keep the GPU free while you play.** The setting `local-check` takes a command, for example `notostack settings local-check /home/me/bin/gpu-is-free`. The gateway runs it before it uses a local model (the answer counts for 2 seconds). Exit code 0 means the local models may be used. Any other code, or no answer within 5 seconds, means they may not: `notostack-auto` and `notostack-helper` then use only free models, and a local model named directly is refused. In a project that is not listed for free models nothing is left to use, and the agent is told so. A request that has already started is not stopped, and programs that call your local server directly are not affected.
+- **You decide who leads and who helps.** The orders above are defaults. With a strong local model, `notostack settings lead local-first` lets it lead (see "Settings").
 - **`notostack-free` stands for whichever free model works** (see "Rotation"). Naming one model with `-m` uses that model only.
 - Run the command again after you change `models.json`.
 - **Free models stay limited to the projects you allowed** (see "Free models and your code"). The agents hold no key. They ask notostack for it at each start, and in a project that is not listed they get a key that opens only the local models. The gateway enforces this. It is a guard against mistakes, not against a program that sets out to read the main key's file as your user.
@@ -495,9 +528,9 @@ In Claude Code's main session the prompt cache lasts one hour. Coming back later
 echo '{"context_tokens": "100000"}' | claude plugin configure handoff-move@notostack --values-stdin
 ```
 
-Think before you turn it on: it clears a session you are using. It starts only when a turn has finished and at most once per session, waits for a later turn while you have a half-typed message or a background agent is running, and stays in the session if you send a message while the note is being written. `claude -p` runs are left alone. Values under 50,000 are refused, and Claude Code compacts at about 270,000 with the window below, so a higher value never triggers. We suggest no value, because our cost data does not support one.
+Think before you turn it on: it clears a session you are using. It starts only when a turn has finished and at most once per session, waits for a later turn while you have a half-typed message or a background agent is running, and stays in the session if you send a message while the note is being written. `claude -p` runs are left alone. `notostack settings handoff-at 200000` does the same and takes 50,000 or more; 0 turns it off. Claude Code compacts at about 270,000 with the window below, so a higher value never triggers. We suggest no value, because our cost data does not support one.
 
-It also sets `autoCompactWindow` to 300000 in `~/.claude/settings.json`, unless you already have a value. A plugin you already have from another source is not installed a second time. Restart open Claude Code sessions afterwards.
+It also sets `autoCompactWindow` to 300000 (the setting `compact-at`) in `~/.claude/settings.json`, unless you already have a value. A plugin you already have from another source is not installed a second time. Restart open Claude Code sessions afterwards.
 
 Claude Code has to stay open for the note to be written, and the notes appear as untracked files in your repository. To turn off only the automatic move: `claude plugin disable handoff-move@notostack`. `notostack uninstall` removes both plugins, and the setting if it still has the value notostack set.
 
