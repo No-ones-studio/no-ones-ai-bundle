@@ -54,8 +54,8 @@ nav [aria-current=page], #open-tree[aria-expanded=true] { background: var(--sel)
 .button { display: grid; place-items: center; min-height: 44px; margin-top: 10px; padding: 0 22px; border-radius: 99px; background: var(--violet); color: #fff; font-weight: 600; text-decoration: none; }
 .panel { position: absolute; z-index: 2; background: var(--pan); border-radius: 10px; padding: 14px; }
 .panel h2 { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 15px; margin: 0 0 8px; }
-#tree { left: 24px; top: 84px; width: 284px; max-height: calc(100% - 256px); display: flex; flex-direction: column; }
-#rows { overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+#tree { left: 24px; top: 84px; width: 284px; max-height: calc(100% - 256px); display: flex; flex-direction: column; overflow-y: auto; scrollbar-width: none; }
+#rows { flex: 0 1 auto; min-height: 104px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 #rows .row { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 34px; padding: 3px 8px; border-radius: 10px; }
 #rows .row:hover { background: #241d4780; }
 #rows .row:focus-visible { outline-offset: -2px; }
@@ -69,8 +69,17 @@ nav [aria-current=page], #open-tree[aria-expanded=true] { background: var(--sel)
 #rows .row[data-state=failed] b { text-decoration: line-through; text-decoration-color: var(--bad); }
 #rows .row[aria-current=true] { background: var(--sel); }
 .paid { flex: none; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
-.paid strong { display: block; font: 600 34px/1.05 var(--mono); }
-.paid p { margin: 4px 0 10px; color: var(--mut); font-size: 14px; }
+#shares { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 0; }
+#shares dd { margin: 0; font: 600 28px/1.1 var(--mono); }
+#shares dt { color: var(--mut); font-size: 13px; }
+#shares div { display: flex; flex-direction: column; gap: 3px; }
+#folders { margin-top: 10px; }
+#folders div { display: grid; grid-template-columns: 1fr 44px 56px; gap: 6px; align-items: baseline; margin-top: 3px; font-size: 14px; }
+#folders span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#folders em { font: 13px var(--mono); text-align: end; }
+#folders div:first-child :is(span, em) { font: 600 13px Inter, system-ui, sans-serif; color: var(--mut); }
+.paid h3 { margin: 12px 0 0; font-size: 13px; font-weight: 600; color: var(--mut); }
+.paid p { margin: 8px 0 0; color: var(--mut); font-size: 13px; }
 .bar { display: grid; grid-template-columns: 92px 1fr 50px; gap: 8px; align-items: center; font-size: 14px; margin-top: 5px; }
 .bar u { height: 8px; border-radius: 8px; background: var(--line); overflow: hidden; }
 .bar u b { display: block; height: 100%; border-radius: 8px; background: var(--c); }
@@ -142,7 +151,6 @@ nav [aria-current=page], #open-tree[aria-expanded=true] { background: var(--sel)
 .value { display: flex; gap: 12px; font-size: 14px; }
 .value span, .long > span { flex: none; color: var(--mut); font-size: 14px; }
 .plain, .long { display: grid; gap: 6px; }
-#read { margin: 10px 0 0; font-size: 13px; }
 .bad { color: var(--bad) !important; }
 .small { flex: none; padding: 4px 11px; border-radius: 99px; border: 1px solid var(--edge); font-size: 13px; font-weight: 500; }
 .small:hover { background: var(--sel); }

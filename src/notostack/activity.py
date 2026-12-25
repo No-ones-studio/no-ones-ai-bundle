@@ -24,7 +24,7 @@ from notostack.agent_models import PROVIDER
 from notostack.agents import CLAUDE_CODE, HERMES
 from notostack.catalog import LOCAL_TIER, CatalogError, load_models
 from notostack.fileio import make_private_dir
-from notostack.gateway import OWN_MODELS, ROTATING_MODEL
+from notostack.gateway import HELPER_MODEL, OWN_MODELS, ROTATING_MODEL
 from notostack.gateway import TOOL as GATEWAY
 from notostack.transcripts import META_SUFFIX, SUBAGENT_DIRNAME, model_name, parse_timestamp, transcript_paths, usage_counts
 
@@ -538,7 +538,10 @@ class Feed:
     def _source(self, agent: Agent) -> dict[str, str]:
         if agent.tool == CLAUDE_CODE:
             return {"kind": OTHER if agent.provider == API_KEY else CLAUDE_PLAN, "provider": "anthropic", "model": agent.model}
-        found = self._sources.get(agent.model) if agent.provider in (PROVIDER, "") else None  # "": Hermes has no answer yet
+        found = None
+        if agent.provider in (PROVIDER, ""):  # "": Hermes has no answer yet
+            helper, _, picked = agent.model.partition(":")  # notostack-helper:MODEL, where notostack picked the model
+            found = self._sources.get(agent.model) or (self._sources.get(picked) or self._sources.get(helper) if helper == HELPER_MODEL else None)
         return found or {"kind": OTHER, "provider": agent.provider, "model": agent.model}
 
     def _read_sources(self) -> dict[str, dict[str, str]]:

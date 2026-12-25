@@ -200,20 +200,43 @@ function drawRows(entries) {
   for (const id of rows.keys()) if (!book.agents.has(id)) rows.delete(id);
 }
 
-const bars = new Map();
+const bars = new Map(), MAX_FOLDERS = 4;
+let shownFolders = "";
 
 /** What each source paid for in the window. */
 function drawShare(entries) {
   const paid = { claude: 0, free: 0, local: 0, mixed: 0, other: 0 };
-  let read = 0, readByClaude = 0;
+  let read = 0, readByClaude = 0, byClaude = 0;
+  const folders = new Map();
   for (const { agent, used, wrote } of entries) {
+    let first = agent; // a helper works in a copy, so it counts for the folder of the one that started the work
+    for (let above = parentOf(first); above; above = parentOf(first)) first = above;
+    const place = folders.get(first.folder) ?? { folder: first.folder, used: 0, wrote: 0, usedByOthers: 0, wroteByOthers: 0 };
+    folders.set(first.folder, place);
+    place.used += used;
+    place.wrote += wrote;
+    const isClaude = agent.source.kind === "claude" || agent.source.provider === "anthropic"; // on the plan or on an API key
+    if (!isClaude) { place.usedByOthers += used; place.wroteByOthers += wrote; }
     paid[agent.source.kind] = (paid[agent.source.kind] ?? 0) + wrote;
     read += used;
-    if (agent.source.kind === "claude") readByClaude += used;
+    if (isClaude) { readByClaude += used; byClaude += wrote; }
   }
   const all = sum(Object.values(paid)), share = (part, of) => of ? `${Math.floor(part / of * 100)}%` : "–";
-  $("share").textContent = share(all - paid.claude, all);
-  $("read").textContent = `${share(read - readByClaude, read)} of all tokens, counting what they read again and again`;
+  $("share-written").textContent = share(all - byClaude, all);
+  $("share").textContent = share(read - readByClaude, read);
+  $("origin").textContent = isDemo ? "Example data, not your agents." : "Only agents on this computer. All: with what they read again at each step.";
+  const places = [...folders.values()].filter((place) => place.used).sort((a, b) => b.used - a.used), rest = places.splice(MAX_FOLDERS);
+  if (rest.length) places.push(rest.reduce((all, one) => ({ folder: all.folder, used: all.used + one.used, wrote: all.wrote + one.wrote,
+    usedByOthers: all.usedByOthers + one.usedByOthers, wroteByOthers: all.wroteByOthers + one.wroteByOthers })));
+  const lines = places.map((place, i) => [i < MAX_FOLDERS ? lastPart(place.folder) || "No folder" : rest.length > 1 ? `${rest.length} more folders` : lastPart(place.folder) || "No folder",
+    i < MAX_FOLDERS ? place.folder : rest.map((one) => one.folder).join("\n"), share(place.usedByOthers, place.used), share(place.wroteByOthers, place.wrote)]);
+  const news = JSON.stringify(lines);
+  if (news !== shownFolders) {
+    shownFolders = news;
+    $("folders").hidden = lines.length < 2;
+    fill($("folders"), [["By folder", "", "all", "written"], ...lines].map(([name, title, ofAll, ofWritten]) =>
+      el("div", { title }, el("span", { dir: "auto" }, name), el("em", {}, ofAll), el("em", {}, ofWritten))));
+  }
   for (const [kind, tokens] of Object.entries(paid)) {
     let bar = bars.get(kind);
     if (!bar) {

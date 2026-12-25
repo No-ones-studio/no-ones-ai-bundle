@@ -257,11 +257,13 @@ class HermesTests(FeedSandbox):
         free = {"id": "fre", "tier": "free", "provider": "litellm", "upstream": "zai/x", "secret": "zai"}
         (self.home / "models.json").write_text(json.dumps([local, free, {"id": "sonnet", "tier": "sonnet", "provider": "anthropic"}]))
         for number, (provider, model) in enumerate([
-                ("notostack", "loc"), ("notostack", "fre"), ("notostack", "notostack-free"), ("notostack", "notostack-auto"), ("nous", "fre"), (None, "loc")]):
+                ("notostack", "loc"), ("notostack", "fre"), ("notostack", "notostack-free"), ("notostack", "notostack-auto"), ("nous", "fre"), (None, "loc"),
+                ("notostack", "notostack-helper:loc"), ("notostack", "notostack-helper:gone")]):
             self.add("sessions", id=str(number), source="cli", started_at=START, billing_provider=provider, model=model)
             self.add("messages", session_id=str(number), role="user", content="x", timestamp=START)
         agents, _ = self.news()
-        self.assertEqual([agents[f"hermes:{n}"]["source"]["kind"] for n in range(6)], ["local", "free", "free", "mixed", "other", "local"])
+        self.assertEqual([agents[f"hermes:{n}"]["source"]["kind"] for n in range(8)],
+                         ["local", "free", "free", "mixed", "other", "local", "local", "mixed"])
         self.assertEqual(agents["hermes:1"]["source"], {"kind": "free", "provider": "zai", "model": "fre"})
 
     def test_a_shortened_conversation_is_not_told_twice(self):
