@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from notostack import addons, addons_cli, agent_models, ccusage, claude_hooks, gateway, handoff, shared_rules, skills
+from notostack import project
 from notostack.agents import AGENTS, CLAUDE_CODE, CODEX, CODEX_OVERRIDE, HERMES, Agent, agent_root, found_agents, missing_message
 from notostack.catalog import Model, load_models
 from notostack.consent import has_consent, is_accepted_answer, license_lines
@@ -78,7 +79,7 @@ OPT_IN_BLOCKS = {  # never part of a plain --yes; once chosen, later installs ke
 CLAUDE_ONLY_ITEMS = frozenset({HOOK_ITEM, HANDOFF_ITEM})
 HANDLED_ERRORS = (
     claude_hooks.HooksError, shared_rules.SharedRulesError, GatewayError, handoff.HandoffError,
-    ccusage.CcusageError, agent_models.AgentModelsError, skills.SkillsError, addons.AddonsError, SecretsError, ValueError, OSError,
+    ccusage.CcusageError, agent_models.AgentModelsError, skills.SkillsError, addons.AddonsError, project.ProjectError, SecretsError, ValueError, OSError,
 )
 
 
@@ -701,7 +702,7 @@ def _kept_lines(home: Path) -> list[str]:
 
 def _uninstall_all(ctx: "Context", manifest: Manifest, purge: bool) -> None:
     home = ctx.home()
-    for warning in (*addons.undo_all(addons_cli.environment(ctx)), *agent_models.restore_default(home), *skills.uninstall(home, ctx.claude_run)):
+    for warning in (*project.undo_all(home), *addons.undo_all(addons_cli.environment(ctx)), *agent_models.restore_default(home), *skills.uninstall(home, ctx.claude_run)):
         print(f"warning: {warning}", file=sys.stderr)
     if manifest.tools:
         gateway.uninstall(home)
@@ -721,7 +722,8 @@ def _uninstall_all(ctx: "Context", manifest: Manifest, purge: bool) -> None:
 
 def run_uninstall(args: argparse.Namespace, ctx: "Context") -> int:
     home = ctx.home()
-    if not (home / MANIFEST_FILENAME).exists() and not (home / addons.DIRNAME / addons.STATE_FILENAME).exists():
+    if not (home / MANIFEST_FILENAME).exists() and not (
+            home / addons.DIRNAME / addons.STATE_FILENAME).exists() and not (home / project.FILENAME).exists():
         print("nothing to uninstall")
         return 0
     interactive = ctx.is_tty() and not args.yes
@@ -730,7 +732,8 @@ def run_uninstall(args: argparse.Namespace, ctx: "Context") -> int:
         return FAILURE_EXIT_CODE
     try:
         manifest = read_manifest(home)
-        lines = [*_uninstall_lines(manifest, args.purge_secrets), *addons.undo_lines(addons_cli.environment(ctx)), *skills.uninstall_lines(home)]
+        lines = [*_uninstall_lines(manifest, args.purge_secrets), *addons.undo_lines(addons_cli.environment(ctx)), *skills.uninstall_lines(home),
+                 *project.undo_lines(home)]
         if (home / agent_models.DEFAULT_FILENAME).exists():
             lines.append("give Hermes back the default model it had")
         print("\n".join(lines) if lines else "the manifest records nothing to remove")

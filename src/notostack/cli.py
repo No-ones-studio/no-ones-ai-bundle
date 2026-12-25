@@ -31,6 +31,8 @@ from notostack.keys_cli import add_parsers as add_keys_parsers
 from notostack.keys_cli import run as run_keys
 from notostack.manifest import empty_manifest
 from notostack.paths import notostack_home
+from notostack.project import add_parsers as add_project_parsers
+from notostack.project import run as run_project
 from notostack.registry import ToolSpec, find_tool, load_bundled_registry
 from notostack.report_cli import add_parsers as add_report_parsers
 from notostack.report_cli import run as run_report
@@ -98,6 +100,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_gateway_parsers(subcommands)
     add_delegate_parsers(subcommands)
     add_work_parsers(subcommands)
+    add_project_parsers(subcommands)
     add_settings_parsers(subcommands)
     add_addons_parsers(subcommands)
     add_setup_parsers(subcommands)
@@ -158,6 +161,8 @@ def main(argv: list[str] | None = None, context: Context | None = None) -> int:
         return run_settings(args, active)
     if args.command == "addons":
         return run_addons(args, active)
+    if args.command in ("add", "remove"):
+        return run_project(args, active)
     if args.command == "free":
         return run_free(args, active.home(), active.is_tty)
     if args.command in ("run", "delegate", "work") and active.is_tty() and sys.stdout.isatty():

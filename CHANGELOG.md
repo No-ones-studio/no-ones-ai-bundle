@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **New command `notostack add`** sets up notostack in an existing project, and `notostack remove` undoes it. It keeps your `CLAUDE.md`, `AGENTS.md` and settings, saves the project's test command for `notostack work`, asks about free models, adds a note for Claude Code that git does not see (`--share` shows it), offers the code graph in a large repository, and lists which models can work there.
 - **Optional tools.** `notostack install` ends with a list of tools that are off until you want them, and asks what to install, switch on or off, or remove: the code graph, RTK, the Claude Code skills you have switched off, and Anthropic's document skills. `notostack addons` shows it at any time.
 - **Add-ons.** One JSON file adds your own agent, workflow, skills, plugins or tools to that list, without a change to notostack: `notostack addons add`, with a check for authors (`notostack addons check`), examples and [docs/ADDONS.md](docs/ADDONS.md). `uninstall` undoes them too.
 

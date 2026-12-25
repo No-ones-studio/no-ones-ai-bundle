@@ -46,6 +46,7 @@ from notostack.delegate import (
 from notostack.fileio import LockTimeout, file_lock
 from notostack.free_tier import current_project, project_root
 from notostack.ledger import warn_stderr
+from notostack.project import ProjectError, saved_check
 from notostack.settings import SettingsError, read
 
 CHECK_TIMEOUT_SECONDS = 600
@@ -384,7 +385,8 @@ def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser
     parser = subcommands.add_parser(
         "work", help="do a job with Hermes and Claude Code in turn: when one fails, the other goes on",
         description="The agents work in the current directory, unattended and with your rights. Commit your own work first.")
-    parser.add_argument("--check", metavar="COMMAND", help="the job is done when this command succeeds, for example your tests")
+    parser.add_argument("--check", metavar="COMMAND", help="the job is done when this command succeeds, for example your tests "
+                                                         "(default: the one from `notostack add`; '' for none)")
     parser.add_argument("--first", choices=PEERS, help="who begins (default: a small model decides by the job)")
     parser.add_argument("--model", choices=(AUTO, *TIERS), help="the Claude model (default: the setting takeover-model)")
     parser.add_argument("--json", action="store_true", help="print machine-readable output")
@@ -438,7 +440,8 @@ def run(args: argparse.Namespace, home: Path) -> int:
         return USAGE_EXIT_CODE
     try:
         settings = read(home)
-    except SettingsError as exc:
+        check = saved_check(home, project) if args.check is None else args.check.strip() or None
+    except (SettingsError, ProjectError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return FAILURE_EXIT_CODE
     count, before = iter(range(1, settings["takeovers"] + 2)), {}
@@ -456,7 +459,7 @@ def run(args: argparse.Namespace, home: Path) -> int:
     try:
         with file_lock(_lock_path(home, project), timeout=0):
             is_done, turns = work(
-                project, task, pick, check=args.check, turns=settings["takeovers"] + 1, seconds=settings["turn-seconds"],
+                project, task, pick, check=check, turns=settings["takeovers"] + 1, seconds=settings["turn-seconds"],
                 tell=tell)
     except LockTimeout:
         print("error: another `notostack work` is at work in this project", file=sys.stderr)
