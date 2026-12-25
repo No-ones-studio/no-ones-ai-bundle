@@ -82,7 +82,7 @@ def _as_json(found: Status) -> dict[str, Any]:
             "license": addon.license}
 
 
-def _plan(found: Status, action: str, env: Env) -> list[str]:
+def plan(found: Status, action: str, env: Env) -> list[str]:
     if action == "on":
         return addons.plan_on(found, env)
     lines = addons.plan_off(found, env, action == "remove")
@@ -95,7 +95,7 @@ def _show(choices: Sequence[Choice], env: Env) -> list[Choice]:
     """Print the plan. Returns the choices that change something."""
     wanted = []
     for found, action in choices:
-        lines = _plan(found, action, env)
+        lines = plan(found, action, env)
         if not lines:
             print(f"{found.addon.name}: nothing to do, it is {found.state}{f' ({found.note})' if found.note else ''}")
             continue
@@ -120,7 +120,7 @@ def _others(tools: Sequence[ToolEntry], name: str) -> tuple[ToolEntry, ...]:
     return tuple(tool for tool in tools if tool.tool != name)
 
 
-def _do(ctx: "Context", found: Status, action: str, env: Env, accepted: frozenset[str], is_asked: bool) -> bool:
+def do(ctx: "Context", found: Status, action: str, env: Env, accepted: frozenset[str], is_asked: bool) -> bool:
     addon = found.addon
     if action == "on":
         if not _has_license(ctx, addon, accepted, is_asked):
@@ -145,7 +145,7 @@ def _carry_out(ctx: "Context", choices: Sequence[Choice], env: Env, accepted: fr
     results = []
     for found, action in choices:
         try:
-            results.append(_do(ctx, found, action, env, accepted, is_asked))
+            results.append(do(ctx, found, action, env, accepted, is_asked))
         except _errors() as exc:
             print(f"error: {found.addon.name}: {exc}", file=sys.stderr)
             results.append(False)

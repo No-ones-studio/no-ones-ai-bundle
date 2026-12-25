@@ -22,12 +22,13 @@ import uvicorn
 from fastapi import Body, FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from notostack import __version__, gateway, observer_app
+from notostack import __version__, gateway, observer_app, page_actions
 from notostack.activity import POLL_SECONDS, Feed
 from notostack.agents import AGENTS, HERMES
 from notostack.catalog import LOCAL_TIER, load_models
 from notostack.claude_hooks import claude_dir
 from notostack.gateway_resume import choose_options, local_models
+from notostack.ledger import LedgerTooNew
 from notostack.secretstore import default_passphrase, open_store
 from notostack.settings import COMMAND, SETTINGS_FILENAME, SettingsError, check, describe, find, read
 from notostack.settings_cli import change, differences, shown, warnings
@@ -39,7 +40,7 @@ if TYPE_CHECKING:
 WEB = files("notostack").joinpath("data", "observer", "web")
 MEDIA_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".woff2": "font/woff2"}
 PAGES = {"/" if name == "index.html" else f"/{name}": (name, MEDIA_TYPES[Path(name).suffix]) for name in (
-    "index.html", "style.css", "app.js", "diff.js", "dom.js", "scene.js", "server.js", "settings.js", "steps.js", "three.module.min.js",
+    "index.html", "style.css", "app.js", "diff.js", "dom.js", "scene.js", "server.js", "settings.js", "setup.js", "steps.js", "three.module.min.js",
     "inter.woff2", "jetbrains-mono.woff2",
 )}
 HEADERS = {
@@ -170,6 +171,58 @@ def create_app(
     def names() -> list[str]:
         profile, local_port = choose_options(ctx.home(), None, None)
         return local_models(local_port or gateway.LOCAL_PORTS[profile])
+
+    def seen() -> list[str]:
+        return sorted({agent["folder"] for agent in feed.since(0)["agents"] if agent["folder"]})
+
+    def setup_view() -> dict[str, Any]:
+        return {"keys": page_actions.keys_view(ctx.home()), "keys_problem": page_actions.keys_problem(),
+                **page_actions.projects_view(ctx.home(), seen())}
+
+    def act(call: Callable[[], Any], look: Callable[[], dict[str, Any]] = setup_view) -> dict[str, Any]:
+        """Do it, and answer with how things are now, because a part can have worked when the rest failed."""
+        done, problem = None, None
+        with lock:
+            try:
+                done = call()
+            except (*HANDLED_ERRORS, LedgerTooNew) as exc:
+                problem = str(exc)
+        return {"done": done or [], "problem": problem, **look()}
+
+    @app.get("/api/setup")
+    def setup() -> dict[str, Any]:
+        return setup_view()
+
+    @app.put("/api/keys/{name}")
+    def store_key(name: str, value: str = Body(embed=True)) -> dict[str, Any]:
+        return act(lambda: page_actions.store_key(ctx, name, value))
+
+    @app.delete("/api/keys/{name}")
+    def remove_key(name: str) -> dict[str, Any]:
+        return act(lambda: page_actions.remove_key(ctx, name))
+
+    @app.post("/api/keys/{name}/test")
+    def test_key(name: str) -> dict[str, Any]:
+        return act(lambda: page_actions.test_key(ctx, name), dict)
+
+    @app.put("/api/projects")
+    def answer_project(folder: str = Body(), answer: bool | None = Body(None), shown: list[str] = Body([])) -> dict[str, Any]:
+        return act(lambda: page_actions.answer_project(ctx.home(), folder, answer, shown))
+
+    def addons_view() -> dict[str, Any]:
+        return page_actions.addons_view(ctx, [p["path"] for p in page_actions.projects_view(ctx.home(), seen())["projects"]])
+
+    @app.get("/api/addons")
+    def list_addons() -> dict[str, Any]:
+        return addons_view()
+
+    @app.post("/api/addons/{name}/{action}/plan")
+    def plan_addon(name: str, action: str, folder: str | None = Body(None, embed=True)) -> dict[str, Any]:
+        return act(lambda: page_actions.plan_addon(ctx, name, action, folder), dict)
+
+    @app.post("/api/addons/{name}/{action}")
+    def change_addon(name: str, action: str, folder: str | None = Body(None), shown: dict[str, Any] = Body()) -> dict[str, Any]:
+        return act(lambda: page_actions.change_addon(ctx, name, action, folder, shown), addons_view)
 
     @app.patch("/api/settings")
     def update(changes: dict[str, Any] = Body()) -> dict[str, Any]:

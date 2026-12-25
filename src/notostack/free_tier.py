@@ -87,6 +87,12 @@ def is_unanswered(home: Path, project: Path | None) -> bool:
         return False
 
 
+def answers(home: Path) -> dict[Path, bool]:
+    """Every directory the user answered for. Raises ValueError for a broken file."""
+    lists = _read(home)
+    return {**dict.fromkeys(_paths(lists[PROJECTS_FIELD]), True), **dict.fromkeys(_paths(lists[DENIED_FIELD]), False)}
+
+
 def answer(home: Path, project: Path, is_yes: bool) -> None:
     """Remember the answer for a directory, making the file when there is none. Raises ValueError for a broken one."""
     lists, target = _read(home), project.resolve()

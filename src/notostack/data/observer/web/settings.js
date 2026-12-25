@@ -2,6 +2,7 @@
 
 import { $, el, prose } from "./dom.js";
 import { api } from "./server.js";
+import { openSetup, SECTIONS } from "./setup.js";
 
 const draft = new Map(); // setting name -> new value, only where it differs from the saved one
 const errors = new Map();
@@ -142,7 +143,8 @@ function render() {
   const open = new Set([...document.querySelectorAll("details[open]")].map((d) => d.id));
   const groups = [...new Set(state.settings.map((s) => s.group))];
   const anchor = (group) => `group-${groups.indexOf(group)}`;
-  $("groups").replaceChildren(...groups.map((g) => el("button", { type: "button", onclick: () => $(anchor(g)).scrollIntoView() }, sentence(g))));
+  const links = [...SECTIONS.slice(0, 2), ...groups.map((g) => [anchor(g), sentence(g)]), ...SECTIONS.slice(2)];
+  $("groups").replaceChildren(...links.map(([id, name]) => el("button", { type: "button", onclick: () => $(id).scrollIntoView() }, name)));
   $("settings").replaceChildren(...groups.map((group) => {
     const all = state.settings.filter((s) => s.group === group);
     const [usual, more] = [all.filter((s) => !s.advanced), all.filter((s) => s.advanced)];
@@ -276,11 +278,18 @@ addEventListener("beforeunload", (event) => { if (draft.size) event.preventDefau
 const resized = new ResizeObserver(() => drawRoute());
 resized.observe($("route"));
 
+/** After something else on the page changed the models. */
+async function refresh() {
+  state = await api("GET", "/api/settings");
+  render();
+}
+
 /** Fetches the settings and draws them. Throws when the observer does not answer. */
 export async function openSettings() {
   if (state) return;
   state = await api("GET", "/api/settings");
   render();
+  openSetup(refresh);
   localModels = await api("GET", "/api/local-models").catch(() => []);
   if (localModels.length && !draft.has("local-model")) {
     $("row-local-model").replaceWith(row(setting("local-model")));

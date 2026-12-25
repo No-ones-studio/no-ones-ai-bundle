@@ -84,9 +84,16 @@
   <div id="groups" role="group" aria-label="Groups of settings"></div>
   <div id="notice" role="alert" hidden></div>
   <div id="result" role="status" tabindex="-1" hidden></div>
+  <div id="access"></div>
   <form id="settings" novalidate></form>
+  <div id="extras"></div>
   <p class="file"><span id="file"></span> <span id="version"></span></p>
 </main>
+<dialog id="ask" aria-labelledby="ask-title">
+  <h2 id="ask-title"></h2>
+  <div id="ask-text"></div>
+  <div id="ask-buttons"><button type="button" id="ask-no">Cancel</button><button type="button" id="ask-yes"></button></div>
+</dialog>
 <footer id="bar" hidden>
   <p id="count" role="status"></p>
   <button type="button" id="discard">Discard</button>
