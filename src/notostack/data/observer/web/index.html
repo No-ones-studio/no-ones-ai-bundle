@@ -36,16 +36,21 @@
     <div id="rows"></div>
     <div class="paid">
       <strong id="share"></strong>
-      <p>of the tokens stayed off the Claude plan</p>
+      <p>of the written tokens are not from Claude</p>
       <div id="bars"></div>
+      <p id="read"></p>
     </div>
   </section>
   <section class="panel" id="info" aria-label="The selected agent" hidden>
     <h2><span id="who"></span> <button type="button" class="small" id="closer"></button> <button type="button" class="small" id="work" aria-controls="steps"></button></h2>
     <p id="what" dir="auto"></p>
     <dl id="facts"></dl>
+    <div id="tabs" role="group" aria-label="What to show">
+      <button type="button" value="steps">Steps</button><button type="button" value="files">Changed files <span id="files-count"></span></button>
+    </div>
     <div id="log">
       <ol id="steps" aria-label="What it did, newest first"></ol>
+      <ul id="files" aria-label="The files it changed" hidden></ul>
       <p id="no-steps">Nothing yet</p>
       <button type="button" class="small" id="earlier">Show earlier steps</button>
     </div>

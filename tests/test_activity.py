@@ -109,6 +109,19 @@ class ClaudeTests(FeedSandbox):
         with self.assertRaises(LookupError):
             self.feed.step(999)
 
+    def test_an_edit_comes_with_its_diff_and_counts(self):
+        part = {"oldStart": 4, "oldLines": 2, "newStart": 4, "newLines": 3, "lines": [" a", "-b", "+c", "+--- d"]}
+        self.write(self.main, said(1, use("Write", "t1", file_path="/w/n.py", content="x\ny\n"), use("Edit", "t2", file_path="/w/a.py")),
+                   heard(2, [result("created", "t1")], toolUseResult={"type": "create", "content": "x\ny\n", "structuredPatch": []}),
+                   heard(3, [result("updated", "t2")], toolUseResult={"structuredPatch": [part, "odd"]}),
+                   heard(4, [result("plain", "t3")], toolUseResult="a text"))
+        created, edited, plain = [event for event in self.feed.since(0)["events"] if event["type"] == "result"]
+        self.assertEqual([(e["added"], e["removed"]) for e in (created, edited, plain)], [(2, 0), (2, 1), (0, 0)])
+        self.assertEqual(self.feed.step(created["id"]), {"output": "created", "created": True})
+        self.assertEqual(self.feed.step(edited["id"]), {"output": "updated", "diff": "@@ -4,2 +4,3 @@\n a\n-b\n+c\n+--- d"})
+        self.assertEqual(self.feed.step(plain["id"]), "plain")
+        self.assertEqual(edited["output"], 5)
+
     def test_a_line_that_is_half_written_waits_for_its_end(self):
         line = json.dumps(heard(0, "hé"), ensure_ascii=False).encode()
         self.main.parent.mkdir(parents=True)
@@ -217,6 +230,19 @@ class HermesTests(FeedSandbox):
         self.assertEqual((failed["type"], failed["ok"]), ("result", False))
         self.assertEqual(self.news()[0]["hermes:b"]["state"], "done")
         self.assertEqual(self.news(), ({}, []))
+
+    def test_an_edit_by_hermes_has_counts(self):
+        self.add("sessions", id="a", source="cli", started_at=START)
+        calls = [("c1", "write_file", {"path": "n.py", "content": "x\ny\n"}), ("c2", "patch", {"patch": "*** Begin Patch\n*** Update File: a.py\n-b"})]
+        self.add("messages", session_id="a", role="assistant", timestamp=START, tool_calls=json.dumps(
+            [{"id": call, "function": {"name": name, "arguments": json.dumps(given)}} for call, name, given in calls]))
+        diff = "--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-b\n+c\n"
+        for call, name, answer in (("c1", "write_file", {"bytes_written": 4}), ("c2", "patch", {"success": True, "diff": diff})):
+            self.add("messages", session_id="a", role="tool", tool_name=name, tool_call_id=call, content=json.dumps(answer), timestamp=START + 1)
+        events = self.feed.since(0)["events"]
+        self.assertEqual([event["text"] for event in events[:2]], ["n.py", "a.py"])
+        self.assertEqual([(event["added"], event["removed"]) for event in events[2:]], [(2, 0), (1, 1)])
+        self.assertEqual(self.feed.step(events[3]["id"])["diff"], diff)
 
     def test_a_tool_that_hermes_does_not_have_is_a_failure(self):
         self.add("sessions", id="a", source="cli", started_at=START)

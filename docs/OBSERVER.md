@@ -14,7 +14,7 @@ The first call brings the last 24 hours: every agent, and up to 5,000 events. Af
 
 `GET /api/live?since=NUMBER` gives the same as lines of JSON: `{"number", "agents", "gone", "events"}`. `agents` holds those that changed, whole. `gone` holds ids to remove. A file of such lines can feed a demo.
 
-`app.js` holds the views, the panels and the timeline, `scene.js` the 3D view, `demo.js` the made-up run, `steps.js` the details of a step, `settings.js` the settings. The page loads nothing from other servers: Three.js and the fonts are beside it.
+`app.js` holds the views, the panels and the timeline, `scene.js` the 3D view, `demo.js` the made-up run, `steps.js` the details of a step, `diff.js` changed files as git shows them, `settings.js` the settings. The page loads nothing from other servers: Three.js and the fonts are beside it.
 
 ## Agent
 
@@ -35,9 +35,9 @@ The first call brings the last 24 hours: every agent, and up to 5,000 events. Af
 
 ## Event
 
-`{"id", "time", "agent", "type", "name", "text", "ok", "to", "tokens", "call"}`. `text` is one line of at most 300 characters. `tokens` is the agent's total at that moment. A `tool` and its `result` have the same `call`.
+`{"id", "time", "agent", "type", "name", "text", "ok", "to", "tokens", "output", "call", "added", "removed"}`. `text` is one line of at most 300 characters. `tokens` is the agent's total at that moment, `output` the part of it that it wrote. `added` and `removed` count the lines that an edit changed, on its `result`. A `tool` and its `result` have the same `call`.
 
-`GET /api/step/ID` gives the whole step: `{"full"}` is a text, or for `tool` the arguments of the call. Each text in it is cut at 20,000 characters. The last 5,000 events are kept.
+`GET /api/step/ID` gives the whole step: `{"full"}` is a text, for `tool` the arguments of the call, or for a `result` with parts an object: `output`, `diff` (unified, with line numbers) and `created` from Claude Code, and what the tool answered from Hermes. Each text in it is cut at 20,000 characters. The last 5,000 events are kept.
 
 | `type` | Meaning |
 | --- | --- |

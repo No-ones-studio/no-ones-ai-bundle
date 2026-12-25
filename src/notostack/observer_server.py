@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 WEB = files("notostack").joinpath("data", "observer", "web")
 MEDIA_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".woff2": "font/woff2"}
 PAGES = {"/" if name == "index.html" else f"/{name}": (name, MEDIA_TYPES[Path(name).suffix]) for name in (
-    "index.html", "style.css", "app.js", "demo.js", "dom.js", "scene.js", "server.js", "settings.js", "steps.js", "three.module.min.js",
+    "index.html", "style.css", "app.js", "demo.js", "diff.js", "dom.js", "scene.js", "server.js", "settings.js", "steps.js", "three.module.min.js",
     "inter.woff2", "jetbrains-mono.woff2",
 )}
 HEADERS = {

@@ -8,6 +8,7 @@ with `notostack delegate`. Reads the logs that the agents keep anyway; writes on
 
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -48,6 +49,7 @@ CLAUDE_PLAN, FREE, LOCAL, MIXED, OTHER = "claude", "free", "local", "mixed", "ot
 API_KEY = "api-key"
 
 SPAWN_TOOLS = ("Agent", "Task")
+PATCHED_FILE = re.compile(r"^\*\*\* (?:Update|Add|Delete) File: (.+)$", re.MULTILINE)
 INTERRUPTED = "[Request interrupted"
 # The argument that says best what a tool call is about, for both agents' tools.
 TELLING = ("file_path", "path", "command", "pattern", "query", "url", "goal", "description", "skill", "name", "prompt")
@@ -90,8 +92,11 @@ class Event:
     ok: bool = True
     to: str | None = None  # HANDOFF and RETURN: the other agent
     tokens: int = 0  # what the agent had used by then, all kinds together
+    output: int = 0  # those of them that it wrote
     call: str = ""  # TOOL and RESULT: what ties the two together
-    full: Any = None  # the whole text, or the arguments of a tool call
+    added: int = 0  # RESULT of an edit: lines
+    removed: int = 0
+    full: Any = None  # the whole text, the arguments of a tool call, or a result with parts: output, diff, created
 
 
 def short(text: Any, limit: int = MAX_TEXT) -> str:
@@ -112,8 +117,32 @@ def about(arguments: Any) -> str:
     """One line on what a tool call does."""
     if not isinstance(arguments, dict):
         return short(arguments)
+    if isinstance(arguments.get("patch"), str) and (names := PATCHED_FILE.findall(arguments["patch"])):
+        return short(", ".join(names))
     found = next((arguments[name] for name in TELLING if isinstance(arguments.get(name), str) and arguments[name]), None)
     return short(found if found is not None else json.dumps(arguments, ensure_ascii=False) if arguments else "")
+
+
+def _count_diff(diff: str) -> tuple[int, int]:
+    """Added and removed lines of a unified diff."""
+    lines = [line for line in diff.splitlines() if not line.startswith(("+++ ", "--- "))]
+    return sum(line.startswith("+") for line in lines), sum(line.startswith("-") for line in lines)
+
+
+def _claude_change(record: Mapping[str, Any]) -> tuple[dict[str, Any], int, int]:
+    """What an edit changed, from the part of a result that Claude Code keeps for itself: diff or created, and the lines."""
+    found = record.get("toolUseResult") or record.get("tool_use_result")
+    if not isinstance(found, dict) or not isinstance(found.get("structuredPatch"), list):
+        return {}, 0, 0
+    if found.get("type") == "create":
+        return {"created": True}, len(str(found.get("content") or "").splitlines()), 0
+    lines = []
+    for part in found["structuredPatch"]:
+        if isinstance(part, dict) and isinstance(part.get("lines"), list):
+            place = [part.get(name) for name in ("oldStart", "oldLines", "newStart", "newLines")]
+            lines += ["@@ -{},{} +{},{} @@".format(*place), *map(str, part["lines"])]
+    diff = "\n".join(lines)
+    return ({"diff": diff}, *_count_diff(diff)) if diff else ({}, 0, 0)
 
 
 def _plain(content: Any) -> str:
@@ -134,7 +163,7 @@ def _note(agent: Agent, event: Event) -> Event:
     elif event.type == TEXT:
         agent.now = event.text
     agent.state, agent.last = WORKING, event.type
-    return replace(event, tokens=sum(agent.tokens.values()))
+    return replace(event, tokens=sum(agent.tokens.values()), output=agent.tokens["output"])
 
 
 class ClaudeReader:
@@ -166,20 +195,22 @@ class ClaudeReader:
         content = message.get("content")
         blocks = [block for block in content if isinstance(block, dict)] if isinstance(content, list) else []
         if kind == "user":
-            return self._user(content, blocks, moment, bool(record.get("isCompactSummary")))
+            return self._user(record, content, blocks, moment)
         return self._assistant(record, message, blocks, moment)
 
-    def _user(self, content: Any, blocks: list[dict[str, Any]], moment: float, is_summary: bool) -> list[Event]:
+    def _user(self, record: Mapping[str, Any], content: Any, blocks: list[dict[str, Any]], moment: float) -> list[Event]:
         found = []
+        change, added, removed = _claude_change(record)
         for block in blocks:
             if block.get("type") == "tool_result":
                 call, text = str(block.get("tool_use_id")), _plain(block.get("content"))
                 found.append(_note(self.agent, Event(moment, self.agent.id, RESULT, self._tools.pop(call, ""), short(text),
-                                                     block.get("is_error") is not True, call=call, full=clip(text))))
+                                                     block.get("is_error") is not True, call=call, added=added, removed=removed,
+                                                     full=clip({"output": text, **change} if change else text))))
         text = _plain(content).strip()
         if text.startswith(INTERRUPTED):
             self.agent.state = IDLE
-        elif text and not found and not is_summary and not text.startswith("<"):  # < starts what Claude Code itself adds
+        elif text and not found and not record.get("isCompactSummary") and not text.startswith("<"):  # < starts what Claude Code itself adds
             found.append(_note(self.agent, Event(moment, self.agent.id, PROMPT, text=short(text), full=clip(text))))
         return found
 
@@ -225,6 +256,7 @@ class HermesReader:
         self._since, self._prefix, self._last = since, prefix, 0
         self._seen: set[Any] = set()
         self._finish: dict[str, str] = {}
+        self._written: dict[str, int] = {}  # call that writes a file -> its lines
 
     def poll(self) -> list[Event]:
         """What is new. A database that is missing, locked or from another Hermes version gives nothing."""
@@ -292,8 +324,11 @@ class HermesReader:
             found.append(Event(moment, agent.id, PROMPT, text=short(text.rpartition("TASK:\n")[2] if agent.kind == SUBAGENT else text),
                                full=clip(text)))
         elif row["role"] == "tool":
-            found.append(Event(moment, agent.id, RESULT, row["tool_name"] or "", short(row["content"]), not _is_error(row["content"]),
-                               call=row["tool_call_id"] or "", full=clip(str(row["content"] or ""))))
+            call, data, is_ok = row["tool_call_id"] or "", _loads(row["content"], dict), not _is_error(row["content"])
+            added, removed = _count_diff(str(data.get("diff") or ""))
+            added = self._written.pop(call, 0) or added
+            found.append(Event(moment, agent.id, RESULT, row["tool_name"] or "", short(row["content"]), is_ok, call=call,
+                               added=added if is_ok else 0, removed=removed, full=clip(data or str(row["content"] or ""))))
         elif row["role"] == "assistant":
             if str(row["content"] or "").strip():
                 found.append(Event(moment, agent.id, TEXT, text=short(row["content"]), full=clip(str(row["content"]))))
@@ -301,6 +336,8 @@ class HermesReader:
                 function = call.get("function") if isinstance(call, dict) else None
                 if isinstance(function, dict):
                     arguments = _loads(function.get("arguments"), dict)
+                    if function.get("name") == "write_file" and isinstance(arguments.get("content"), str):
+                        self._written[str(call.get("id") or "")] = len(arguments["content"].splitlines())
                     found.append(Event(moment, agent.id, TOOL, str(function.get("name") or ""), about(arguments),
                                        call=str(call.get("id") or ""), full=clip(arguments)))
         return [_note(agent, event) for event in found]
@@ -531,7 +568,7 @@ class Feed:
             if is_over and not self._handed[name]:
                 self._handed[name] = True
                 yield Event(agent.updated, name, RETURN, text=agent.now, ok=states[name] == DONE, to=agent.parent,
-                            tokens=sum(agent.tokens.values()))
+                            tokens=sum(agent.tokens.values()), output=agent.tokens["output"])
 
     def _agents(self) -> Iterable[Agent]:
         owners = {call: reader.agent.id for _, reader in self._claudes.values() for call in reader.spawned}

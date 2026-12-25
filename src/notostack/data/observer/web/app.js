@@ -6,7 +6,8 @@ import { $, el } from "./dom.js";
 import { createScene } from "./scene.js";
 import { follow, signIn } from "./server.js";
 import { openSettings } from "./settings.js";
-import { stepNode, stepsOf } from "./steps.js";
+import { counts } from "./diff.js";
+import { bare, changesOf, fileNode, stepNode, stepsOf } from "./steps.js";
 
 const PROGRAMS = { "claude-code": "Claude", hermes: "Hermes" };
 const STATES = { working: "Working", waiting: "Waiting for a helper", idle: "Your turn", done: "Done", failed: "Failed" };
@@ -21,6 +22,8 @@ const color = (kind) => css(`--${kind}`);
 const amount = (n) => n < 1000 ? String(Math.round(n)) : n < 999_950 ? `${(n / 1000).toFixed(1)}k` : `${(n / 1e6).toFixed(1)}M`;
 const cut = (text, length) => text.length <= length ? text : `${text.slice(0, length - 1).trimEnd()}…`;
 const sum = (numbers) => numbers.reduce((a, b) => a + b, 0);
+const lastPart = (path) => path.split(/[\\/]/).filter(Boolean).pop() ?? "";
+const titleOf = (agent) => bare(agent.title) || (agent.folder ? `In ${lastPart(agent.folder)}` : "No title");
 const seconds = () => Date.now() / 1000;
 
 // ---- what is known: one book for the real agents, one for the demo ----
@@ -61,11 +64,11 @@ class Book {
   at(agent, at, isNow) {
     if (agent.started > at) return null;
     const total = sum(Object.values(agent.tokens)), list = this.steps.get(agent.id) ?? [], i = this.last(agent.id, at);
-    if (isNow) return { state: agent.state, isBusy: agent.state === "working", tokens: total, seen: agent.updated, i };
+    if (isNow) return { state: agent.state, isBusy: agent.state === "working", tokens: total, wrote: agent.tokens.output, seen: agent.updated, i };
     const step = list[i], next = list[i + 1], isOver = agent.ended !== null && at >= agent.ended;
     const isBusy = !isOver && (next ? next.type !== "prompt" && next.time - (step?.time ?? agent.started) < QUIET
       : ["working", "waiting"].includes(agent.state) && at - (step?.time ?? agent.started) < QUIET);
-    return { state: isOver ? agent.state : isBusy ? "working" : "idle", isBusy, tokens: step?.tokens ?? 0, seen: step?.time ?? agent.started, i };
+    return { state: isOver ? agent.state : isBusy ? "working" : "idle", isBusy, tokens: step?.tokens ?? 0, wrote: step?.output ?? 0, seen: step?.time ?? agent.started, i };
   }
 
   /** The stretches in which an agent worked, as [from, to]. */
@@ -120,7 +123,8 @@ function look() {
   for (const agent of book.agents.values()) {
     if (agent.updated < from || agent.started > to) continue;
     const now = book.at(agent, at, isLive), before = book.at(agent, from, false);
-    here.set(agent.id, { agent, now, used: Math.max(0, (now?.tokens ?? 0) - (agent.started < from ? before?.tokens ?? 0 : 0)) });
+    const within = (kind) => Math.max(0, (now?.[kind] ?? 0) - (agent.started < from ? before?.[kind] ?? 0 : 0));
+    here.set(agent.id, { agent, now, used: within("tokens"), wrote: within("wrote") });
   }
   if (!isLive) for (const { agent, now } of here.values()) {
     const parent = now?.isBusy && here.get(agent.parent);
@@ -160,7 +164,7 @@ function cast(entries) {
     if (n < MAX_KIDS || kept.has(agent.id)) { count.set(agent.parent, n + 1); there.set(agent.id, entry); }
   }
   return [...there.values()].map(({ agent, now }) => {
-    const lead = isLead(agent), title = agent.title || "Untitled", word = ["idle", "failed"].includes(now.state) ? STATES[now.state] : "";
+    const lead = isLead(agent), title = titleOf(agent), word = ["idle", "failed"].includes(now.state) ? STATES[now.state] : "";
     return {
       id: agent.id, parent: agent.parent ?? "", tool: agent.tool, isLead: lead, sources: WELLS[agent.source.kind] ?? WELLS.other,
       state: now.state, isBusy: now.isBusy, name: lead ? PROGRAMS[agent.tool] ?? agent.tool : cut(title, 24),
@@ -174,21 +178,21 @@ function cast(entries) {
 const rows = new Map();
 
 function drawRows(entries) {
-  const nodes = entries.map(({ agent, now, used, depth }) => {
+  const nodes = entries.map(({ agent, now, used, wrote, depth }) => {
     let node = rows.get(agent.id);
     if (!node) {
       node = el("button", { type: "button", className: "row" }, el("i"), el("b", { dir: "auto" }), el("span"));
       node.addEventListener("click", () => pick(agent.id));
       rows.set(agent.id, node);
     }
-    const [dot, name, tokens] = node.children, title = agent.title || "Untitled";
+    const [dot, name, tokens] = node.children, title = titleOf(agent);
     dot.dataset.source = agent.source.kind;
     if (name.textContent !== title) name.textContent = title;
-    const word = now ? amount(used) : "";
+    const word = now ? amount(wrote) : "";
     if (tokens.textContent !== word) tokens.textContent = word;
     node.dataset.depth = Math.min(depth, 3);
     node.dataset.state = now?.state ?? "none";
-    node.title = `${PROGRAMS[agent.tool] ?? agent.tool}: ${title}`;
+    node.title = `${PROGRAMS[agent.tool] ?? agent.tool}: ${title}\n${amount(wrote)} tokens written, ${amount(used)} in all`;
     node.setAttribute("aria-current", agent.id === chosen?.id);
     return node;
   });
@@ -201,9 +205,15 @@ const bars = new Map();
 /** What each source paid for in the window. */
 function drawShare(entries) {
   const paid = { claude: 0, free: 0, local: 0, mixed: 0, other: 0 };
-  for (const { agent, used } of entries) paid[agent.source.kind] = (paid[agent.source.kind] ?? 0) + used;
-  const all = sum(Object.values(paid));
-  $("share").textContent = all ? `${Math.floor((all - paid.claude) / all * 100)}%` : "–";
+  let read = 0, readByClaude = 0;
+  for (const { agent, used, wrote } of entries) {
+    paid[agent.source.kind] = (paid[agent.source.kind] ?? 0) + wrote;
+    read += used;
+    if (agent.source.kind === "claude") readByClaude += used;
+  }
+  const all = sum(Object.values(paid)), share = (part, of) => of ? `${Math.floor(part / of * 100)}%` : "–";
+  $("share").textContent = share(all - paid.claude, all);
+  $("read").textContent = `${share(read - readByClaude, read)} of all tokens, counting what they read again and again`;
   for (const [kind, tokens] of Object.entries(paid)) {
     let bar = bars.get(kind);
     if (!bar) {
@@ -224,6 +234,7 @@ const time = (moment, isExact = true) => {
   const passed = Math.max(0, Math.round(moment - demoStart));
   return `${Math.floor(passed / 60)}:${String(passed % 60).padStart(2, "0")}`;
 };
+const clock = (moment) => time(moment, false);
 const tell = (step) => step.type === "tool" ? `${step.name} ${step.text}`.trim()
   : step.type === "result" ? `${step.name || "Tool"} ${step.ok ? "answered" : "failed"}: ${step.text}`
   : step.type === "prompt" ? `Task: ${step.text}` : step.text || (step.ok ? "Done" : "Failed");
@@ -237,6 +248,7 @@ function fill(box, nodes) {
 
 let isOpen = false; // the panel shows all the work of the agent
 let most = 0;
+let tab = "steps"; // or the files that the agent changed
 
 function openWork(open) {
   isOpen = open;
@@ -252,30 +264,42 @@ function drawInfo(entries) {
   if (!entry) return;
   const { agent, now } = entry, { source } = agent;
   $("who").textContent = PROGRAMS[agent.tool] ?? agent.tool;
-  $("what").textContent = agent.title || "Untitled";
+  $("what").textContent = titleOf(agent);
   $("closer").hidden = !stage || isOpen;
   $("closer").textContent = isFollowed ? "Show everyone" : "Move closer";
   $("work").textContent = isOpen ? "Close" : "Details";
   $("work").setAttribute("aria-expanded", isOpen);
   const facts = [["State", now ? STATES[now.state] : "Not started"], ["Paid by", PAYERS[source.kind] ?? source.kind], ["Model", source.model || agent.model || "not known yet"],
-    ["Tokens", amount(now?.tokens ?? 0)], ["Folder", isOpen ? agent.folder : agent.folder.split(/[\\/]/).filter(Boolean).pop() ?? ""]].filter(([, value]) => value);
+    ["Tokens", `${amount(now?.wrote ?? 0)} written, ${amount(now?.tokens ?? 0)} in all`], ["Folder", isOpen ? agent.folder : lastPart(agent.folder)]].filter(([, value]) => value);
   const key = JSON.stringify(facts);
   if ($("facts").dataset.key !== key) {
     $("facts").dataset.key = key;
     $("facts").replaceChildren(...facts.map(([name, value]) => {
       const node = el("dd", { title: value }, value);
+      node.dataset.name = name;
       if (name === "Paid by") node.dataset.source = source.kind;
       return el("div", {}, el("dt", {}, name), node);
     }));
   }
   const steps = stepsOf(book.steps.get(agent.id) ?? [], now?.i ?? -1), count = isOpen ? 100 + most : 30;
-  fill($("steps"), steps.slice(-count).reverse().map((step) => stepNode(step, time, (node) => {
+  fill($("steps"), steps.slice(-count).reverse().map((step) => stepNode(step, agent.folder, clock, (node) => {
     if (isOpen) return;
     openWork(true);
     node.scrollIntoView({ block: "nearest" });
   })));
+  const files = changesOf(steps), isFiles = isOpen && tab === "files" && files.length > 0;
+  $("tabs").hidden = !isOpen || !files.length;
+  for (const button of $("tabs").children) button.setAttribute("aria-pressed", button.value === (isFiles ? "files" : "steps"));
+  $("files-count").replaceChildren(String(files.length), ...counts(sum(files.map((file) => file.added)), sum(files.map((file) => file.removed))));
+  $("steps").hidden = isFiles;
+  $("files").hidden = !isFiles;
+  if (isFiles) {
+    fill($("files"), files.map((file) => fileNode(file, agent.folder, clock)));
+    if (files.length < 4 && $("files").dataset.agent !== agent.id) for (const node of $("files").children) node.setOpen(true);
+    $("files").dataset.agent = agent.id;
+  }
   $("no-steps").hidden = steps.length > 0;
-  $("earlier").hidden = !isOpen || steps.length <= count;
+  $("earlier").hidden = !isOpen || isFiles || steps.length <= count;
 }
 
 // ---- the timeline ----
@@ -314,7 +338,7 @@ function drawTime(entries) {
     const step = book.steps.get(agent.id)?.[now?.i ?? -1];
     if (step && step.type !== "return" && (!newest || step.time > newest.step.time)) newest = { agent, step };
   }
-  $("now").textContent = newest ? `${PROGRAMS[newest.agent.tool] ?? newest.agent.tool}: ${tell(newest.step)}` : "";
+  $("now").textContent = newest ? `${PROGRAMS[newest.agent.tool] ?? newest.agent.tool}: ${bare(tell(newest.step))}` : "";
 }
 
 let stripes = null;
@@ -353,7 +377,7 @@ function pick(id) {
   isFollowed = isFollowed && Boolean(id);
   document.body.classList.remove("with-tree");
   $("open-tree").setAttribute("aria-expanded", "false");
-  $("steps").scrollTop = 0;
+  $("log").scrollTop = 0;
   openWork(Boolean(id));
 }
 
@@ -375,7 +399,7 @@ function draw() {
   drawControls();
   stage?.cover(covered());
   const kinds = ["claude", "free", "local", ...(items.some((item) => item.sources[0] === "other") ? ["other"] : [])];
-  stage?.show(items, kinds.map((kind) => ({ kind, name: PAYERS[kind], small: `${amount(paid[kind] ?? 0)} tokens` })), chosen?.id);
+  stage?.show(items, kinds.map((kind) => ({ kind, name: PAYERS[kind], small: `${amount(paid[kind] ?? 0)} written` })), chosen?.id);
   $("empty").hidden = isDemo || !hasNews || book.agents.size > 0;
   return items.some((item) => item.isBusy);
 }
@@ -450,6 +474,7 @@ $("to-live").addEventListener("click", () => { goLive(); draw(); });
 $("span").addEventListener("change", () => { span = Number($("span").value); goLive(); draw(); });
 $("closer").addEventListener("click", () => { isFollowed = !isFollowed; stage?.follow(isFollowed ? chosen.id : null); draw(); });
 $("work").addEventListener("click", () => openWork(!isOpen));
+for (const button of $("tabs").children) button.addEventListener("click", () => { tab = button.value; $("log").scrollTop = 0; draw(); });
 $("earlier").addEventListener("click", () => { most += 100; draw(); });
 $("open-tree").addEventListener("click", () => {
   $("open-tree").setAttribute("aria-expanded", document.body.classList.toggle("with-tree"));
