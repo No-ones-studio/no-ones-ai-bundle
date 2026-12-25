@@ -178,12 +178,13 @@ def _note_text(task: str, check: str | None) -> str:
 
 def _changed_files(project: Path) -> list[str]:
     """New and changed files against the last commit. Empty outside a git repository."""
-    try:
-        done = subprocess.run(["git", "ls-files", "-z", "-m", "-o", "--exclude-standard"], cwd=project, capture_output=True,
-                              stdin=subprocess.DEVNULL, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
-        return []
-    names = done.stdout.decode("utf-8", "replace").split("\0") if done.returncode == 0 else []
+    names = []
+    for args in (["diff", "--name-only", "--relative", "-z", "HEAD"], ["ls-files", "-z", "-o", "--exclude-standard"]):
+        try:
+            done = subprocess.run(["git", *args], cwd=project, capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        names += done.stdout.decode("utf-8", "replace").split("\0") if done.returncode == 0 else []
     return sorted({name for name in names if name and not name.startswith(NOTES.as_posix())})
 
 

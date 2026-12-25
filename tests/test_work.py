@@ -3,6 +3,7 @@
 import json
 import os
 import shlex
+import subprocess
 import sys
 import tempfile
 import time
@@ -193,6 +194,23 @@ class WorkTests(unittest.TestCase):
         note.add(2, turn(CLAUDE_CODE, "haiku"), "", False)
         self.assertIn("build it", self.note()[1])
         self.assertIn(work.OPEN, self.note()[1])
+
+    def test_the_changed_files_include_those_an_agent_staged(self):
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *args], cwd=self.project, check=True,
+                           capture_output=True)
+
+        for name in ("same", "edited", "removed"):
+            (self.project / name).write_text(name, encoding="utf-8")
+        git("init", "-q")
+        git("add", ".")
+        git("commit", "-qm", "first")
+        (self.project / "edited").write_text("more", encoding="utf-8")
+        (self.project / "removed").unlink()
+        for name in ("staged", "new"):
+            (self.project / name).write_text(name, encoding="utf-8")
+        git("add", "staged", "edited")
+        self.assertEqual(work._changed_files(self.project), ["edited", "new", "removed", "staged"])
 
     def test_a_note_that_cannot_be_written_does_not_stop_the_job(self):
         (self.project / "docs").write_text("a file", encoding="utf-8")
