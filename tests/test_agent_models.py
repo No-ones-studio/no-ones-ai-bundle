@@ -140,7 +140,8 @@ class AgentModelsItemTests(ItemSandbox):
         self.assertEqual(self.snapshot(), before)
 
     def test_an_installed_gateway_is_started_and_a_failure_keeps_the_rest(self):
-        with mock.patch("notostack.setup_cli.is_outdated", lambda home: True), \
+        with mock.patch("notostack.setup_cli.gateway.is_supported", lambda: True), \
+                mock.patch("notostack.setup_cli.is_outdated", lambda home: True), \
                 mock.patch("notostack.setup_cli.bring_up", return_value="started the gateway") as bring_up:
             self.assertIn("will be started", self.run_cli("install", "--dry-run", *self.ONLY)[1])
             bring_up.assert_not_called()
