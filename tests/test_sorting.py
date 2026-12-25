@@ -77,7 +77,7 @@ class SortingTests(SortingSandbox):
                 self.assertIsNone(self.respond())
         with mock.patch("notostack.sorting.shutil.which", lambda name: None):
             self.assertIsNone(self.respond())
-        save(self.home, {"hand-over": False})
+        save(self.home, {"hand-over": "off"})
         self.assertIsNone(self.respond())
         self.assertEqual(self.asked, [])
 
@@ -151,7 +151,7 @@ class InstallTests(Sandbox):
                         code, out, err = self.run_cli("install", "--yes", "--only", item)
                         self.assertEqual(code, 0, out + err)
                     hooks = json.loads(settings.read_text(encoding="utf-8"))["hooks"]
-                    self.assertEqual({name: len(groups) for name, groups in hooks.items()}, {"PreToolUse": 1, "UserPromptSubmit": 1})
+                    self.assertEqual({name: len(groups) for name, groups in hooks.items()}, {"PreToolUse": 2, "UserPromptSubmit": 1})
                     group = hooks["UserPromptSubmit"][0]
                     self.assertEqual((group["hooks"][0]["args"][:3], "matcher" in group), (["-I", "-m", "notostack.sorting"], False))
                     self.assertEqual(self.run_cli("uninstall", "--yes")[0], 0)

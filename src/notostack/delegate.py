@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-from notostack import gateway
+from notostack import gateway, handover
 from notostack.activity import HANDOVER, POLL_SECONDS, PROMPT, Agent, RunLog
 from notostack.adapters import AdapterError, Completion
 from notostack.agent_models import BLOCK_ID as GATEWAY_MODELS_BLOCK
@@ -40,7 +40,7 @@ from notostack.gateway_resume import resume
 from notostack.ledger import LEDGER_FILENAME, LedgerTooNew, load_ledger, record, remaining, warn_stderr
 from notostack.manifest import ManifestError, read_manifest
 from notostack.secretstore import SecretsError
-from notostack.settings import FREE_ONLY, LOCAL_FIRST, LOCAL_ONLY, SettingsError, read
+from notostack.settings import DEFAULTS, FREE_ONLY, LOCAL_FIRST, LOCAL_ONLY, SettingsError, read
 
 DIRNAME = "delegate"
 RUNNING_ENV = "NOTOSTACK_DELEGATED"
@@ -601,7 +601,26 @@ def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser
     parser.add_argument("task", help="the task text, or - to read it from stdin")
 
 
+def _time_limit(home: Path) -> float:
+    try:
+        return read(home)["delegate-seconds"]
+    except SettingsError:  # reported when the task starts
+        return DEFAULTS["delegate-seconds"]
+
+
 def run(args: argparse.Namespace, home: Path, clock: Callable[[], float]) -> int:
+    session = os.environ.get(handover.SESSION_ENV)
+    is_awaited = args.to == HERMES and session and not os.environ.get(RUNNING_ENV)
+    try:
+        if is_awaited:
+            handover.started(home, session, args.timeout or _time_limit(home), clock())
+        return _run_task(args, home, clock)
+    finally:
+        if is_awaited:
+            handover.end(home, session)
+
+
+def _run_task(args: argparse.Namespace, home: Path, clock: Callable[[], float]) -> int:
     task = sys.stdin.read() if args.task == "-" else args.task
     problem = (
         "this agent was itself started by notostack delegate, so it cannot hand work on" if os.environ.get(RUNNING_ENV)

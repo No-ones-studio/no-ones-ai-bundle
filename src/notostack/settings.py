@@ -19,6 +19,7 @@ SETTINGS_FILENAME = "settings.json"
 LOCK_FILENAME = "settings.json.lock"
 FREE_FIRST, LOCAL_FIRST, FREE_ONLY, LOCAL_ONLY = ORDERS = ("free-first", "local-first", "free-only", "local-only")
 CHOICE, ORDER, NUMBER, SWITCH, TEXT, NAMES, COMMAND = "choice", "order", "number", "switch", "text", "names", "command"
+FORCE, ADVICE, OFF = "force", "advice", "off"  # hand-over
 MODEL_NAME = re.compile(r"[^\s\"'\\]+")
 MODELS, LOCAL, TOGETHER, SESSIONS, TAKEOVER, LIMITS = (
     "models", "local model", "Claude Code and Hermes together", "Claude Code sessions", "when an agent fails (notostack work)", "time and other limits")
@@ -83,9 +84,12 @@ SETTINGS = (
     Setting("local-check", LOCAL, COMMAND, (), "Command that says whether local models may run now",
             "For example a script that fails while a game runs. Exit code 0 means yes; anything else sends the work to "
             "free models. Empty: always yes."),
-    Setting("hand-over", TOGETHER, SWITCH, True, "Claude Code is told which of your messages Hermes can do",
+    Setting("hand-over", TOGETHER, CHOICE, FORCE, "Large jobs that you give to Claude Code go to Hermes",
             "A free or local model reads each longer message first, so Claude waits a few seconds. In a project without "
-            "free models only a local model reads it. Needs the item `cooperate` and the gateway."),
+            "free models only a local model reads it. To let Claude do one job itself, say so in the message. Needs the item `cooperate` and the "
+            "gateway.",
+            ((FORCE, "Claude cannot edit the project until Hermes has done its part"),
+             (ADVICE, "Claude is told, and decides"), (OFF, "no message is sorted"))),
     Setting("claude-review", TOGETHER, SWITCH, True, "Claude reviews the work of Hermes before Hermes ends",
             "After a change of files, notostack runs the project's check and Claude reads the change. On a fault Hermes "
             "gets one try, then Claude repairs it. Uses your Claude plan. Needs the item `cooperate`, and works while "

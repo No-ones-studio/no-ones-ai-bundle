@@ -8,6 +8,7 @@ the user's yes: menus, one plan and one question (licenses apart), `--yes`, or n
 import argparse
 import difflib
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -16,7 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from notostack import (
-    addons, addons_cli, agent_models, ccusage, claude_hooks, docker_setup, gateway, handoff, observer, observer_app, project,
+    addons, addons_cli, agent_models, ccusage, claude_hooks, docker_setup, gateway, handoff, handover, observer, observer_app, project,
     reviews, shared_rules, skills, sorting,
 )
 from notostack.agents import AGENTS, CLAUDE_CODE, CODEX, CODEX_OVERRIDE, HERMES, Agent, agent_root, found_agents, missing_message
@@ -27,7 +28,7 @@ from notostack.doctor import render_text, run_checks
 from notostack.free_cli import ask_once
 from notostack.gateway import HELPER_MODEL, GatewayError
 from notostack.gateway_resume import bring_up, is_outdated
-from notostack.hook_handler import PROMPT_EVENT
+from notostack.hook_handler import HANDOVER_MODULE, SORTING_MODULE
 from notostack.hook_log import LOCK_FILENAME, LOG_FILENAME, ROTATED_FILENAME
 from notostack.ledger import LEDGER_FILENAME
 from notostack.models_cli import check_when_due
@@ -149,16 +150,16 @@ def _relays(path: Path, text: str) -> bool:
 
 
 def _plan_hook(
-    home: Path, claude: Path, manifest: Manifest, name: str = HOOK_ITEM, event: str = claude_hooks.EVENT,
+    home: Path, claude: Path, manifest: Manifest, name: str = HOOK_ITEM, module: str = claude_hooks.MODULE,
 ) -> Item:
     settings = claude / claude_hooks.SETTINGS_FILENAME
-    group = claude_hooks.hook_group(home, event=event)
-    previous = next((h for h in manifest.hooks if (h.path, h.event) == (str(settings), event)), None)
-    hook_before, hook_after, _ = claude_hooks.plan_hook(settings, group, previous, event)
+    group = claude_hooks.hook_group(home, module=module)
+    previous = claude_hooks.recorded(manifest, settings, module)
+    hook_before, hook_after, _ = claude_hooks.plan_hook(settings, group, previous, claude_hooks.HOOKS[module][0])
     if settings.exists() and _relays(settings, hook_before):
         print(f"note: {settings} is laid out differently from how notostack writes JSON; the whole file will be "
               "re-laid-out (same data), and uninstall will not restore the old layout")
-    return Item(name, settings, hook_before, hook_after, lambda: claude_hooks.install(home, claude, event=event),
+    return Item(name, settings, hook_before, hook_after, lambda: claude_hooks.install(home, claude, module=module),
                 adopts=previous is None and hook_before == hook_after)
 
 
@@ -264,7 +265,8 @@ def _plan_items(home: Path, claude: Path, wanted: frozenset[str], agents: tuple[
     if COOPERATE_ITEM in wanted:
         planned += _plan_cooperation(home, claude, manifest)
         if _has_gateway(home):  # it asks a model of the gateway
-            planned.append(_plan_hook(home, claude, manifest, f"{COOPERATE_ITEM} (sorts your messages)", PROMPT_EVENT))
+            planned.append(_plan_hook(home, claude, manifest, f"{COOPERATE_ITEM} (sorts your messages)", SORTING_MODULE))
+            planned.append(_plan_hook(home, claude, manifest, f"{COOPERATE_ITEM} (large jobs go to Hermes first)", HANDOVER_MODULE))
     if MODELS_ITEM in wanted:
         planned += _plan_agent_models(home, claude, agents, manifest)
     return planned
@@ -772,6 +774,7 @@ def _uninstall_all(ctx: "Context", manifest: Manifest, purge: bool) -> None:
         print(f"warning: {warning}", file=sys.stderr)
     for name in (reviews.FILENAME, reviews.LOCK_FILENAME, sorting.REST_FILENAME):
         (home / name).unlink(missing_ok=True)
+    shutil.rmtree(home / handover.DIRNAME, ignore_errors=True)
     if purge and manifest.secrets:
         store = ctx.secret_store(home)
         for entry in manifest.secrets:

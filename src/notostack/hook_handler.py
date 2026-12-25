@@ -29,7 +29,8 @@ from notostack.runner import estimate_tokens
 EVENT = "PreToolUse"
 MODULE = "notostack.hook_handler"
 HOME_FLAG = "--home"
-PROMPT_EVENT, SORTING_MODULE = "UserPromptSubmit", "notostack.sorting"  # the other hook
+PROMPT_EVENT, SORTING_MODULE = "UserPromptSubmit", "notostack.sorting"  # the other two hooks
+HANDOVER_MODULE = "notostack.handover"
 SORTING_TIMEOUT_SECONDS = 30
 DEFAULT_SUBAGENT = "general-purpose"  # what Claude Code runs when subagent_type is missing
 FORK_SUBAGENT = "fork"  # always runs on its parent's model; Claude Code ignores a model set on the call

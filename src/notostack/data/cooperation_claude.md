@@ -14,5 +14,5 @@ same code meanwhile. `notostack models` lists the
 models Hermes can use, with test results; `--model ID` picks one.
 `--shell` lets Hermes run any command unattended, so use it only when the user has said yes.
 Some messages of the user carry a note that begins with `[notostack]`: a small model found work for Hermes in them.
-Follow it, unless you know from the conversation that Hermes cannot do that work.
+Follow it. When it says that your edits wait for Hermes, hand the work over at once and do not look for a way around it.
 If a run fails or its result is wrong, do the work here instead of asking a second time.

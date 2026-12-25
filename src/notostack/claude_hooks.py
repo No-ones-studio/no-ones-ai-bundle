@@ -12,11 +12,12 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from notostack import handover
 from notostack.hook_handler import (
-    EVENT, HOME_FLAG, MODULE, PROMPT_EVENT, SORTING_MODULE, SORTING_TIMEOUT_SECONDS, matcher,
+    EVENT, HANDOVER_MODULE, HOME_FLAG, MODULE, PROMPT_EVENT, SORTING_MODULE, SORTING_TIMEOUT_SECONDS, matcher,
 )
 from notostack.jsonkey import JsonKeyError, parse_object, serialize_like
-from notostack.manifest import HOOK_CREATED, HookEntry, Manifest, update_manifest
+from notostack.manifest import HOOK_CREATED, HookEntry, Manifest, hook_module, update_manifest
 from notostack.textfile import write_user_file
 
 CLAUDE_DIRNAME = ".claude"
@@ -25,6 +26,14 @@ HOOK_TIMEOUT_SECONDS = 10
 NEW_SETTINGS_TEXT = "{\n}\n"  # a created settings.json gets two-space indent and a final newline
 REMOVABLE_EVENT = frozenset(HOOK_CREATED[:3])  # file, hooks_key, event
 REMOVABLE_HOOKS_KEY = frozenset(HOOK_CREATED[:2])  # file, hooks_key
+
+
+# Each hook by its module: the event, the tools (none for an event without a matcher) and the time limit.
+HOOKS = {
+    MODULE: (EVENT, matcher(), HOOK_TIMEOUT_SECONDS),
+    SORTING_MODULE: (PROMPT_EVENT, None, SORTING_TIMEOUT_SECONDS),
+    HANDOVER_MODULE: (EVENT, "|".join((*handover.EDITS, *handover.SHELLS)), HOOK_TIMEOUT_SECONDS),
+}
 
 
 class HooksError(Exception):
@@ -40,19 +49,24 @@ def missing_claude_message(claude: Path) -> str:
             "then run `notostack install` again")
 
 
-def hook_group(home: Path, python: str = sys.executable, event: str = EVENT) -> dict[str, Any]:
-    is_sorting = event == PROMPT_EVENT  # an event without a matcher
+def hook_group(home: Path, python: str = sys.executable, module: str = MODULE) -> dict[str, Any]:
+    _, tools, seconds = HOOKS[module]
     # Exec form (command plus args): no shell, so paths with spaces need no quoting on any OS.
     return {
-        **({} if is_sorting else {"matcher": matcher()}),
+        **({"matcher": tools} if tools else {}),
         "hooks": [{
             "type": "command",
             "command": python,
             # -I: Claude Code runs the hook in the project, and without it Python would import from there first.
-            "args": ["-I", "-m", SORTING_MODULE if is_sorting else MODULE, HOME_FLAG, str(home)],
-            "timeout": SORTING_TIMEOUT_SECONDS if is_sorting else HOOK_TIMEOUT_SECONDS,
+            "args": ["-I", "-m", module, HOME_FLAG, str(home)],
+            "timeout": seconds,
         }],
     }
+
+
+def recorded(manifest: Manifest, settings: Path, module: str) -> HookEntry | None:
+    """The group of this hook that an earlier install added to the file."""
+    return next((h for h in manifest.hooks if h.path == str(settings) and hook_module(h.group) == module), None)
 
 
 def _event_groups(data: dict[str, Any], event: str) -> list[Any] | None:
@@ -147,16 +161,16 @@ def _uninstall_hook(entry: HookEntry) -> bool:
     return found
 
 
-def install(home: Path, claude: Path | None = None, python: str = sys.executable, event: str = EVENT) -> None:
-    """Add (or refresh) the hook group of one event in <claude>/settings.json. The CLAUDE.md block is shared_rules'."""
+def install(home: Path, claude: Path | None = None, python: str = sys.executable, module: str = MODULE) -> None:
+    """Add (or refresh) the group of one hook in <claude>/settings.json. The CLAUDE.md block is shared_rules'."""
     claude = claude_dir() if claude is None else claude
     if not claude.is_dir():
         raise HooksError(missing_claude_message(claude))
     settings = claude / SETTINGS_FILENAME
-    group = hook_group(home, python, event)
+    group, event = hook_group(home, python, module), HOOKS[module][0]
 
     def change(manifest: Manifest) -> Manifest:
-        old = next((h for h in manifest.hooks if (h.path, h.event) == (str(settings), event)), None)
+        old = recorded(manifest, settings, module)
         hook = _install_hook(settings, group, old, event)
         # In its old place: uninstall goes backwards, so that the one that created the file is removed last.
         kept = tuple(hook if h is old else h for h in manifest.hooks)
