@@ -171,8 +171,9 @@ Ties follow catalog order; in tier `free` the least recently used model (`update
 Numbers and failures: `docs/COOPERATION_TEST.md`. One Linux computer, single runs of one task; they show what worked once.
 
 - Passed: Claude Code alone, and Claude Code and Hermes together, each 64 of 64 hidden checks.
+- Passed: `notostack work`, once by Hermes without help, and twice on a failed project: Claude Code went on after a forced stop of Hermes, and after a false "done" (64 of 64 each). Before the fix of 6869bcd, that "done" was believed at 58 of 64.
 - Not passed: Hermes alone, in 8 runs with free models. The best run that ended by itself had 63 of 64. A 4B local model as leader reached 23.
-- Untested: Hermes and Claude Code together on macOS and Windows; other tasks and larger projects; other local models as leader; how often a result repeats. The gateway, and with it `notostack-auto` and `notostack-helper`, does not run on Windows (O12).
+- Untested: `notostack work` without Claude Code; Hermes and Claude Code together on macOS and Windows; other tasks and larger projects; other local models as leader; how often a result repeats. The gateway, and with it `notostack-auto` and `notostack-helper`, does not run on Windows (O12).
 - No saving is claimed.
 
 ### 5.4c Idle handoff (owner, 2026-12-23, v0.10.0)

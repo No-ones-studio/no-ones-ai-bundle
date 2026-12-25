@@ -167,6 +167,7 @@ class WorkTests(unittest.TestCase):
             self.assertIn(words, prompt)
         self.assertIn("the check still fails", self.calls[2][1])
         self.assertEqual(len(err.strip().splitlines()), 3)
+        self.assertIn("tokens not known", err.splitlines()[0])
 
     def note(self):
         (path,) = (self.project / "docs" / "handoffs").glob("*.md")
@@ -289,11 +290,13 @@ class WorkTests(unittest.TestCase):
         self.plan = ["done", "ok"]
         self.start("--check", self.check)
         command = self.calls[1][0]
-        self.assertIn(f"Bash({self.check.split(';')[0]})", command)
+        self.assertIn(f"Bash({self.check})", command)
         self.assertNotIn("Bash", command)
         self.assertEqual(command[command.index("--permission-mode") + 1], "acceptEdits")
         self.assertEqual(work._allowed("npm test && npm run lint"),
                          ("Bash(npm test)", "Bash(npm test:*)", "Bash(npm run lint)", "Bash(npm run lint:*)"))
+        self.assertEqual(work._allowed("""python3 -c 'import a; a.b()' 2>&1 || ls "x && y" | wc""")[::2],
+                         ("Bash(python3 -c 'import a; a.b()' 2>&1)", 'Bash(ls "x && y" | wc)'))
 
     def test_what_cannot_start_says_why(self):
         self.commands = ("claude",)

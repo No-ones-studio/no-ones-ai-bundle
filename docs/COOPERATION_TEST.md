@@ -4,6 +4,8 @@ The test behind 0.12.0, run on 2026-12-25 on one Linux computer with the real Cl
 
 **The task:** build a small calculator in Python from a specification (expressions, units, history, command line, README, tests), without a question to anybody. Afterwards 64 hidden checks run, and each agent has to finish by itself and to use at least two subagents.
 
+`notostack work` ran after that, on the same task. Repeat it with `--run work`.
+
 These are single runs. They show what worked once, not how often it works, and no saving is claimed.
 
 ## Results
@@ -23,6 +25,17 @@ These are single runs. They show what worked once, not how often it works, and n
 
 Each run of Hermes had a newer build of notostack: what went wrong in one was changed before the next. A run with only the 4B local model, as leader and helper, reached 23 of 64. One more run was stopped by hand because a free model never ended its answer.
 
+## When one agent fails: `notostack work`
+
+| Run | Before | After | Turns | Time |
+|---|---|---|---|---|
+| The whole job | nothing | 64 of 64 | Hermes on a free 120b model, without help | 8 min |
+| The failed run 7, first try | 54 | 58, but reported as done | Hermes. It wrote the missing tests itself, and they passed | 4 min |
+| The same, Hermes stopped after 2 minutes on purpose | 58 | 64 of 64 | Hermes (stopped), then Claude Sonnet, which read the handoff note first; $0.51 | 4 min |
+| The failed run 7 again, with that fixed | 54 | 64 of 64 | Hermes, then Claude Sonnet, which repaired the code and wrong tests; $0.62 | 7.5 min |
+
+The first try is why another turn now compares the result with the job when the agents wrote the tests themselves. By hand, with `notostack delegate --write --model haiku`, Claude Haiku also finished run 7, from 54 to 64 of 64, in 3 minutes for $0.04.
+
 ## Tokens
 
 | Run | Agent | New input | Output | From cache | List price |
@@ -37,6 +50,7 @@ Each run of Hermes had a newer build of notostack: what went wrong in one was ch
 | Hermes alone, 7 | lead | 4,000,599 | 54,748 | 0 | free |
 | Hermes alone, 7 | 2 subagents | 1,440,594 | 23,723 | 63,892 | free |
 | Hermes alone, 8 | lead, mostly a 120b model | 138,288 | 15,938 | 502,976 | free |
+| `notostack work`, the whole job | Hermes | 122,656 | 31,102 | 598,368 | free |
 | Hermes alone, 8 | 2 subagents, one on the local 4B model | 86,978 | 33,486 | 418,451 | free |
 
 "New input" includes what Claude Code writes to its cache.

@@ -176,7 +176,8 @@ def run_check(check: str, project: Path) -> tuple[bool, str]:
 
 def _allowed(check: str | None) -> tuple[str, ...]:
     """Claude Code may run the parts of the check, alone or with more arguments."""
-    parts = [part.strip() for part in re.split(r"&&|\|\||;", check or "") if part.strip()]
+    found = re.findall(r"""(?:'[^']*'|"[^"]*"|&(?!&)|\|(?!\|)|[^;&|'"])+""", check or "")
+    parts = [part for part in (part.lstrip("&|").strip() for part in found) if part]
     return tuple(rule for part in parts for rule in (f"Bash({part})", f"Bash({part}:*)"))
 
 
@@ -389,7 +390,8 @@ def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser
 def _line(place: int, turn: Turn) -> str:
     check = {True: "; the check succeeds", False: "; the check fails", None: ""}[turn.is_checked]
     cost = f", ${turn.cost_usd:.4f} (list-price estimate)" if turn.cost_usd > 0 else ""
-    return (f"{place}. {AGENTS[turn.agent].label} ({turn.model}), {turn.seconds} s, {turn.tokens} tokens{cost}: "
+    tokens = f"{turn.tokens} tokens" if turn.tokens else "tokens not known"  # a stopped agent does not report them
+    return (f"{place}. {AGENTS[turn.agent].label} ({turn.model}), {turn.seconds} s, {tokens}{cost}: "
             f"{turn.problem or 'finished'}{check}")
 
 
