@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from helpers_routing import model
-from notostack.agent_models import CODEX_PROFILE, HERMES_PLUGIN, codex_profile, gateway_models, hermes_plugin
+from notostack.agent_models import CODEX_PROFILE, HERMES_PLUGIN, codex_profile, gateway_models, hermes_choice, hermes_plugin
 from notostack.gateway import GatewayError
 from notostack.manifest import read_manifest
 from test_agents import SOUL, AgentSandbox
@@ -51,6 +51,12 @@ class ContentTests(unittest.TestCase):
         self.assertEqual(lists, [["/py", "-I", "-m", f"notostack.{name}", "--home", str(AWKWARD_HOME)]
                                  for name in ("gateway_key", "free_cli")])
         self.assertNotIn("sk-", text)
+
+    def test_the_plugin_that_offers_the_models_is_valid_python_and_names_the_file(self):
+        tree = ast.parse(hermes_choice(AWKWARD_HOME))
+        texts = [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant)]
+        self.assertIn(str(AWKWARD_HOME / "found_models.json"), texts)
+        self.assertIn("\n", texts)
 
 
 class HermesPluginTests(unittest.TestCase):

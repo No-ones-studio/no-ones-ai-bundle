@@ -17,6 +17,7 @@ RULES_SECTIONS = frozenset({"rules", "subagents"})
 # Catch-all key that rules.json files before v0.9.7 had to have. Accepted and ignored: an unnamed type is not routed.
 OTHER_SUBAGENTS = "*"
 MODELS_FILENAME = "models.json"
+FOUND_FILENAME = "found_models.json"  # what `notostack models --check` found (free_models.py)
 RULES_FILENAME = "rules.json"
 MODEL_FIELDS = frozenset({"id", "tier", "provider", "context_tokens", "limits", "upstream", "secret", "timeout_seconds"})
 MODEL_REQUIRED = frozenset({"id", "tier", "provider"})
@@ -233,8 +234,31 @@ def read_data(home: Path, filename: str) -> tuple[str, str]:
 
 
 def load_models(home: Path) -> tuple[Model, ...]:
+    """The user's models, and after them the free ones that the last check found usable."""
     text, source = read_data(home, MODELS_FILENAME)
-    return parse_models(text, source)
+    models = parse_models(text, source)
+    ids, upstreams = {model.id for model in models}, {model.upstream for model in models}
+    return (*models, *(m for m in _found_models(home) if m.id not in ids and m.upstream not in upstreams))
+
+
+def _found_models(home: Path) -> tuple[Model, ...]:
+    usable = [entry["model"] for entry in read_found(home).get("models", ()) if entry["is_usable"]]
+    try:
+        return parse_models(json.dumps(usable), FOUND_FILENAME) if usable else ()
+    except CatalogError:  # notostack's own file; the next check writes it again
+        return ()
+
+
+def read_found(home: Path) -> dict[str, Any]:
+    """The last check: {"checked_at": time, "providers": [...], "models": [{"model", "is_usable", "tools", "score", "seconds", "status"}]};
+    empty without one."""
+    try:
+        data = json.loads((home / FOUND_FILENAME).read_text(encoding="utf-8"))
+        is_whole = all(entry["model"].keys() >= MODEL_REQUIRED and "is_usable" in entry for entry in data["models"])
+        is_whole = is_whole and isinstance(data["checked_at"], (int, float)) and isinstance(data["providers"], list)
+        return data if is_whole else {}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
 
 
 def load_rules(home: Path, warn: Warn) -> tuple[Rule, ...]:

@@ -17,6 +17,8 @@ from notostack.delegate import add_parsers as add_delegate_parsers
 from notostack.delegate import run as run_delegate
 from notostack.doctor import DoctorInputs, exit_code, real_inputs, render_json, render_text, run_checks
 from notostack.gateway import Run, run_command
+from notostack.models_cli import add_parsers as add_models_parsers
+from notostack.models_cli import run as run_models
 from notostack.free_cli import add_parsers as add_free_parsers
 from notostack.free_cli import ask_once
 from notostack.free_cli import run as run_free
@@ -84,6 +86,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_secret_parsers(subcommands)
     add_keys_parsers(subcommands)
     add_free_parsers(subcommands)
+    add_models_parsers(subcommands)
     add_gateway_parsers(subcommands)
     add_delegate_parsers(subcommands)
     add_setup_parsers(subcommands)
@@ -138,6 +141,8 @@ def main(argv: list[str] | None = None, context: Context | None = None) -> int:
         return run_secrets(args, active.home(), active.secret_store, active.is_tty, active.read_secret)
     if args.command == "keys":
         return run_keys(args, active)
+    if args.command == "models":
+        return run_models(args, active)
     if args.command == "free":
         return run_free(args, active.home(), active.is_tty)
     if args.command in ("run", "delegate") and active.is_tty() and sys.stdout.isatty():

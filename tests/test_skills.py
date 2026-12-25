@@ -200,6 +200,37 @@ class HermesDefaultTests(ItemSandbox):
             self.uninstall()
             self.assertEqual((self.config, self.snapshot()), (stock, before))
 
+    def with_backends(self, backend):
+        """A Hermes that lets a plugin choose the model of each subagent."""
+        self.config, self.steps = {**self.STOCK, "delegation.backend": backend}, []
+
+        def run(*args):
+            self.steps.append(args)
+            return "" if args[0] == "plugins" else self.hermes_config(*args[1:])
+
+        patch = mock.patch("notostack.agent_models._run_hermes", run)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_hermes_may_choose_a_model_for_each_subagent(self):
+        self.with_backends("default")
+        self.install(*self.ONLY)
+        self.assertEqual(self.config["delegation.backend"], "notostack")
+        self.assertEqual([step[:3] for step in self.steps], [("plugins", "enable", "notostack"),
+                                                             ("config", "set", "delegation.backend")])
+        self.assertTrue((self.hermes / "plugins" / "notostack" / "plugin.yaml").exists())
+        self.assertIn("nothing to change", self.install(*self.ONLY))
+        self.steps.clear()
+        self.uninstall()
+        self.assertEqual([step[:2] for step in self.steps], [("config", "unset"), ("plugins", "disable")])
+        self.assertFalse((self.hermes / "plugins" / "notostack").exists())
+
+    def test_a_way_to_choose_that_the_user_set_up_stays(self):
+        self.with_backends("model_map")
+        self.install(*self.ONLY)
+        self.uninstall()
+        self.assertEqual((self.config["delegation.backend"], self.steps), ("model_map", []))
+
     def test_a_provider_the_user_chose_stays(self):
         for config in ({"model.provider": "openrouter"}, {"model.provider": "notostack", "model.default": "big"}):
             self.config = dict(config)

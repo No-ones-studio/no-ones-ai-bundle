@@ -233,7 +233,7 @@ adds the gateway's `local` and `free` models to Codex CLI and Hermes, in files o
 
 - **Which models:** those with provider `litellm` and a `context_tokens` of at least 64,000 or none given. Hermes refuses a smaller window. The default is `notostack-auto` when you have both kinds, else the local or the rotating free one.
 - **`notostack-auto` tries them all:** in a project listed for free models the free ones first, then the local ones, and last the free ones that failed a short while ago; everywhere else only the local ones, so Hermes works in any folder.
-- **Hermes hands work to a smaller model by itself.** With both kinds of models, its own subagents (`delegate_task`) get `notostack-helper`: the local models first, then the free ones where they are allowed. A short note in `SOUL.md` tells Hermes when to use them. This needs no Claude Code. Subagent settings (`delegation.provider`, `delegation.model`) that you made yourself stay. `hermes -z` starts at most two subagents, a Hermes default (`delegation.oneshot_max_children`).
+- **Hermes hands work to a smaller model by itself.** With both kinds of models, its own subagents (`delegate_task`) get `notostack-helper`: a local model that is not at work for another conversation, else a free one where that is allowed. From Hermes 0.22.5 on, its agent can also pick a model for each subagent from the list of `notostack models`. A short note in `SOUL.md` tells Hermes when to use them. This needs no Claude Code. Subagent settings (`delegation.provider`, `delegation.model`) that you made yourself stay. `hermes -z` starts at most two subagents, a Hermes default (`delegation.oneshot_max_children`).
 - **Keep the GPU free while you play.** Put a command in `<home>/local_check.json`, for example `{"command": ["/home/me/bin/gpu-is-free"]}`, and restart the gateway. The gateway runs it before it uses a local model (the answer counts for 2 seconds). Exit code 0 means the local models may be used. Any other code, or no answer within 5 seconds, means they may not: `notostack-auto` and `notostack-helper` then use only free models, and a local model named directly is refused. In a project that is not listed for free models nothing is left to use, and the agent is told so. A request that has already started is not stopped, and programs that call your local server directly are not affected.
 - **`notostack-free` stands for whichever free model works** (see "Rotation"). Naming one model with `-m` uses that model only.
 - Run the command again after you change `models.json`.
@@ -440,17 +440,32 @@ notostack keys              # the guided setup
 notostack keys --test       # try every free model now, one short request each
 ```
 
-For each provider you pick (Z.ai, NVIDIA, OpenRouter, Google Gemini, Groq) it shows the page that makes a key, takes the key at a hidden prompt, stores it (see Secrets) and adds one model to `<home>/models.json`; entries you have stay. Then it asks two things, each with No as the default: whether free models may be used in the present project, and whether to start the gateway and send each new model one short test request. It needs `notostack[secrets]`; the test needs the gateway.
+For each provider you pick (Z.ai, NVIDIA, OpenRouter, Google Gemini, Groq) it shows the page that makes a key, takes the key at a hidden prompt, stores it (see Secrets) and adds the provider's models that suit an agent to `<home>/models.json`; entries you have stay. Then it asks two things, each with No as the default: whether free models may be used in the present project, and whether to start the gateway and send each new model one short test request. It needs `notostack[secrets]`; the test needs the gateway.
 
 The list is from the providers' own pages on 2026-12-24. Free offers change, so check the page. `<home>/free_providers.json` replaces the list.
+
+### Finding and testing models: `notostack models`
+
+```
+notostack models            # the models your agents can use, with the results of the last test
+notostack models --check    # look for free models again, and test them
+```
+
+The check reads the model list of each provider you have a key for, keeps what is free there and takes tools, and sends each model one request: five questions of rising difficulty, to be answered through a tool. It takes one to three minutes and uses one request per model of your free limits. No text of yours is sent, and each key goes only to its own provider. The result is `<home>/found_models.json`; your `models.json` is not changed, and an entry of yours for the same model wins.
+
+- **What is free:** OpenRouter's list has prices, so every `:free` model at price 0 counts. NVIDIA's whole catalog is free to try within its limits. For Z.ai and Gemini the free models are named in notostack, from their price pages on 2026-12-25. Gemini is free only while your Google project has no billing. Groq is not checked: its limit is too small for agents.
+- **When it runs:** when you ask, and during `install` when a key is new or the last check is more than a week old. The gateway restarts to load the result.
+- **Who uses it:** the gateway sends new conversations to the best models first. Hermes 0.22.5 and newer shows its agent the list, and the agent picks a model for each subagent. `notostack delegate --to hermes --model ID` picks one for a task you hand over.
+- The test is short. It sorts out models that cannot do the job; it does not measure how good they are at your work.
 
 ### Rotation
 
 Free models come and go, so a model that fails is passed over, not removed:
 
-- **Codex CLI, Hermes and handed-over tasks** use the gateway's own model `notostack-free`. It passes each request on to the free model that answered last. If that one refuses, or has not begun to answer after 3 minutes, the next one is tried within the same request, so the session goes on.
+- **Codex CLI, Hermes and handed-over tasks** use the gateway's own model `notostack-free`. A conversation keeps its model. A new one goes to the provider with the fewest conversations at that moment, and there to the best model of the last check, so tasks that run side by side share the limits of several providers. If that one refuses, or has not begun to answer after 45 seconds (3 minutes for the last one left, and for a request that is not streamed), the next one is tried within the same request, so the session goes on.
 - **`notostack run`** has rules of its own: see "Free models take turns".
-- **A failed model rests** for 5 minutes, then 30 minutes, 2 hours and at most 6 hours while it keeps failing (after "too many requests": as long as the provider says, else 1 minute). Then it may be tried again. When all of them rest, they are tried anyway. A request that a model calls invalid tries the next model but rests none.
+- **A failed model rests** for 5 minutes, then 30 minutes, 2 hours and at most 6 hours while it keeps failing (after "too many requests": as long as the provider says, else 1 minute at first). Then it may be tried again. When all of them rest, they are tried anyway. A request that a model calls invalid tries the next model but rests none.
+- An answer that is still coming after 5 minutes is cut, and the model rests: some free models never stop writing.
 - `notostack gateway status` lists what each model did since the gateway started; a restart forgets it. A model with a window under 64,000 tokens is left out of `notostack-free`.
 - A project that uses `notostack-free` may send its text to any of your free providers, not to one only.
 

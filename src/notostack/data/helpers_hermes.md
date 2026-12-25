@@ -9,5 +9,9 @@ no `output_schema`. Together they state the files the subagent may write, the na
 examples of input and output, and the command that has to pass. Never give two subagents the same file. Run the tests
 of the whole project afterwards. If a part is wrong, give one correction; if it still fails, do it here.
 
+If a task can name a model (`run_on`), take a strong one for a hard part, and models of different providers for parts
+that run at the same time. While subagents work, do a part that nobody else has. Never wait idle, and never touch their
+files before they are done.
+
 Write every missing file before you polish one. Before you end, go through the request line by line: each file it names
 exists, and each command it names was run once and does what it says.

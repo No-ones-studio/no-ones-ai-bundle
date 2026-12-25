@@ -119,7 +119,7 @@ class RotationTests(unittest.TestCase):
             self.assertEqual(self.ask(), (404, b"a end"))
             self.assertEqual(self.health()["b"].retry_at, 1007.0)
             self.ask()
-        self.assertEqual(self.asked, ["b", "a", "c"])
+        self.assertEqual(self.asked, ["b", "c", "a"])
 
     def test_a_bad_request_rests_nobody(self):
         self.replies = {"a": 400, "b": 400, "c": 400}
@@ -157,7 +157,7 @@ class RotationTests(unittest.TestCase):
             self.assertEqual((self.ask(AUTO), self.asked), ((200, b"home end"), ["c", "home"]))
             self.assertEqual((self.ask(AUTO), self.asked), ((200, b"home end"), ["home"]))
             self.replies = {"home": 500}
-            self.assertEqual((self.ask(AUTO), self.asked), ((200, b"c end"), ["home", "c"]))
+            self.assertEqual((self.ask(AUTO), self.asked), ((200, b"a end"), ["home", "a"]))
 
     def test_a_streamed_request_leaves_a_slow_model_while_another_is_ready(self):
         self.guard._patience, self.guard._answer_seconds = 0.05, 1
@@ -177,6 +177,53 @@ class RotationTests(unittest.TestCase):
         self.replies = {}
         self.assertEqual((self.ask(), self.asked), ((200, b"c end"), ["c"]))
 
+    def talk(self, name, model="notostack-free", key=MASTER):
+        self.ask(model, key, messages=[{"role": "system", "content": "s"}, {"role": "user", "content": name}])
+        return self.asked
+
+    def test_conversations_side_by_side_use_different_providers_and_keep_their_model(self):
+        self.guard._rotation._facts = {"a": {"provider": "one", "score": 5}, "b": {"provider": "one", "score": 4},
+                                       "c": {"provider": "two", "score": 1}}
+        self.assertEqual([self.talk(name) for name in ("lead", "first", "lead", "first")], [["a"], ["c"], ["a"], ["c"]])
+        self.now += 121
+        self.assertEqual(self.talk("later"), ["a"], "conversations that ended no longer count")
+        self.replies = {"a": 500}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(self.talk("lead"), ["a", "c"])
+        self.assertNotIn("a", self.talk("lead"), "it stays with the model that answered")
+
+    def test_the_better_and_then_the_faster_model_comes_first(self):
+        self.guard._rotation._facts = {"a": {"score": 3, "seconds": 1}, "b": {"score": 5, "seconds": 9}, "c": {"score": 5, "seconds": 2}}
+        self.assertEqual(self.guard._rotation.order(), ["c", "b", "a"])
+
+    def test_a_second_subagent_does_not_wait_for_the_busy_local_model(self):
+        self.assertEqual([self.talk(name, HELPER) for name in ("one", "two", "one", "two")], [["home"], ["a"], ["home"], ["a"]])
+        self.assertEqual(self.talk("three", HELPER, LOCAL), ["home"], "without free models it waits")
+
+    def test_a_subagents_chosen_model_comes_first_and_the_others_step_in(self):
+        self.assertEqual(self.talk("one", f"{HELPER}:b"), ["b"])
+        self.replies = {"b": 500}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(self.talk("one", f"{HELPER}:b"), ["b", "home"])
+        self.assertEqual(self.talk("two", f"{HELPER}:b", LOCAL), ["home"], "the local key opens no free model")
+        self.assertEqual(self.ask(f"{HELPER}:unknown", LOCAL)[0], 403)
+
+    def test_an_answer_without_end_is_cut_and_the_model_rests(self):
+        async def endless(scope, receive, send):
+            name = json.loads((await receive())["body"])["model"]
+            self.asked.append(name)
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            while name == "a":
+                await send({"type": "http.response.body", "body": b".", "more_body": True})
+                await asyncio.sleep(0.01)
+
+        self.guard._app = endless
+        with redirect_stderr(io.StringIO()), mock.patch.object(gateway_launcher, "WHOLE_ANSWER_SECONDS", 0.1):
+            self.assertEqual(self.ask()[0], 200)
+            self.assertEqual(self.asked, ["a"])
+            self.ask()
+        self.assertEqual((self.asked, self.health()["a"].error), (["b"], "no answer in time"))
+
     def pause(self, *command):
         self.guard._may_use_local = gateway_launcher.LocalCheck([sys.executable, "-c", *command], dict(os.environ))
 
@@ -185,7 +232,7 @@ class RotationTests(unittest.TestCase):
         self.assertEqual((self.ask(HELPER), self.asked), ((200, b"a end"), ["a"]))
         self.replies = dict.fromkeys("abc", 500)
         with redirect_stderr(io.StringIO()):
-            self.assertEqual((self.ask(AUTO)[0], self.asked), (500, ["a", "b", "c"]))
+            self.assertEqual((self.ask(AUTO)[0], self.asked), (500, ["b", "c", "a"]))
         for model_id in (AUTO, HELPER):
             status, body = self.ask(model_id, LOCAL)
             self.assertEqual((status, self.asked), (503, []))

@@ -13,6 +13,7 @@
 | `free_tier.py` | The answers in `<home>/free_tier.json`: whether a directory is in a project that may use free models. Anything unclear means no. |
 | `free_cli.py` | Asks that question once per project, and `notostack free`. Hermes's provider plugin runs it at the start of an interactive session. |
 | `free_providers.py` | Reads `data/free_providers.json`. |
+| `free_models.py`, `models_cli.py` | `notostack models`: finds the free models of each provider, tests them and saves `<home>/found_models.json`, which `catalog.load_models` adds to `models.json`. |
 | `runner.py` | `run_task`: route, call the adapter, record in the ledger (requests, tokens, cost and the model that ran), on failure try the other free models, then escalate with `next_tier`, at most `DEFAULT_MAX_ATTEMPTS` (3) tiers. A free model that is down rests for `FREE_REST_SECONDS`. Keeps a prompt from a local model whose window it does not fit (`estimate_prompt_tokens`) and refuses an answer that used more than the window (`adapters.check_window`). `TaskFailed`, `RunResult`, `Attempt`. |
 | `ollama.py` | What Ollama says about a model (`/api/show`, `/api/ps`; loads nothing) and `checked`, the wrapper that fails an attempt when `context_tokens` is more than the real window or the prompt was cut. Used by `build_adapters` and `doctor`. |
 | `routing_cli.py` | The `route`, `ledger` and `run` argparse commands and their exit-code handling. |

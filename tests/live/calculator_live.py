@@ -377,7 +377,8 @@ def verdict(result):
         found[f"{name} finished by itself"] = agent["is_finished"]
         found[f"{name} used two or more subagents"] = len(agent["subagents"]) >= 2
     if "hermes" in result["agents"]:
-        found["Hermes's subagents ran on the smaller model"] = set(result["agents"]["hermes"]["subagents"]) == {"notostack-helper"}
+        found["Hermes's subagents ran on notostack's models"] = all(
+            str(model).startswith("notostack-helper") for model in result["agents"]["hermes"]["subagents"])
     if "handoff" in result:
         found["Claude Code asked Hermes"] = result["agents"]["claude"]["delegated"] > 0
         found["Hermes asked Claude Code"] = bool(CLAUDE_TIERS & set(result["ledger"]))

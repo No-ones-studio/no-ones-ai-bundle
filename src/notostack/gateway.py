@@ -27,7 +27,7 @@ from importlib.resources import files
 from pathlib import Path
 
 from notostack.adapters import local_opener
-from notostack.catalog import CLAUDE_TIERS, LOCAL_TIER, Model
+from notostack.catalog import CLAUDE_TIERS, LOCAL_TIER, Model, read_found
 from notostack.consent import Ask, Clock, Write, grant_consent
 from notostack.fileio import atomic_write_text, make_private_dir
 from notostack.manifest import Manifest, read_manifest, update_manifest
@@ -362,6 +362,14 @@ def local_check(home: Path) -> list[str] | None:
     return command
 
 
+def free_facts(home: Path, catalog: Sequence[Model]) -> dict[str, dict]:
+    """Per free model: its provider, and how it did in the last check (free_models.py)."""
+    tested = {item["model"]["upstream"]: item for item in read_found(home).get("models", ())}
+    return {model.id: {"provider": model.secret, "score": tested.get(model.upstream, {}).get("score", 0),
+                       "seconds": tested.get(model.upstream, {}).get("seconds", 99)}
+            for model in catalog if model.tier == FREE_TIER}
+
+
 def guard_settings(home: Path, catalog: Sequence[Model], rendered: GatewayConfig) -> dict:
     """What gateway_launcher.Guard is told, except the local key."""
     models = served_models(catalog, rendered)
@@ -369,7 +377,7 @@ def guard_settings(home: Path, catalog: Sequence[Model], rendered: GatewayConfig
     return {
         "models": models, "rotating": ROTATING_MODEL, "state": str(gateway_dir(home) / ROTATION_FILENAME),
         "rotate": [m.id for m in _agent_sized(catalog, FREE_TIER) if m.id in served],
-        "check": local_check(home), "auto": AUTO_MODEL, "helper": HELPER_MODEL, "auto_local": [m.id for m in _agent_sized(catalog, LOCAL_TIER) if m.id in served],
+        "facts": free_facts(home, catalog), "check": local_check(home), "auto": AUTO_MODEL, "helper": HELPER_MODEL, "auto_local": [m.id for m in _agent_sized(catalog, LOCAL_TIER) if m.id in served],
     }
 
 

@@ -6,6 +6,12 @@
 - New gateway model `notostack-auto`: the free models where the project is listed for them, then the local ones; elsewhere only the local ones.
 - The rotation of free models is quicker. A model that does not start to answer a streamed request within 45 seconds is left while another one is ready (before: 180 seconds), and LiteLLM no longer repeats a refused request twice by itself.
 - New gateway model `notostack-helper`: the local models first, then the free ones. Hermes's own subagents use it, and a note in `SOUL.md` tells Hermes to hand them independent parts of a task. So Hermes splits work between a larger and a smaller model without Claude Code.
+- **`notostack models --check`** finds the free models of every provider you have a key for (Z.ai, NVIDIA, OpenRouter, Gemini), sends each one a request with test questions, and records which can use tools, how many answers were right and how long it took. All that work are used, not one per provider. `install` does this by itself when a key is new or the last check is a week old. `notostack models` shows the list.
+- Work is spread over the providers: a conversation keeps its model, and tasks that run side by side get different providers. The best models of the last check come first.
+- Hermes's agent picks a model for each subagent (`run_on` in `delegate_task`, Hermes 0.22.5 or newer) from the list with test results. If that model fails, another one steps in.
+- An answer of a free model that does not end is cut after 5 minutes, and the model rests.
+- The notes for Claude Code and Hermes say to work on a separate part while another agent has a task.
+- `notostack keys` adds several models per provider when its list names them.
 - notostack asks once per project whether free models may be used there, names the providers, and remembers yes and no: in `install`, `keys`, `run`, `delegate` and at the start of Hermes, only in a terminal. `notostack free [yes|no]` shows or changes the answer. A script or an agent is never asked, and until you answer it is no.
 - `<home>/local_check.json` names a command that says whether the local models may be used now, for example not during a game. While it says no, the gateway uses only free models, and only where they are allowed.
 - New live test `tests/live/calculator_live.py`: Claude Code and Hermes build a small app on their own, together or alone, with hidden checks and token counts.

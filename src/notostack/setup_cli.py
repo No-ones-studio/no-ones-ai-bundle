@@ -25,6 +25,7 @@ from notostack.gateway import HELPER_MODEL, GatewayError
 from notostack.gateway_resume import bring_up, is_outdated
 from notostack.hook_log import LOCK_FILENAME, LOG_FILENAME, ROTATED_FILENAME
 from notostack.ledger import LEDGER_FILENAME
+from notostack.models_cli import check_when_due
 from notostack.manifest import LOCK_SUFFIX, Manifest, ManifestError, read_manifest
 from notostack.jsonkey import parse_object, serialize_like
 from notostack.menu import choose
@@ -546,6 +547,8 @@ def run_install(args: argparse.Namespace, ctx: "Context") -> int:
         if not agents and (not args.only or set(args.only) & {HOOK_ITEM, RULES_ITEM}):
             raise claude_hooks.HooksError(_none_found_message(ctx.claude_dir()))
         wanted = _choose_items(ctx, args, agents, asks)
+        if not args.dry_run and MODELS_ITEM in wanted:
+            check_when_due(ctx, home)  # first, because the agents' files name the models
         planned = _plan_items(home, ctx.claude_dir(), wanted, agents)
         items = [item for item in planned if item.before != item.after or item.adopts]
         _show_items(planned, items)

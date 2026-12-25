@@ -208,6 +208,7 @@ The CLI rejects unknown task type and negative size at argument parsing (exit 2)
 | `free_tier.py` | The allow list for free models: `is_allowed`, `is_unanswered`, `answer`, `allow_project`, `current_project`, `project_root`. |
 | `keys_cli.py`, `delegate.py`, `free_cli.py` | The `keys`, `delegate` and `free` commands. `free_cli.ask_once` is the question about free models. |
 | `free_providers.py` | Reads `data/free_providers.json`. |
+| `free_models.py`, `models_cli.py` | `notostack models`: find and test free models, `<home>/found_models.json` (owner, 2026-12-25: agents choose among all that work, tasks are spread over providers). The only module that contacts a provider directly; test questions only. |
 | `agent_models.py`, `gateway_key.py` | Gateway models in Codex CLI and Hermes; the key they ask for. |
 | `gateway_resume.py` | Starting the gateway without being asked. |
 | `skills.py` | Ponytail, Caveman and the handoff skill. |
@@ -232,7 +233,7 @@ The CLI rejects unknown task type and negative size at argument parsing (exit 2)
 
 ### 5.8 Files under `$NOTOSTACK_HOME`
 
-`models.json` (optional), `rules.json` (optional), `providers.json` (optional), `free_tier.json` (optional), `ledger.json`, `ledger.json.lock`, `ledger.json.bad-<timestamp>`, `manifest.json`, `manifest.json.lock`, `hook_log.jsonl` and `hook_log.jsonl.1` (the hook's decisions), `hook_log.jsonl.lock`, `secrets.cfg` (only without a native keychain), `gateway/` (`venv/`, `lock.txt`, `config.yaml`, `proxy.log`; `proxy.pid` and `master.key` while running), `claude/` (the empty working directory of the Claude adapter), `handoff/` (the plugin catalog; Claude Code loads `handoff-move` from it).
+`models.json` (optional), `rules.json` (optional), `providers.json` (optional), `free_tier.json` (optional), `found_models.json`, `local_check.json` (optional), `ledger.json`, `ledger.json.lock`, `ledger.json.bad-<timestamp>`, `manifest.json`, `manifest.json.lock`, `hook_log.jsonl` and `hook_log.jsonl.1` (the hook's decisions), `hook_log.jsonl.lock`, `secrets.cfg` (only without a native keychain), `gateway/` (`venv/`, `lock.txt`, `config.yaml`, `proxy.log`; `proxy.pid` and `master.key` while running), `claude/` (the empty working directory of the Claude adapter), `handoff/` (the plugin catalog; Claude Code loads `handoff-move` from it).
 
 ## 6. Phase 0 machinery (locked)
 
