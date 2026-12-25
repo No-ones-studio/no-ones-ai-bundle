@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from helpers_routing import model
-from notostack.agent_models import CODEX_PROFILE, HERMES_PLUGIN, codex_profile, gateway_models, hermes_choice, hermes_plugin
+from notostack.agent_models import CODEX_PROFILE, HERMES_PLUGIN, codex_profile, gateway_models, hermes_choice, hermes_plugin, reload_hermes
 from notostack.gateway import GatewayError
 from notostack.manifest import read_manifest
 from test_agents import SOUL, AgentSandbox
@@ -51,6 +51,17 @@ class ContentTests(unittest.TestCase):
         self.assertEqual(lists, [["/py", "-I", "-m", f"notostack.{name}", "--home", str(AWKWARD_HOME)]
                                  for name in ("gateway_key", "free_cli")])
         self.assertNotIn("sk-", text)
+
+    def test_an_idle_background_hermes_is_stopped_and_a_service_or_a_busy_one_is_not(self):
+        def answers(service, stop):
+            replies = {("gateway", "service-status"): service, ("gateway", "stop"): stop}
+            with mock.patch("notostack.agent_models._run_hermes", lambda *args: replies[args]):
+                return reload_hermes()
+
+        self.assertIn("was stopped", answers('{"installed": false}', "done"))
+        self.assertIn("close every", answers('{"installed": false}', None))
+        self.assertIn("close every", answers(None, "never asked"))
+        self.assertIn("gateway restart", answers('{"installed": true}', "never asked"))
 
     def test_the_plugin_that_offers_the_models_is_valid_python_and_names_the_file(self):
         tree = ast.parse(hermes_choice(AWKWARD_HOME))

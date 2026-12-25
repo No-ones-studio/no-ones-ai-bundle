@@ -102,7 +102,8 @@ class Sandbox(unittest.TestCase):
         no_server.start()
         self.addCleanup(no_server.stop)
         no_hermes = mock.patch("notostack.agent_models._hermes", side_effect=AgentModelsError("not on PATH"))
-        for patch in (no_hermes, mock.patch("notostack.agent_models.has_hermes_command", lambda: False)):
+        for patch in (no_hermes, mock.patch("notostack.agent_models._run_hermes", side_effect=AgentModelsError("not on PATH")),
+                      mock.patch("notostack.agent_models.has_hermes_command", lambda: False)):
             patch.start()
             self.addCleanup(patch.stop)
 

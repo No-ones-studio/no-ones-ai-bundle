@@ -205,6 +205,8 @@ class HermesDefaultTests(ItemSandbox):
         self.config, self.steps = {**self.STOCK, "delegation.backend": backend}, []
 
         def run(*args):
+            if args[0] == "gateway":
+                return None
             self.steps.append(args)
             return "" if args[0] == "plugins" else self.hermes_config(*args[1:])
 
