@@ -8,14 +8,17 @@ import argparse
 import os
 import shutil
 import socket
+import subprocess
 import sys
 import webbrowser
 from collections.abc import Callable
 from dataclasses import replace
 from importlib.resources import files
 from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING
 
+from notostack import observer_app
 from notostack.consent import Ask, Clock, Write, grant_consent
 from notostack.fileio import atomic_write_text, make_private_dir
 from notostack.gateway import GatewayError, Run
@@ -26,7 +29,7 @@ if TYPE_CHECKING:
     from notostack.cli import Context
 
 TOOL = "fastapi"
-DIRNAME = "observer"
+DIRNAME = observer_app.DIRNAME
 LIB_DIRNAME = "lib"
 LOCK_FILENAME = "lock.txt"
 HOST = "127.0.0.1"
@@ -50,7 +53,7 @@ def lock_text() -> str:
 
 def _python_tag() -> str:
     """The libraries have a compiled part, so they fit one Python version only."""
-    return f"# installed for Python {sys.version_info[0]}.{sys.version_info[1]}\n"
+    return f"# installed for Python {sys.version_info[0]}.{sys.version_info[1]}, with an entry in the app menu\n"
 
 
 def _entry(home: Path) -> ToolEntry | None:
@@ -68,7 +71,7 @@ def is_installed(home: Path) -> bool:
 
 def plan_line(home: Path) -> str:
     return (f"observer: not installed, or for another version; will install FastAPI and uvicorn (hash-pinned, about 12 MB) with uv "
-            f"into {lib_dir(home)}; start it with `notostack observe`")
+            f"into {lib_dir(home)}; open it from the app menu or with `notostack observe`")
 
 
 def install(
@@ -78,6 +81,7 @@ def install(
     with_consent, granted = grant_consent(read_manifest(home), spec, accepted=accepted, ask=ask, write=write, clock=clock)
     if not granted:
         return False
+    previous = _entry(home)
     base, fresh = home / DIRNAME, home / DIRNAME / f"{LIB_DIRNAME}.new"
     was_there = base.exists()
     make_private_dir(home)
@@ -89,6 +93,7 @@ def install(
         atomic_write_text(lock, _python_tag() + lock_text())
         run(["uv", "pip", "install", "--python", sys.executable, "--target", str(fresh), "--no-deps", "--require-hashes",
              "--only-binary", ":all:", "-r", str(lock)])
+        observer_app.stop(home)
         if lib_dir(home).exists():
             shutil.rmtree(lib_dir(home))
         fresh.rename(lib_dir(home))
@@ -101,17 +106,32 @@ def install(
         if not was_there:
             shutil.rmtree(base, ignore_errors=True)
         raise
+    recorded = previous.files_touched if previous else ()
+    in_menu = _add_to_menu(home, recorded, write)
     entry = replace(
         next(e for e in with_consent.tools if (e.tool, e.pinned_version) == (spec.tool, spec.pinned_version)),
-        files_touched=(str(base),),
+        files_touched=(str(base), *([str(in_menu)] if in_menu else [f for f in recorded if f != str(base) and Path(f).exists()])),
     )
     update_manifest(home, lambda m: replace(m, tools=(*(e for e in m.tools if e.tool != TOOL), entry)))
     return True
 
 
+def _add_to_menu(home: Path, recorded: tuple[str, ...], write: Write) -> Path | None:
+    try:
+        return observer_app.add_entry(home, recorded)
+    except (OSError, subprocess.SubprocessError) as exc:
+        write(f"note: the page is not in the app menu: {exc}")
+        return None
+
+
 def uninstall(home: Path) -> None:
-    if _entry(home) is None:
+    entry = _entry(home)
+    if entry is None:
         return
+    observer_app.stop(home)
+    for path in map(Path, entry.files_touched):
+        if path != home / DIRNAME:
+            observer_app.remove_entry(path)
     if (home / DIRNAME).exists():
         shutil.rmtree(home / DIRNAME)
     update_manifest(home, lambda m: replace(m, tools=tuple(e for e in m.tools if e.tool != TOOL)))
@@ -143,16 +163,27 @@ def listen(port: int | None) -> socket.socket:
     raise ObserverError(f"cannot use port {port}: {problem.strerror}")
 
 
+def load_server(home: Path) -> ModuleType:
+    if not is_installed(home):
+        raise ObserverError(f"the observer is not installed for this version of notostack; {REPAIR}")
+    sys.path.append(str(lib_dir(home)))
+    try:
+        from notostack import observer_server
+    except ImportError as exc:
+        raise ObserverError(f"its libraries do not load ({exc}); {REPAIR}") from exc
+    return observer_server
+
+
 def run(args: argparse.Namespace, ctx: "Context", open_browser: Callable[[str], bool] = webbrowser.open) -> int:
     home = ctx.home()
     try:
-        if not is_installed(home):
-            raise ObserverError(f"the observer is not installed for this version of notostack; {REPAIR}")
-        sys.path.append(str(lib_dir(home)))
-        try:
-            from notostack import observer_server
-        except ImportError as exc:
-            raise ObserverError(f"its libraries do not load ({exc}); {REPAIR}") from exc
+        observer_server = load_server(home)
+        found = observer_app.address(home) if args.port is None else None
+        if found:
+            print("observer: runs already" + (f" at {found}\nThis address works once." if args.no_browser else "; its page opens in the browser"))
+            if not args.no_browser:
+                open_browser(found)
+            return 0
         listener = listen(args.port)
     except (ObserverError, GatewayError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)

@@ -8,13 +8,14 @@ the user's yes: menus, one plan and one question (licenses apart), `--yes`, or n
 import argparse
 import difflib
 import os
+import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from notostack import addons, addons_cli, agent_models, ccusage, claude_hooks, gateway, handoff, observer, shared_rules, skills
+from notostack import addons, addons_cli, agent_models, ccusage, claude_hooks, gateway, handoff, observer, observer_app, shared_rules, skills
 from notostack.agents import AGENTS, CLAUDE_CODE, CODEX, CODEX_OVERRIDE, HERMES, Agent, agent_root, found_agents, missing_message
 from notostack.catalog import Model, load_models
 from notostack.consent import has_consent, is_accepted_answer, license_lines
@@ -62,7 +63,7 @@ COMPONENTS = {  # every item, in the order of the menu, with what the menu says 
     GATEWAY_ITEM: "gateway to local and free models (third party: LiteLLM; about 700 MB)",
     HANDOFF_ITEM: "idle handoff: two Claude Code plugins (one is third party)",
     CCUSAGE_ITEM: "ccusage: Codex CLI and Hermes usage in `notostack report` (third party)",
-    OBSERVER_ITEM: "observer: a web app on this computer for the settings, `notostack observe` (third party: FastAPI)",
+    OBSERVER_ITEM: "observer: a page in the browser for the settings and to watch the agents (third party: FastAPI)",
     MODELS_ITEM: "gateway models for Codex CLI (`--profile notostack`) and Hermes (its default, if it has no provider yet)",
     COOPERATE_ITEM: "cooperation: Claude Code and Hermes may hand tasks to each other (`notostack delegate`)",
     PONYTAIL_ITEM: "Ponytail: the simplest solution that works, in Claude Code and Hermes (third party)",
@@ -75,6 +76,8 @@ DEFAULT_ITEMS = (  # Enter at the menu; a license is still asked
 LICENSED_ITEMS = {GATEWAY_ITEM: GATEWAY_TOOL, HANDOFF_ITEM: handoff.TOOL, CCUSAGE_ITEM: ccusage.TOOL,
                   OBSERVER_ITEM: observer.TOOL,
                   **{item: found.tool for item, found in skills.SETS.items()}}
+PAGE_PROMPT = ("Do you want a page in the browser for the settings, so that you need no terminal for them? It also shows what your "
+               "agents do, and runs only on this computer (FastAPI, about 12 MB). [Y/n] ")
 OPT_IN_BLOCKS = {  # never part of a plain --yes; once chosen, later installs keep it up to date
     MODELS_ITEM: agent_models.BLOCK_ID, COOPERATE_ITEM: shared_rules.COOPERATION_BLOCK_ID,
 }
@@ -363,7 +366,7 @@ def _choose_items(ctx: "Context", args: argparse.Namespace, agents: tuple[Agent,
     offered = [item for item in ONLY_CHOICES if item not in left_out]
     if not asks:
         return frozenset(item for item in offered if item not in OPT_IN_BLOCKS or item in chosen_before)
-    offered = [item for item in offered if item != GATEWAY_ITEM or GATEWAY_SUPPORTED]
+    offered = [item for item in offered if item != OBSERVER_ITEM and (item != GATEWAY_ITEM or GATEWAY_SUPPORTED)]
     commands = {CLAUDE_CODE: handoff.has_claude_command(), HERMES: agent_models.has_hermes_command()}
     needs = {HANDOFF_ITEM: (CLAUDE_CODE,), **dict.fromkeys(skills.SETS, tuple(names & {CLAUDE_CODE, HERMES}))}
     usual = [item for item in DEFAULT_ITEMS if all(commands.get(name) for name in needs.get(item, ()))]
@@ -372,7 +375,8 @@ def _choose_items(ctx: "Context", args: argparse.Namespace, agents: tuple[Agent,
     default = [index for index, item in enumerate(offered)
                if item in usual or item in chosen_before or LICENSED_ITEMS.get(item) in args.accept_license]
     picked = choose(ctx.ask, "What to set up:", [COMPONENTS[item] for item in offered], default)
-    return frozenset(offered[index] for index in picked)
+    has_page = observer.is_installed(ctx.home()) or ctx.ask(PAGE_PROMPT).strip().lower() in ("", "y", "yes")
+    return frozenset([*(offered[index] for index in picked), *([OBSERVER_ITEM] if has_page else [])])
 
 
 def _asks_for_claude_only(args: argparse.Namespace) -> list[str]:
@@ -445,7 +449,7 @@ def _install_ccusage(ctx: "Context", accepted: frozenset[str], interactive: bool
 def _report_observer(chosen: bool, home: Path) -> bool:
     """Print the observer's status line. True when it is to be installed."""
     if observer.is_installed(home):
-        print(f"observer: installed at {home / observer.DIRNAME}; start it with `notostack observe`")
+        print(f"observer: installed at {home / observer.DIRNAME}; open it from the app menu or with `notostack observe`")
         return False
     print(observer.plan_line(home) if chosen
           else f"observer: not installed (pass --accept-license {observer.TOOL} to install it)")
@@ -458,7 +462,7 @@ def _install_observer(ctx: "Context", accepted: frozenset[str], interactive: boo
         clock=ctx.clock, run=ctx.gateway_run,
     )
     if done:
-        print("applied: observer (start it with `notostack observe`)")
+        print("applied: observer (open it from the app menu or with `notostack observe`)")
     return done
 
 
@@ -589,6 +593,15 @@ def _print_doctor(ctx: "Context") -> None:
     print(render_text(run_checks(replace(ctx.environment(ctx.registry()), home=ctx.home()))), end="")
 
 
+def _open_page(ctx: "Context") -> None:
+    try:
+        ctx.open_page(ctx.home(), "settings")
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"warning: {exc}\nOpen the page with `notostack observe`", file=sys.stderr)
+    else:
+        print("The page with the settings is open in your browser.")
+
+
 def _ask_last(ctx: "Context", args: argparse.Namespace) -> None:
     if not args.only:
         addons_cli.offer(ctx)
@@ -668,6 +681,8 @@ def run_install(args: argparse.Namespace, ctx: "Context") -> int:
     if asks:
         _ask_last(ctx, args)
     _print_doctor(ctx)
+    if asks and OBSERVER_ITEM in optional and observer.is_installed(home):
+        _open_page(ctx)
     return 0
 
 

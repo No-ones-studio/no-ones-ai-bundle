@@ -1,7 +1,6 @@
 // The page of `notostack observe`: which view is open, and the live view with its panels and timeline.
 // Text from the agents is only ever set as text, never as markup.
 
-import { DEMO_SECONDS, demoRun } from "./demo.js";
 import { $, el } from "./dom.js";
 import { createScene } from "./scene.js";
 import { follow, signIn } from "./server.js";
@@ -26,7 +25,7 @@ const lastPart = (path) => path.split(/[\\/]/).filter(Boolean).pop() ?? "";
 const titleOf = (agent) => bare(agent.title) || (agent.folder ? `In ${lastPart(agent.folder)}` : "No title");
 const seconds = () => Date.now() / 1000;
 
-// ---- what is known: one book for the real agents, one for the demo ----
+// ---- what is known ----
 
 class Book {
   agents = new Map();
@@ -83,17 +82,16 @@ class Book {
   }
 }
 
-const real = new Book(), demo = new Book();
-let book = real, isDemo = false, hasNews = false;
+const book = new Book();
+let hasNews = false;
 
 // ---- time ----
 
 let at = seconds(), isLive = true, isPlaying = true, span = 3600;
 let frame = null; // [from, to] while the past is on the page; null in the present
-let demoStart = 0;
 
 const range = () => frame ?? [seconds() - span, seconds()];
-const speed = () => isDemo ? 8 : Math.max(1, span / REPLAY_SECONDS);
+const speed = () => Math.max(1, span / REPLAY_SECONDS);
 
 function leaveLive() { if (isLive) { frame = [seconds() - span, seconds()]; at = frame[1]; isLive = false; } }
 function goLive() { isLive = true; isPlaying = true; frame = null; at = seconds(); }
@@ -106,7 +104,7 @@ function tick(passed) {
   at += passed * speed();
   const found = book.handoffs.filter((event) => event.time > before && event.time <= at);
   if (at < frame[1]) return found;
-  if (isDemo) at = frame[0]; else goLive();
+  goLive();
   return found;
 }
 
@@ -227,9 +225,8 @@ function drawShare(entries) {
   $("share").textContent = share(byOthers, all);
   $("share-of").textContent = isWritten ? "of the tokens that the agents wrote" : "of all tokens, with what the agents read again at each step";
   $("users").textContent = isWritten ? "Who wrote them" : "Who used them";
-  $("count").dataset.shows = isWritten ? "written" : "all";
-  $("count").setAttribute("aria-label", isWritten ? "Shows written tokens. Switch to all tokens" : "Shows all tokens. Switch to written tokens");
-  $("origin").textContent = isDemo ? "Example data, not your agents." : "Only agents on this computer.";
+  $("measure").dataset.shows = isWritten ? "written" : "all";
+  $("measure").setAttribute("aria-label", isWritten ? "Shows written tokens. Switch to all tokens" : "Shows all tokens. Switch to written tokens");
   const places = [...folders.values()].filter((place) => place.all).sort((a, b) => b.all - a.all), rest = places.splice(MAX_FOLDERS);
   if (rest.length) places.push({ names: rest.flatMap((place) => place.names), all: sum(rest.map((place) => place.all)), byOthers: sum(rest.map((place) => place.byOthers)) });
   const lines = places.map((place) => [place.names.length > 1 ? `${place.names.length} more folders` : lastPart(place.names[0]) || "No folder", place.names.join("\n"), share(place.byOthers, place.all)]);
@@ -254,11 +251,7 @@ function drawShare(entries) {
   return paid;
 }
 
-const time = (moment, isExact = true) => {
-  if (!isDemo) return new Date(moment * 1000).toLocaleTimeString([], { hourCycle: "h23", hour: "2-digit", minute: "2-digit", ...(isExact && { second: "2-digit" }) });
-  const passed = Math.max(0, Math.round(moment - demoStart));
-  return `${Math.floor(passed / 60)}:${String(passed % 60).padStart(2, "0")}`;
-};
+const time = (moment, isExact = true) => new Date(moment * 1000).toLocaleTimeString([], { hourCycle: "h23", hour: "2-digit", minute: "2-digit", ...(isExact && { second: "2-digit" }) });
 const clock = (moment) => time(moment, false);
 const tell = (step) => step.type === "tool" ? `${step.name} ${step.text}`.trim()
   : step.type === "result" ? `${step.name || "Tool"} ${step.ok ? "answered" : "failed"}: ${step.text}`
@@ -388,8 +381,7 @@ function drawControls() {
     icon.append(path);
     button.replaceChildren(icon);
   }
-  $("to-live").hidden = isLive || isDemo;
-  $("span-label").hidden = isDemo;
+  $("to-live").hidden = isLive;
 }
 
 // ---- all of it ----
@@ -425,7 +417,7 @@ function draw() {
   stage?.cover(covered());
   const kinds = ["claude", "free", "local", ...(items.some((item) => item.sources[0] === "other") ? ["other"] : [])];
   stage?.show(items, kinds.map((kind) => ({ kind, name: PAYERS[kind], small: `${amount(paid[kind] ?? 0)} ${isWritten ? "written" : "tokens"}` })), chosen?.id);
-  $("empty").hidden = isDemo || !hasNews || book.agents.size > 0;
+  $("empty").hidden = !hasNews || book.agents.size > 0;
   return items.some((item) => item.isBusy);
 }
 
@@ -453,32 +445,15 @@ function loop(now) {
 }
 
 function open() {
-  const name = location.hash.slice(1), isSettings = name === "settings", wasDemo = isDemo;
-  isDemo = name === "demo";
+  const name = location.hash.slice(1), isSettings = name === "settings";
   $("stage").hidden = isSettings;
   $("settings-view").hidden = !isSettings;
   document.body.classList.toggle("on-settings", isSettings);
   document.body.classList.remove("clean", "with-tree");
   for (const link of document.querySelectorAll("nav a")) {
-    if (link.hash.slice(1) === (isSettings ? "settings" : isDemo ? "demo" : "live")) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
+    if (link.hash.slice(1) === (isSettings ? "settings" : "live")) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   }
   if (isSettings) { openSettings().catch((error) => { $("notice").hidden = false; $("notice").textContent = error.message; }); return; }
-  if (isDemo !== wasDemo) {
-    book = isDemo ? demo : real;
-    chosen = null;
-    isFollowed = isOpen = false;
-    document.body.classList.remove("with-work");
-    stage?.follow(null);
-    rows.clear();
-    if (isDemo) {
-      demoStart = seconds() - DEMO_SECONDS;
-      Object.assign(demo, new Book());
-      const run = demoRun(demoStart);
-      demo.add(run.agents, run.events);
-      [isLive, isPlaying, frame, at] = [false, true, [demoStart, demoStart + DEMO_SECONDS], demoStart];
-      chosen = { id: "hermes" };
-    } else goLive();
-  }
   draw();
 }
 
@@ -495,7 +470,7 @@ $("scrub").addEventListener("input", () => {
   at = frame[0] + $("scrub").value / 1000 * (frame[1] - frame[0]);
   draw();
 });
-$("count").addEventListener("click", () => {
+$("measure").addEventListener("click", () => {
   isWritten = !isWritten;
   try { localStorage.setItem("count", isWritten ? "written" : "all"); } catch { /* it lasts until the page closes */ }
   draw();
@@ -534,13 +509,13 @@ try {
   follow(({ agents, events }) => {
     const isFirst = !hasNews;
     hasNews = true;
-    real.add(agents, events);
+    book.add(agents, events);
     if (events.length) touched = performance.now();
     if (isFirst) { // the smallest window with something in it
       const newest = Math.max(0, ...[...agents.values()].map((agent) => agent.updated));
       span = [3600, 21600, 86400].find((length) => seconds() - newest < length) ?? 3600;
       $("span").value = span;
-    } else if (book === real && isLive && !$("stage").hidden) {
+    } else if (isLive && !$("stage").hidden) {
       draw();
       for (const event of events) if (event.to && seconds() - event.time < 30) stage?.send(event.agent, event.to);
     }

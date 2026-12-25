@@ -3,9 +3,11 @@
 import importlib.util
 import io
 import json
+import re
 import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from importlib.resources import files
 from pathlib import Path
 from unittest import mock
 
@@ -20,7 +22,7 @@ LICENSE = ("--accept-license", "fastapi")
 class ObserverSandbox(SettingsSandbox):
     def setUp(self):
         super().setUp()
-        self.commands, self.fails = [], False
+        self.commands, self.fails, self.opened = [], False, []
 
     def context(self, tty=False, answers=()):
         def run(args):
@@ -30,7 +32,7 @@ class ObserverSandbox(SettingsSandbox):
                 raise gateway.GatewayError("uv pip failed")
 
         base = super().context(tty, answers)
-        return type(base)(**{**base.__dict__, "gateway_run": run})
+        return type(base)(**{**base.__dict__, "gateway_run": run, "open_page": lambda home, view: self.opened.append(view)})
 
     def install(self):
         return self.run_cli("install", "--yes", "--only", "observer", *LICENSE)
@@ -76,6 +78,35 @@ class InstallTests(ObserverSandbox):
         pins = [block for block in observer.lock_text().split("\n") if "==" in block]
         self.assertGreater(len(pins), 10)
         self.assertTrue(all(pin.rstrip().endswith("\\") for pin in pins))
+
+
+class QuestionTests(ObserverSandbox):
+    uses_page = True
+
+    def ask_for_it(self, *answers):
+        return self.run_cli("install", tty=True, answers=answers)
+
+    def test_yes_installs_and_opens_it(self):
+        code, out, err = self.ask_for_it("1", "", "y", "y", "n", "n", "n")
+        self.assertEqual(code, 0, err)
+        self.assertIn("in the browser", self.asked[1])
+        self.assertTrue(observer.is_installed(self.home), out)
+        self.assertEqual(self.opened, ["settings"])
+        self.ask_for_it("1", "y", "n", "n", "n")
+        self.assertFalse(any("in the browser" in prompt for prompt in self.asked))
+        self.assertEqual(self.opened, ["settings"])
+
+    def test_no_leaves_it_out(self):
+        code, _, err = self.ask_for_it("1", "n", "y", "n", "n", "n")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((self.commands, self.opened), ([], []))
+
+
+class PageTests(unittest.TestCase):
+    def test_no_id_is_used_twice(self):
+        page = files("notostack").joinpath("data", "observer", "web", "index.html").read_text(encoding="utf-8")
+        ids = re.findall(r' id="([^"]+)"', page)
+        self.assertEqual(sorted(ids), sorted(set(ids)))
 
 
 class CommandTests(ObserverSandbox):

@@ -10,6 +10,7 @@ import asyncio
 import json
 import secrets
 import threading
+import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import replace
 from importlib.resources import files
@@ -21,7 +22,7 @@ import uvicorn
 from fastapi import Body, FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from notostack import __version__, gateway
+from notostack import __version__, gateway, observer_app
 from notostack.activity import POLL_SECONDS, Feed
 from notostack.agents import AGENTS, HERMES
 from notostack.catalog import LOCAL_TIER, load_models
@@ -38,7 +39,7 @@ if TYPE_CHECKING:
 WEB = files("notostack").joinpath("data", "observer", "web")
 MEDIA_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".woff2": "font/woff2"}
 PAGES = {"/" if name == "index.html" else f"/{name}": (name, MEDIA_TYPES[Path(name).suffix]) for name in (
-    "index.html", "style.css", "app.js", "demo.js", "diff.js", "dom.js", "scene.js", "server.js", "settings.js", "steps.js", "three.module.min.js",
+    "index.html", "style.css", "app.js", "diff.js", "dom.js", "scene.js", "server.js", "settings.js", "steps.js", "three.module.min.js",
     "inter.woff2", "jetbrains-mono.woff2",
 )}
 HEADERS = {
@@ -48,6 +49,19 @@ HEADERS = {
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store",
 }
+
+REST_SECONDS = 600  # without an open page, a server in the background ends
+REST_POLL_SECONDS = 15
+
+
+class Pages:
+    """Whether a page still uses the server: it holds the live stream open as long as it is there."""
+
+    def __init__(self) -> None:
+        self.streams, self.seen = 0, time.monotonic()
+
+    def is_quiet(self, seconds: float) -> bool:
+        return self.streams == 0 and time.monotonic() - self.seen > seconds
 
 
 class Keys:
@@ -102,10 +116,13 @@ def without_terminal(ctx: "Context") -> "Context":
                    secret_store=lambda home: open_store(home, default_passphrase(is_tty=lambda: False)))
 
 
-def create_app(ctx: "Context", keys: Keys, port: int, is_stopping: Callable[[], bool] = lambda: False) -> FastAPI:
+def create_app(
+    ctx: "Context", keys: Keys, port: int, is_stopping: Callable[[], bool] = lambda: False, stop: Callable[[], None] = lambda: None,
+    pages: Pages | None = None,
+) -> FastAPI:
     app = FastAPI(title="notostack observer", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
-    lock = threading.Lock()
+    lock, pages = threading.Lock(), pages or Pages()
     feed = Feed(ctx.home(), claude_dir(), AGENTS[HERMES].root())
 
     def answer(request: Request) -> Response | None:
@@ -114,12 +131,13 @@ def create_app(ctx: "Context", keys: Keys, port: int, is_stopping: Callable[[], 
             return JSONResponse({"detail": "wrong address"}, 421)
         path = request.url.path
         if path.startswith("/api/") and path != "/api/session" and not keys.is_session(request.headers.get("authorization", "")):
-            return JSONResponse({"detail": "this page is from an earlier start; run `notostack observe` again"}, 401)
+            return JSONResponse({"detail": "this page is from an earlier start; open notostack again"}, 401)
         return None
 
     @app.middleware("http")
     async def guard(request: Request, call_next: Callable) -> Response:
         response = answer(request) or await call_next(request)
+        pages.seen = time.monotonic()
         response.headers.update(HEADERS)
         return response
 
@@ -133,6 +151,16 @@ def create_app(ctx: "Context", keys: Keys, port: int, is_stopping: Callable[[], 
     def session(key: str = Body(embed=True)) -> Response:
         found = keys.exchange(key)
         return JSONResponse({"key": found}) if found else JSONResponse({"detail": "this address was already used"}, 401)
+
+    @app.post("/api/once")
+    def once() -> dict[str, str]:
+        """For a second start of the observer, which knows the key from the file of the one that runs."""
+        return {"once": keys.once()}
+
+    @app.post("/api/quit")
+    def quit_() -> dict[str, bool]:
+        stop()
+        return {"stops": True}
 
     @app.get("/api/settings")
     def settings() -> dict[str, Any]:
@@ -150,12 +178,17 @@ def create_app(ctx: "Context", keys: Keys, port: int, is_stopping: Callable[[], 
 
     async def follow(number: int) -> AsyncIterator[str]:
         is_first = True
-        while not is_stopping():  # else the open stream would hold up the end
-            news = await asyncio.to_thread(feed.since, number)
-            if is_first or news["number"] > number:
-                yield json.dumps(news, ensure_ascii=False) + "\n"
-            is_first, number = False, news["number"]
-            await asyncio.sleep(POLL_SECONDS)
+        pages.streams += 1
+        try:
+            while not is_stopping():  # else the open stream would hold up the end
+                news = await asyncio.to_thread(feed.since, number)
+                if is_first or news["number"] > number:
+                    yield json.dumps(news, ensure_ascii=False) + "\n"
+                is_first, number = False, news["number"]
+                await asyncio.sleep(POLL_SECONDS)
+        finally:
+            pages.streams -= 1
+            pages.seen = time.monotonic()
 
     @app.get("/api/live")
     def live(since: int = 0) -> Response:
@@ -178,16 +211,32 @@ def create_app(ctx: "Context", keys: Keys, port: int, is_stopping: Callable[[], 
     return app
 
 
-def serve(ctx: "Context", listener: socket, open_browser: Callable[[str], bool] | None) -> None:
-    port, keys = listener.getsockname()[1], Keys()
-    app = create_app(without_terminal(ctx), keys, port, lambda: server.should_exit)
-    base = f"http://127.0.0.1:{port}/#"
-    print(f"observer: {base}key={keys.session}\nThis address opens your settings, so do not share it. Ctrl+C stops the observer.", flush=True)
-    if open_browser is not None:
-        open_browser(f"{base}once={keys.once()}")
+def serve(ctx: "Context", listener: socket, open_browser: Callable[[str], bool] | None, ends_alone: bool = False) -> None:
+    """``ends_alone``: it runs in the background, so it says nothing and ends when nobody uses the page any more."""
+    port, keys, pages, home = listener.getsockname()[1], Keys(), Pages(), ctx.home()
+
+    def stop() -> None:
+        server.should_exit = True
+
+    def rest() -> None:
+        while not pages.is_quiet(REST_SECONDS):
+            time.sleep(REST_POLL_SECONDS)
+        stop()
+
+    app = create_app(without_terminal(ctx), keys, port, lambda: server.should_exit, stop, pages)
     server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False, server_header=False,
                                            timeout_graceful_shutdown=1))
+    base = f"http://127.0.0.1:{port}/#"
+    if ends_alone:
+        threading.Thread(target=rest, daemon=True).start()
+    else:
+        print(f"observer: {base}key={keys.session}\nThis address opens your settings, so do not share it. Ctrl+C stops the observer.", flush=True)
+    observer_app.note_running(home, port, keys.session)
     try:
+        if open_browser is not None:
+            open_browser(f"{base}once={keys.once()}")
         server.run(sockets=[listener])
     except KeyboardInterrupt:  # uvicorn raises it again after a clean stop
         pass
+    finally:
+        observer_app.note_stopped(home, keys.session)

@@ -10,7 +10,7 @@ export async function api(method, path, body) {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
-    throw new Error("The observer is not running any more. Start it again with `notostack observe`.");
+    throw new Error("The observer is not running any more. Open notostack again from the app menu, or with `notostack observe`.");
   }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail[0].toUpperCase() + data.detail.slice(1) : `The observer answered with error ${response.status}.`);
@@ -19,10 +19,10 @@ export async function api(method, path, body) {
 
 export async function signIn() {
   const given = new URLSearchParams(location.hash.slice(1));
-  if (given.has("key") || given.has("once")) history.replaceState(null, "", location.pathname);
+  if (given.has("key") || given.has("once")) history.replaceState(null, "", location.pathname + (given.has("view") ? `#${given.get("view")}` : ""));
   if (given.has("once")) key = (await api("POST", "/api/session", { key: given.get("once") })).key;
   else key = given.get("key") ?? sessionStorage.getItem("key") ?? "";
-  if (!key) throw new Error("Open the full address that `notostack observe` prints in the terminal.");
+  if (!key) throw new Error("Open notostack from the app menu, or with `notostack observe`.");
   sessionStorage.setItem("key", key);
 }
 
@@ -36,7 +36,7 @@ export async function follow(tell, trouble = () => {}) {
   while (true) {
     try {
       const response = await fetch(`/api/live?since=${number}`, { headers: { Authorization: `Bearer ${key}` } });
-      if (response.status === 401) return trouble("This page is from an earlier start. Run `notostack observe` again.");
+      if (response.status === 401) return trouble("This page is from an earlier start. Open notostack again from the app menu, or with `notostack observe`.");
       if (!response.ok) throw new Error();
       trouble("");
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -52,7 +52,7 @@ export async function follow(tell, trouble = () => {}) {
         }
       }
     } catch { /* the observer stopped: try again below */ }
-    trouble("The observer is not running any more. Start it again with `notostack observe`.");
+    trouble("The observer is not running any more. Open notostack again from the app menu, or with `notostack observe`.");
     await new Promise((done) => setTimeout(done, 3000));
   }
 }

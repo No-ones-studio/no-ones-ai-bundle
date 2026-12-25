@@ -32,6 +32,7 @@ from notostack.keys_cli import run as run_keys
 from notostack.manifest import empty_manifest
 from notostack.observer import add_parsers as add_observer_parsers
 from notostack.observer import run as run_observer
+from notostack.observer_app import open_page
 from notostack.paths import notostack_home
 from notostack.registry import ToolSpec, find_tool, load_bundled_registry
 from notostack.report_cli import add_parsers as add_report_parsers
@@ -69,6 +70,7 @@ class Context:
     claude_run: Run = run_command
     fetch: Fetch = download
     ccusage_run: RunReport = run_ccusage
+    open_page: Callable[[Path, str], None] = open_page
     addon_run: Callable[[Sequence[str], Path | None], None] = run_addon_command
 
 

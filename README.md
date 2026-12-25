@@ -219,13 +219,13 @@ notostack settings --json               # for other programs
 #### In the browser
 
 ```
-notostack install --only observer       # shows the license (MIT) and asks
-notostack observe                       # opens the page; Ctrl+C stops it
+notostack install --only observer       # shows the license (MIT), asks, and opens the page
+notostack observe                       # opens the page from a terminal
 ```
 
-`notostack observe` shows the same settings as a web page and applies a change the way the terminal does. `install` puts FastAPI and uvicorn (hash-pinned, about 12 MB) into `<home>/observer`, and `uninstall` deletes them. The page is served to this computer only (127.0.0.1) and loads nothing from the internet. It needs a key that is new at each start and is part of the address, so do not share the address. `local-check` holds a command, so the page shows it and only the terminal changes it. `--port` picks the port and `--no-browser` only prints the address.
+`notostack install` asks whether you want a page for the settings. After that, "notostack" is in the app menu (Linux, macOS and Windows) and opens it without a terminal. The page shows the same settings and applies a change the way the terminal does. Its server runs in the background and ends 10 minutes after the last page is closed. `notostack observe` opens the page of a running server, or starts one that Ctrl+C stops. `install` puts FastAPI and uvicorn (hash-pinned, about 12 MB) into `<home>/observer` and one entry into the app menu (`~/.local/share/applications/notostack.desktop`, `~/Applications/notostack.app` or `notostack.lnk` in the Start menu; none on a computer without a desktop), and `uninstall` deletes them. The page is served to this computer only (127.0.0.1) and loads nothing from the internet. It needs a key that is new at each start and is part of the address, so do not share the address. While the server runs, the key is also in `<home>/observer/running.json`, readable by you only. `local-check` holds a command, so the page shows it and only the terminal changes it. `--port` picks the port and `--no-browser` only prints the address.
 
-The first view shows in 3D what Claude Code, Hermes and the tasks between them do right now: each agent is a cloud of particles in the color of what pays for it (violet the Claude plan, pink free models, blue the local model). A click on an agent opens its work: every message, command and result, and each edit as a diff. The timeline below replays up to 24 hours, **Demo** plays a made-up run, and the key `H` hides the panels for a recording. The live view is read from the logs they keep on this computer: [docs/OBSERVER.md](docs/OBSERVER.md). For that, `notostack delegate` writes a log of each run to `<home>/runs`, readable by you only and removed after 7 days.
+The first view shows in 3D what Claude Code, Hermes and the tasks between them do right now: each agent is a cloud of particles in the color of what pays for it (violet the Claude plan, pink free models, blue the local model). A click on an agent opens its work: every message, command and result, and each edit as a diff. The timeline below replays up to 24 hours, and the key `H` hides the panels for a recording. The live view is read from the logs they keep on this computer: [docs/OBSERVER.md](docs/OBSERVER.md). For that, `notostack delegate` writes a log of each run to `<home>/runs`, readable by you only and removed after 7 days.
 
 | Setting | Default | What it decides |
 |---|---|---|
