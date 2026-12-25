@@ -49,7 +49,6 @@ COMMIT = re.compile(r"[0-9a-f]{40}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+")
 PLACE = re.compile(r"\{(\w+)\}")
-PLACES = frozenset({"project", "root", "user"})
 COMMAND_TIMEOUT_SECONDS = 1_800
 MAX_FILE_BYTES = 200_000_000
 

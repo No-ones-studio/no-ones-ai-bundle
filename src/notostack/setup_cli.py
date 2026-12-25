@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from notostack import (
-    addons, addons_cli, agent_models, ccusage, claude_hooks, docker_setup, gateway, handoff, handover, observer, observer_app, project,
+    addons, addons_cli, agent_models, ccusage, claude_hooks, docker_setup, gateway, handoff, handover, observer, project,
     reviews, shared_rules, skills, sorting,
 )
 from notostack.agents import AGENTS, CLAUDE_CODE, CODEX, CODEX_OVERRIDE, HERMES, Agent, agent_root, found_agents, missing_message
@@ -32,7 +32,7 @@ from notostack.hook_handler import HANDOVER_MODULE, SORTING_MODULE
 from notostack.hook_log import LOCK_FILENAME, LOG_FILENAME, ROTATED_FILENAME
 from notostack.ledger import LEDGER_FILENAME
 from notostack.models_cli import check_when_due
-from notostack.manifest import LOCK_SUFFIX, Manifest, ManifestError, read_manifest
+from notostack.manifest import LOCK_SUFFIX, Manifest, read_manifest
 from notostack.jsonkey import parse_object, serialize_like
 from notostack.menu import choose
 from notostack.paths import MANIFEST_FILENAME

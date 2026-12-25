@@ -16,7 +16,6 @@ from notostack.consent import is_accepted_answer
 from notostack.free_models import QUESTIONS, test_local
 from notostack.gateway import LOCAL_PORTS, auto_model, is_agent_sized
 from notostack.gateway_resume import bring_up, choose_options, local_models
-from notostack.manifest import read_manifest
 from notostack.menu import choose_one
 from notostack.settings import (
     CHOICE, DEFAULTS, LOCAL_FIRST, LOCAL_ONLY, NUMBER, ORDER, ORDERS, SETTINGS,

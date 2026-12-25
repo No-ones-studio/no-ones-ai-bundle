@@ -1,5 +1,16 @@
 # Architecture
 
+## Layers
+
+An import at the top of a module goes down this list, never up, so there are no import cycles. The few imports the other way are inside functions.
+
+1. Files and formats: `paths`, `fileio`, `textfile`, `markers`, `jsonkey`, `manifest`, `consent`, `registry`.
+2. Data and rules: `catalog`, `settings`, `ledger`, `router`, `free_tier`, `prices`, `transcripts`.
+3. Work: the gateway (`gateway*`), models (`adapters`, `runner`, `free_models`), agents (`agent_models`, `delegate`, `work`, `reviews`), add-ons (`addons`, `addons_cli`), one project (`project`, and `free_cli`, which asks about free models), and what Claude Code runs by itself (`hook_handler`, `sorting`, `handover`).
+4. Commands: the other `*_cli`, `observer*`, `page_actions`, then `setup_cli` and `cli`, which know all the others.
+
+The page and the terminal call the same functions, so a change works the same way in both.
+
 ## Modules (`src/notostack/`)
 
 | Module | Role |
@@ -45,6 +56,7 @@
 | `hook_log.py` | The hook's decision log `<home>/hook_log.jsonl`: `append_record` (one JSON line, created 0600 and tightened if broader, never creates `<home>`, rotates to `.1` past 5 MB) and `read_records`. |
 | `doctor.py` | `notostack doctor`: environment checks (platform, Python, uv, PATH, Claude Code version and flags from `claude --help`, the recorded hook, the gateway when installed, local Ollama models: GPU use and context window). Asks only Ollama, on localhost, and loads no model. |
 | `observer.py`, `observer_server.py` | `notostack observe`: installs FastAPI into `<home>/observer/lib`, and serves the page, the settings and the live data on 127.0.0.1. |
+| `observer_app.py` | The page without a terminal: its server in the background (`open_page`, `stop`; a server of another `build` is replaced) and its entry in the app menu. |
 | `activity.py` | What the agents do, for `notostack observe`: follows Claude Code transcripts, Hermes's `state.db` and the logs of `delegate` in `<home>/runs`, as one format (docs/OBSERVER.md). Writes only those logs. |
 | `transcripts.py` | Reads Claude Code transcripts under `~/.claude/projects` (main sessions and subagents with their meta files); counts each response once by message and request id. Read-only. |
 | `prices.py` | Loads `data/prices.json` (list prices, USD per million tokens) and prices one response's token counts; unknown models have no price. |

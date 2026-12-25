@@ -1,6 +1,7 @@
 """The public docs must match the code, the locks and the version."""
 
 import argparse
+import ast
 import importlib.util
 import re
 import shlex
@@ -35,6 +36,36 @@ def subparsers(parser):
         if isinstance(action, argparse._SubParsersAction):
             return action.choices
     return {}
+
+
+def imports_at_the_top(path, names):
+    """The modules of notostack that a module needs to load."""
+    found, open_nodes = set(), [ast.parse(path.read_text(encoding="utf-8"))]
+    while open_nodes:
+        for node in ast.iter_child_nodes(open_nodes.pop()):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or isinstance(node, ast.If) and "TYPE_CHECKING" in ast.dump(node.test):
+                continue
+            if isinstance(node, ast.ImportFrom) and (node.module or "").partition(".")[0] == "notostack":
+                found |= {node.module.partition(".")[2]} if "." in node.module else {alias.name for alias in node.names}
+            open_nodes.append(node)
+    return found & names
+
+
+class ArchitectureTests(unittest.TestCase):
+    def setUp(self):
+        paths = {path.stem: path for path in (ROOT / "src" / "notostack").glob("*.py") if path.stem != "__init__"}
+        self.needs = {name: imports_at_the_top(path, set(paths)) for name, path in paths.items()}
+
+    def test_every_module_is_in_the_list(self):
+        text = read("docs/ARCHITECTURE.md")
+        self.assertEqual([name for name in self.needs if f"`{name}.py`" not in text and f"`{name}`" not in text], [])
+
+    def test_no_module_needs_itself(self):
+        left = dict(self.needs)
+        while ready := [name for name, needs in left.items() if not needs & set(left)]:
+            for name in ready:
+                del left[name]
+        self.assertEqual(left, {})
 
 
 class ReadmeTests(unittest.TestCase):

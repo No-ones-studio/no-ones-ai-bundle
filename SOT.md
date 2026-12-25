@@ -211,41 +211,10 @@ The CLI rejects unknown task type and negative size at argument parsing (exit 2)
 
 ### 5.7 Modules (`src/notostack/`)
 
-| Module | Role |
-|---|---|
-| `catalog.py` | Loads and validates models and rules. Tiers, task types, `Model`, `Rule`, `CatalogError`. |
-| `fileio.py` | `file_lock`, `atomic_write_text`, `replace_with_retry`, `LockTimeout`. |
-| `ledger.py` | Ledger types, `parse_headers`, `apply_record` (pure), `remaining`, `load_ledger` (read-only), `record`, `UnknownModel`. |
-| `router.py` | `route`, `next_tier`, `Decision`, `NoRoute`, `RouteError`. Pure, no I/O. |
-| `adapters.py` | `Completion`, `AdapterError`, `openai_compatible`, `load_providers`, `build_adapters`, `is_loopback_url`. |
-| `claude_adapter.py` | `claude_cli`, `parse_result`, `child_environment`, `REQUIRED_FLAGS`. The Claude tier adapter. |
-| `free_tier.py` | The allow list for free models: `is_allowed`, `is_unanswered`, `answer`, `allow_project`, `current_project`, `project_root`. |
-| `keys_cli.py`, `delegate.py`, `free_cli.py` | The `keys`, `delegate` and `free` commands. `free_cli.ask_once` is the question about free models. |
-| `free_providers.py` | Reads `data/free_providers.json`. |
-| `settings.py`, `settings_cli.py` | Every workflow setting, in one list and one file, for `install`, `notostack settings` and later the observer app (owner, 2026-12-25: users choose all of these themselves, for example a strong local model as leader). A new fixed value that a user could want otherwise goes in this list. |
-| `free_models.py`, `models_cli.py` | `notostack models`: find and test free models, `<home>/found_models.json` (owner, 2026-12-25: agents choose among all that work, tasks are spread over providers). The only module that contacts a provider directly; test questions only. |
-| `agent_models.py`, `gateway_key.py` | Gateway models in Codex CLI and Hermes; the key they ask for. |
-| `work.py` | The `work` command: `judge` and `choose` pick the next agent, `work` runs the turns and the check. |
-| `gateway_resume.py` | Starting the gateway without being asked. |
-| `skills.py` | Ponytail, Caveman and the handoff skill. |
-| `ollama.py` | `checked`, `configured_window`, `loaded_models`, `fetch_json`, `OllamaError`. |
-| `runner.py` | `run_task`, `RunResult`, `Attempt`, `TaskFailed`, `estimate_tokens`. |
-| `secretstore.py` | `open_store`, `select_backend`, `open_file_backend`, `set_secret`, `get_secret`, `delete_secret`, `list_secrets`, `default_passphrase`, `SecretsError`. |
-| `secrets_cli.py` | `secret` commands. |
-| `gateway.py` | `install`, `uninstall`, `install_gateway`, `render_config`, `start`, `stop`, `status`, `scrubbed_env`, `lock_name`, `key_for`, `process_start`, `is_installed`, `GatewayError`. |
-| `gateway_cli.py` | `gateway` commands. |
-| `gateway_launcher.py` | Serves LiteLLM's app on the socket notostack bound. |
-| `hook_handler.py` | `respond`, `route_subagent`, `run_hook`, `main`, `HANDLERS`, `matcher`. |
-| `claude_hooks.py` | `install`, `uninstall`, `hook_group`, `add_group`, `remove_group`, `HooksError`. |
-| `handoff.py` | `plan`, `install`, `uninstall`, `HandoffError`. |
-| `shared_rules.py` | `render`, `TARGETS`, `Target`, `install`, `uninstall`, `SharedRulesError`. |
-| `routing_cli.py` | `route`, `ledger` and `run` commands and their exit handling. |
-| `setup_cli.py` | `add_parsers`, `run_install`, `run_uninstall`, `GATEWAY_SUPPORTED`. |
-| `cli.py` | Entry point. `Context` carries everything that touches the machine, so tests can replace it: terminal check and prompt, tool registry, environment check, clocks, `<home>` and `~/.claude`, the adapter and secret-store factories, the secret reader and the gateway installer's command runner. |
-| `hook_log.py` | The hook's decision log: append, rotate under a lock, read. |
-| `transcripts.py`, `prices.py` | Claude Code transcripts as token counts; list prices. |
-| `report.py`, `report_render.py`, `report_cli.py` | `notostack report`: data, text and JSON output, command. |
-| Phase 0 | `doctor`, `consent`, `manifest`, `markers`, `jsonkey`, `registry`, `paths`, `textfile`. |
+The one list of modules is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); a test fails when a module is missing there. Owner's decisions about them (2026-12-25):
+
+- Settings: users choose every workflow setting themselves, for example a strong local model as leader. They are one list and one file (`settings.py`), for `install`, `notostack settings` and the page.
+- Free models: agents choose among all that work, and tasks are spread over the providers. `free_models.py` is the only module that contacts a provider directly.
 
 ### 5.8 Files under `$NOTOSTACK_HOME`
 
@@ -432,7 +401,7 @@ All of these, each checkable:
 
 For an agent that starts with no conversation history. Read this section, then section 11, then DECISIONS rows fb to ho. In the owner's working copy, `HANDOFF.md` (not in git) has the Phase E pilot steps but is older than these rows. `DECISIONS.md`, `ROADMAP.md` and `local/` exist only in the owner's working copy (not in git). Before acting, check `git log`, `git status` and CI, because this section ages.
 
-**Where it stands.** Phases: A audit, B fixes, C real install, D platforms, E measurement, F other agents. A, B and C are done. E has two kits built: the Phase E kit (pilot not run) and a test of four third-party tools (pilot run, stage 1 finished, 64 of 64 sessions, all passed, no tool saved cost; DECISIONS gr, gt, ha, hc). v0.12.0 is released (2026-12-25), with Hermes set up completely, `notostack work` and all settings open to the user, after v0.11.1 and v0.11.0 the same day, with work handed between Claude Code and Hermes and rotating free models, after v0.10.1 (2026-12-24), a security fix for the hook, after v0.10.0 the same day: the idle handoff in the default setup, agents besides Claude Code, one-command setup, ccusage (CHANGELOG). v1.0.0 is not ready: criteria 1, 6 and 7 in 13.5 are open.
+**Where it stands.** Not released yet, on `phase1` (CHANGELOG, Unreleased): the page of `notostack observe`, the gateway in Docker, `notostack add`, add-ons, and the handover between Claude Code and Hermes. Phases: A audit, B fixes, C real install, D platforms, E measurement, F other agents. A, B and C are done. E has two kits built: the Phase E kit (pilot not run) and a test of four third-party tools (pilot run, stage 1 finished, 64 of 64 sessions, all passed, no tool saved cost; DECISIONS gr, gt, ha, hc). v0.12.0 is released (2026-12-25), with Hermes set up completely, `notostack work` and all settings open to the user, after v0.11.1 and v0.11.0 the same day, with work handed between Claude Code and Hermes and rotating free models, after v0.10.1 (2026-12-24), a security fix for the hook, after v0.10.0 the same day: the idle handoff in the default setup, agents besides Claude Code, one-command setup, ccusage (CHANGELOG). v1.0.0 is not ready: criteria 1, 6 and 7 in 13.5 are open.
 
 **Done in C:** 0.9.7 installed with the `secrets` extra, hook, CLAUDE.md block, gateway and free-tier keys (13.1, DECISIONS gp); `pc` profile run for real (gb, gp); macOS gateway workflow passed (fy); guard against prompts that do not fit a local model (ge, gg). Local-tier work is stopped. Its known limits are in 13.4 item 12.
 

@@ -6,6 +6,7 @@ page. The server ends by itself when no page was open for a while, so nothing ha
 ``<home>/observer/running.json`` (owner-only) holds the port and the key of the server that runs, for a second start.
 """
 
+import hashlib
 import json
 import os
 import plistlib
@@ -19,6 +20,7 @@ import time
 import urllib.request
 import webbrowser
 from collections.abc import Callable, Mapping
+from functools import lru_cache
 from html import escape
 from importlib.resources import files
 from pathlib import Path
@@ -40,7 +42,6 @@ KEPT_ENV = ("PATH", "HERMES_HOME", "CODEX_HOME")  # an app menu starts programs 
 START_SECONDS = 20.0
 CALL_SECONDS = 3.0
 POLL_SECONDS = 0.1
-ICON_PIXELS = 256
 
 
 class AppError(OSError):
@@ -49,9 +50,19 @@ class AppError(OSError):
 
 # ---- the server that runs ----
 
+@lru_cache(maxsize=1)
+def build() -> str:
+    """The version with a hash of its files, so that a server of another build with the same number is replaced too."""
+    found, root = hashlib.sha256(), Path(__file__).parent
+    for path in sorted([*root.glob("*.py"), *(root / "data" / "observer").rglob("*.*")]):
+        if path.is_file() and path.suffix != ".pyc":
+            found.update(path.name.encode() + path.read_bytes())
+    return f"{__version__}-{found.hexdigest()[:12]}"
+
+
 def note_running(home: Path, port: int, key: str) -> None:
     atomic_write_text(home / DIRNAME / STATE_FILENAME, json.dumps(
-        {"port": port, "key": key, "version": __version__, "pid": os.getpid()}))
+        {"port": port, "key": key, "build": build(), "pid": os.getpid()}))
 
 
 def note_stopped(home: Path, key: str) -> None:
@@ -85,9 +96,9 @@ def project_view(folder: Path) -> str:
 
 
 def address(home: Path, view: str = "") -> str | None:
-    """The page of the server that runs, with a key that works once. None when none runs, or one of another version."""
+    """The page of the server that runs, with a key that works once. None when none runs, or one of another build."""
     state = _running(home)
-    if state is None or state.get("version") != __version__:
+    if state is None or state.get("build") != build():
         return None
     try:
         once = _call(state, "/api/once")["once"]
@@ -153,7 +164,7 @@ def _start(home: Path, sleep: Callable[[float], None]) -> None:
     finally:
         os.close(log)
     end = time.monotonic() + START_SECONDS
-    while (_running(home) or {}).get("version") != __version__:
+    while (_running(home) or {}).get("build") != build():
         if process.poll() is not None:
             raise AppError(f"the page did not start: {_log_tail(home) or f'exit code {process.returncode}'}")
         if time.monotonic() > end:

@@ -144,16 +144,16 @@ class RunningTests(AppSandbox):
         self.assertFalse(self.state().exists())
 
     def test_what_does_not_answer_is_not_running(self):
-        for text in (None, "", "[]", '{"port": 1}', json.dumps({"port": 1, "key": "k", "version": __version__})):
+        for text in (None, "", "[]", '{"port": 1}', json.dumps({"port": 1, "key": "k", "build": observer_app.build()})):
             if text is not None:
                 self.state().write_text(text, encoding="utf-8")
             self.assertIsNone(observer_app.address(self.home))
         observer_app.stop(self.home)
         self.assertFalse(self.state().exists())
 
-    def test_a_server_of_another_version_is_replaced(self):
+    def test_a_server_of_another_build_is_replaced(self):
         port, calls = self.serve()
-        self.state().write_text(json.dumps({"port": port, "key": "k", "version": "0.0.1"}), encoding="utf-8")
+        self.state().write_text(json.dumps({"port": port, "key": "k", "build": f"{__version__}-other"}), encoding="utf-8")
         self.assertIsNone(observer_app.address(self.home))
         with mock.patch.object(observer_app, "_start", side_effect=lambda *_: observer_app.note_running(self.home, port, "k")):
             observer_app.open_page(self.home, open_browser=lambda _: True)
