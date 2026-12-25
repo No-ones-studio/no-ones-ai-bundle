@@ -2,6 +2,8 @@
 
 ## v0.11.0 - 2026-12-25, minor
 
+Merged to `main` as 7e994c8 and tagged `v0.11.0`. GitHub Release: https://github.com/No-ones-studio/no-ones-ai-bundle/releases/tag/v0.11.0. CI: all 14 jobs green on `main` (https://github.com/No-ones-studio/no-ones-ai-bundle/actions/runs/51702716810).
+
 - New command `notostack keys`: a guided setup for free API keys (Z.ai, NVIDIA, OpenRouter, Google Gemini, Groq). It shows limits and what each provider does with prompts, stores the key, adds the model, and offers to allow the project and to send one test request.
 - Free models rotate: the gateway serves `notostack-free`, which passes each request to a free model that works and tries the next one when it fails. Failed models rest and are tried again later. `notostack keys --test` tries them all, and `notostack gateway status` shows how each did.
 - New install item `agent-models`: the gateway's local and free models as an extra choice in Codex CLI (`codex --profile notostack`) and Hermes (`--provider notostack`), in files of their own. Never part of a plain `--yes`.
