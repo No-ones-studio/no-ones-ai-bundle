@@ -17,6 +17,7 @@ from notostack.free_tier import allow_project
 from notostack.gateway import Status
 from notostack.ledger import load_ledger
 from notostack.manifest import OwnedBlock, update_manifest
+from notostack.secretstore import SecretsError
 from test_setup import Sandbox
 
 SEPARATE_HERMES = delegate._separate_hermes
@@ -116,6 +117,19 @@ class CopyTests(DelegateSandbox):
                 self.assertEqual(self.seen(task)[0], expected)
         self.assertEqual(self.seen("review engine.py", self.repo / "calc")[0], ["engine.py"])
         self.assertEqual(self.git("status", "--porcelain", "-uall"), status)
+
+    def test_a_repository_inside_the_project_is_named_as_missing(self):
+        (self.repo / "other").mkdir()
+        subprocess.run(["git", "init", "-q", str(self.repo / "other")], check=True)
+        (self.repo / "other" / "b.txt").write_bytes(b"x")
+        code, _, err = self.delegate("read `other/`")
+        self.assertEqual(code, 0, err)
+        self.assertIn("other/", err)
+
+    def test_many_new_files_do_not_hold_up_the_task(self):
+        names, started = [f"web/modules/p{i}/lib/f.js" for i in range(20_000)], time.monotonic()
+        self.assertFalse(any(delegate._is_named(name, ["", "./"], "fix the bug " * 500) for name in names))
+        self.assertLess(time.monotonic() - started, 5)
 
     def test_both_agents_are_told_which_new_files_are_missing(self):
         (self.repo / "new.txt").write_bytes(b"x")
@@ -281,6 +295,12 @@ class AgentTests(DelegateSandbox):
         self.assertEqual({name: (use.requests, use.tokens) for name, use in models.items()},
                          {"fre": (1, 0), "other": (3, 9)})
 
+    def test_a_key_that_cannot_be_read_is_an_error_message(self):
+        with mock.patch("notostack.delegate.pick_gateway_model", side_effect=SecretsError("no passphrase")):
+            code, _, err = self.delegate("task")
+        self.assertEqual(code, 1)
+        self.assertIn("no passphrase", err)
+
     def test_a_named_gateway_model_goes_through_the_gateway(self):
         self.use_gateway(FREE, LOCAL)
         self.delegate("--model", "fre", "look")
@@ -393,6 +413,10 @@ class SeparateHermesTests(DelegateSandbox):
 
 
 class RunTests(unittest.TestCase):
+    def test_a_task_too_long_for_an_argument_is_a_failed_attempt(self):
+        with self.assertRaisesRegex(AdapterError, "git cannot be started"):
+            delegate._run(["git", "\u0633" * 2_000_000], Path("."), os.environ, 10)
+
     def test_a_missing_program_is_named(self):
         with self.assertRaisesRegex(AdapterError, "not found on PATH"):
             delegate._run(["notostack-no-such-program"], Path.cwd(), os.environ, 5)

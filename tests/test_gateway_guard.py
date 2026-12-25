@@ -286,6 +286,22 @@ class RotationTests(unittest.TestCase):
         now[0] = 301
         self.assertNotEqual(rotation.order("lead")[0], "weak")
 
+    def test_a_middle_sized_model_helps_and_leads_only_when_no_larger_one_is_ready(self):
+        self.guard._rotation._facts = {"a": {"score": 5, "seconds": 1, "billions": 30}, "b": {"score": 5, "seconds": 9, "billions": 120},
+                                       "c": {"score": 1, "seconds": 1, "billions": None}}
+        self.assertEqual((self.talk("work", AUTO), self.talk("task")), (["b"], ["b"]))
+        self.assertEqual(self.guard._rotation.order("part")[0], "a")
+        self.guard._patience, self.guard._answer_seconds, self.delay = 0.01, 5, 0.1
+        self.ask(AUTO, stream=True)
+        self.assertEqual(self.asked, ["b"], "a leader waits for the good model")
+        self.replies = {"b": 500}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(self.talk("work", AUTO), ["b", "a"])
+        self.replies = {}
+        self.assertEqual(self.talk("work", AUTO), ["a"])
+        self.now += 301
+        self.assertEqual(self.talk("work", AUTO), ["b"], "back to the larger one when it is ready")
+
     def test_the_rest_after_a_failure_follows_the_setting(self):
         rotation = Rotation(["a"], os.devnull + "/none", lambda: 0, rest_seconds=10)
         with redirect_stderr(io.StringIO()):

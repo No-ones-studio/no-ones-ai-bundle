@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from notostack.adapters import local_opener
-from notostack.catalog import CLAUDE_TIERS, LOCAL_TIER, Model, is_small, read_found
+from notostack.catalog import CLAUDE_TIERS, LOCAL_TIER, Model, billions, is_small, read_found
 from notostack.consent import Ask, Clock, Write, grant_consent
 from notostack.fileio import atomic_write_text, make_private_dir
 from notostack.manifest import Manifest, read_manifest, update_manifest
@@ -363,7 +363,7 @@ def free_facts(home: Path, catalog: Sequence[Model]) -> dict[str, dict]:
     tested = {item["model"]["upstream"]: item for item in read_found(home).get("models", ())}
     return {model.id: {"provider": model.secret,
                        "score": 0 if is_small(model.upstream or model.id) else tested.get(model.upstream, {}).get("score", 0),
-                       "seconds": tested.get(model.upstream, {}).get("seconds", 99)}
+                       "seconds": tested.get(model.upstream, {}).get("seconds", 99), "billions": billions(model.upstream or model.id)}
             for model in catalog if model.tier == FREE_TIER}
 
 

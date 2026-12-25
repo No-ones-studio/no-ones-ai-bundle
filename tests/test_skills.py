@@ -71,6 +71,14 @@ class InstallTests(SkillsSandbox):
         self.assertEqual(self.calls[-1], "claude plugin marketplace remove notostack-skills")
         self.assertFalse(catalog.exists())
 
+    def test_our_plugin_that_was_switched_off_is_still_removed_by_uninstall(self):
+        self.install(*PONYTAIL)
+        self.settings.write_text('{"enabledPlugins": {"ponytail@notostack-skills": false}}', encoding="utf-8")
+        self.install(*PONYTAIL)
+        self.assertEqual(self.calls[-1], "claude plugin enable ponytail@notostack-skills")
+        self.uninstall()
+        self.assertEqual(self.calls[-1], "claude plugin marketplace remove notostack-skills")
+
     def test_a_plugin_in_use_is_left_alone(self):
         self.settings.write_text('{"enabledPlugins": {"ponytail@ponytail": true}}', encoding="utf-8")
         self.assertIn("nothing to change", self.install(*PONYTAIL))
@@ -233,6 +241,13 @@ class HermesDefaultTests(ItemSandbox):
         self.uninstall()
         self.assertEqual((self.config["delegation.backend"], self.steps), ("model_map", []))
 
+    def test_uninstall_takes_the_choice_of_models_away_from_a_hermes_with_another_provider_too(self):
+        self.with_backends("default")
+        self.install(*self.ONLY)
+        self.config["model.provider"] = "openrouter"
+        self.uninstall()
+        self.assertNotIn("delegation.backend", self.config)
+
     def test_hermes_no_longer_shortens_a_conversation_in_the_background(self):
         key, get = agent_models.SHORTENING_KEY, self.hermes_config
 
@@ -269,7 +284,8 @@ class HermesDefaultTests(ItemSandbox):
         self.install(*self.ONLY)
         self.config["model.provider"] = "openrouter"
         self.uninstall()
-        self.assertEqual(self.config["model.provider"], "openrouter")
+        self.assertEqual(self.config, {"model.provider": "openrouter", "model.default": "notostack-auto"},
+                         "its subagents must not stay on a provider that is gone")
         self.assertFalse((self.home / agent_models.DEFAULT_FILENAME).exists())
 
     def test_a_new_catalog_changes_the_default_and_keeps_the_first_values(self):

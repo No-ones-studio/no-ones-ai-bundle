@@ -6,12 +6,13 @@ The result is ``<home>/found_models.json``. ``catalog.load_models`` adds its mod
 never changed here. Keys go only to the provider they belong to, and no project text is sent.
 """
 
+import http.client
 import json
 import re
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +33,7 @@ MAX_CANDIDATES = 24  # per provider
 MAX_BYTES = 20_000_000
 MIN_CONTEXT_TOKENS = 64_000
 BUSY = 429
+CONNECTION_ERRORS = (OSError, ValueError, http.client.HTTPException)  # the last one: an answer that breaks off
 # Names of models that do something other than chat with tools.
 OTHER_KINDS = re.compile(
     r"embed|guard|safety|reward|rerank|translat|detect|clip|whisper|tts|audio|image|video|speech|retriev|pii|parse|"
@@ -88,7 +90,7 @@ def fetch(url: str, key: str, body: dict | None, seconds: float) -> tuple[int, A
             return response.status, json.loads(_read(response, time.monotonic() + seconds))
     except urllib.error.HTTPError as exc:
         return exc.code, None
-    except (OSError, ValueError):
+    except CONNECTION_ERRORS:
         return 0, None
 
 
@@ -134,7 +136,7 @@ def _answer(data: Any) -> tuple[bool, int]:
         call = data["choices"][0]["message"]["tool_calls"][0]["function"]
         given = [int(number) for number in json.loads(call["arguments"])["numbers"]]
         return call["name"] == "save_answers", sum(a == b for a, (_, b) in zip(given, QUESTIONS))
-    except (KeyError, IndexError, TypeError, ValueError):
+    except (KeyError, IndexError, TypeError, ValueError, OverflowError):  # the last one: a number such as 1e999
         return False, 0
 
 
@@ -158,7 +160,7 @@ def _fetch_local(url: str, key: str, body: dict | None, seconds: float) -> tuple
             return response.status, json.loads(_read(response, time.monotonic() + seconds))
     except urllib.error.HTTPError as exc:
         return exc.code, None
-    except (OSError, ValueError):
+    except CONNECTION_ERRORS:
         return 0, None
 
 
@@ -196,7 +198,9 @@ def model_id(provider: FreeProvider, name: str) -> str:
     return f"{provider.secret}-{short.removeprefix(f'{provider.secret}-')}"
 
 
-def save(home: Path, results: Iterable[tuple[FreeProvider, Tested]], now: float) -> None:
+def save(home: Path, results: Iterable[tuple[FreeProvider, Tested]], now: float, stored: Collection[str] = ()) -> None:
+    """Write the results. A provider in ``stored`` (the keys there are) without any, because its list was not available,
+    keeps the models of the last check, and the next `install` checks again."""
     results = list(results)
     models, seen, providers = [], set(), {provider.secret for provider, _ in results}
     ranked = sorted(results, key=lambda pair: (is_small(pair[1].upstream), -pair[1].score, not pair[1].has_tools, pair[1].seconds))
@@ -211,6 +215,8 @@ def save(home: Path, results: Iterable[tuple[FreeProvider, Tested]], now: float)
             entry["context_tokens"] = tested.context_tokens
         models.append({"model": entry, "is_usable": tested.is_usable, "tools": tested.has_tools, "score": tested.score,
                        "seconds": tested.seconds, "status": tested.status})
+    models += [item for item in read_found(home).get("models", ())
+               if item["model"].get("secret") in stored and item["model"]["secret"] not in providers]
     make_private_dir(home)
     atomic_write_text(home / FOUND_FILENAME, json.dumps({"checked_at": now, "providers": sorted(providers), "models": models}, indent=1, ensure_ascii=False) + "\n")
 

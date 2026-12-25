@@ -12,12 +12,13 @@ import json
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 from urllib.parse import urlsplit
 
 from notostack.catalog import TIMEOUT_SECONDS, load_models, read_data
+from notostack.settings import DEFAULTS, read
 
 PROVIDERS_FILENAME = "providers.json"
 CHAT_PATH = "/chat/completions"
@@ -130,9 +131,21 @@ def parse_providers(text: str, source: str = PROVIDERS_FILENAME) -> dict[str, Pr
     return {name: _parse_provider(name, value, source) for name, value in data.items()}
 
 
+def _is_gateway(provider: Provider) -> bool:
+    return provider.api_key_file is not None and PurePosixPath(provider.api_key_file).as_posix().lower() == GATEWAY_KEY_FILE
+
+
+def _on_chosen_port(home: Path, provider: Provider) -> Provider:
+    """The gateway's entry names its usual port; the setting ``gateway-port`` moves it."""
+    parts, usual = urlsplit(provider.base_url), DEFAULTS["gateway-port"]
+    if not _is_gateway(provider) or parts.port != usual:
+        return provider
+    return replace(provider, base_url=provider.base_url.replace(f":{usual}", f":{read(home)['gateway-port']}", 1))
+
+
 def load_providers(home: Path) -> dict[str, Provider]:
     text, source = read_data(home, PROVIDERS_FILENAME)
-    return parse_providers(text, source)
+    return {name: _on_chosen_port(home, provider) for name, provider in parse_providers(text, source).items()}
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -272,7 +285,7 @@ def build_adapters(home: Path) -> dict[str, Adapter]:
     def adapter(provider: Provider) -> Adapter:
         if provider.api_key_file is None:
             return openai_compatible(provider.base_url, timeouts=timeouts)
-        if PurePosixPath(provider.api_key_file).as_posix().lower() == GATEWAY_KEY_FILE:
+        if _is_gateway(provider):
             return openai_compatible(provider.base_url, gateway_home=home, timeouts=timeouts)
         return openai_compatible(provider.base_url, api_key_file=home / provider.api_key_file, timeouts=timeouts)
 

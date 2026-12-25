@@ -41,7 +41,7 @@ def run_check(ctx: "Context", home: Path) -> int:
                     write=lambda line: print(line, file=sys.stderr))
     usable = sum(tested.is_usable for _, tested in results)
     if usable:
-        save(home, results, ctx.epoch())
+        save(home, results, ctx.epoch(), stored)
     print(f"{usable} of {len(results)} can be used" + (f" (in {home / FOUND_FILENAME})" if usable else ""), file=sys.stderr)
     return usable
 

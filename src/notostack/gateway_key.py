@@ -16,6 +16,7 @@ from notostack.gateway_resume import resume
 from notostack.ledger import warn_stderr
 from notostack.manifest import ManifestError
 from notostack.secretstore import SecretsError
+from notostack.settings import SettingsError
 
 MODULE = "notostack.gateway_key"
 HOME_FLAG = "--home"
@@ -40,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         given = os.environ.get(PROJECT_ENV)
         print(agent_key(Path(args[1]), Path(given) if given else current_project()))
-    except (GatewayError, CatalogError, SecretsError, ManifestError, OSError) as exc:
+    except (GatewayError, CatalogError, SecretsError, ManifestError, SettingsError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0

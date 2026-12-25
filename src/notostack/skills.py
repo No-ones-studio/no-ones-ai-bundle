@@ -221,7 +221,8 @@ def install(
     entry = _state(home).get(item, {})
     if planned.claude:
         _set_up_claude(home, planned, run)
-        entry = {**entry, "claude": [planned.claude, planned.claude_id]}
+        if entry.get("claude") != [PLUGIN, planned.claude_id]:  # else ours, switched off since: uninstall removes it
+            entry = {**entry, "claude": [planned.claude, planned.claude_id]}
         _save(home, {**_state(home), item: entry})
     if planned.copies:
         # Recorded first: an install that stops halfway can then be repeated or undone.

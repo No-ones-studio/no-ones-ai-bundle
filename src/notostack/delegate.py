@@ -35,6 +35,7 @@ from notostack.gateway_key import PROJECT_ENV
 from notostack.gateway_resume import resume
 from notostack.ledger import LEDGER_FILENAME, LedgerTooNew, load_ledger, record, remaining, warn_stderr
 from notostack.manifest import ManifestError, read_manifest
+from notostack.secretstore import SecretsError
 from notostack.settings import FREE_ONLY, LOCAL_FIRST, LOCAL_ONLY, SettingsError, read
 
 DIRNAME = "delegate"
@@ -113,7 +114,7 @@ def _is_named(path: str, starts: Sequence[str], task: str) -> bool:
     """Whether the task names this file, its folder (`src/` or in quotes), or a file beside it in a folder. A hidden
     file such as .env has to be named itself: what goes into the copy can reach a provider."""
     def has(name: str, end: str) -> bool:
-        return any(re.search(rf"(?<![\w/.-]){re.escape(start + name)}{end}", task) for start in starts)
+        return name in task and any(re.search(rf"(?<![\w/.-]){re.escape(start + name)}{end}", task) for start in starts)
 
     if has(path, r"(?![\w/-]|\.\w)"):
         return True
@@ -134,9 +135,10 @@ def take_snapshot(project: Path, task: str = "") -> Snapshot:
     commit = _git(root, "stash", "create").decode().strip() or head
     untracked = [name for name in _git(root, "ls-files", "--others", "--exclude-standard", "-z").split(b"\0") if name]
     names = [os.fsdecode(name) for name in untracked]
+    files = [name for name in names if not name.endswith("/")]  # the others are repositories of their own
     inside = project.resolve().relative_to(root.resolve()).as_posix()
     starts = ["", "./", f"{root.as_posix()}/"]
-    named = [name for name in names if _is_named(name, starts, task) or inside != "." and name.startswith(f"{inside}/")
+    named = [name for name in files if _is_named(name, starts, task) or inside != "." and name.startswith(f"{inside}/")
              and _is_named(name[len(inside) + 1:], starts[:2], task)]
     if named:
         commit = _with_files(root, commit, named)
@@ -173,10 +175,13 @@ def _run(command: Sequence[str], cwd: Path, env: Mapping[str, str], timeout: flo
     executable = shutil.which(command[0])
     if executable is None:
         raise AdapterError(f"{command[0]} not found on PATH")
-    process = subprocess.Popen(
-        [executable, *command[1:]], cwd=cwd, env=dict(env), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", start_new_session=os.name != "nt",
-    )
+    try:
+        process = subprocess.Popen(
+            [executable, *command[1:]], cwd=cwd, env=dict(env), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", start_new_session=os.name != "nt",
+        )
+    except (OSError, ValueError) as exc:  # such as a task too long for one argument: the limit counts bytes
+        raise AdapterError(f"{command[0]} cannot be started: {exc}") from None
     try:
         out, err = process.communicate(stdin, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -493,7 +498,8 @@ def run(args: argparse.Namespace, home: Path, clock: Callable[[], float]) -> int
             raise DelegateError("the working directory no longer exists")
         report = delegate(home, project, args.to, task, write=args.write, shell=args.shell, model=args.model,
                           timeout=args.timeout or read(home)["delegate-seconds"], clock=clock)
-    except (DelegateError, AdapterError, CatalogError, GatewayError, LedgerTooNew, ManifestError, SettingsError, OSError) as exc:
+    except (DelegateError, AdapterError, CatalogError, GatewayError, LedgerTooNew, ManifestError, SecretsError, SettingsError,
+            OSError) as exc:
         if args.json:
             print(json.dumps({"error": str(exc)}))
         print(f"error: {exc}", file=sys.stderr)
