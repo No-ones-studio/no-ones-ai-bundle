@@ -1,0 +1,56 @@
+{
+  "format": 1,
+  "name": "rtk",
+  "title": "RTK: shortens the output of shell commands before the agent reads it",
+  "about": "For projects whose commands print a lot. In this project's test of 64 small sessions it made no clear difference (0.6%). It can cut long diffs and test logs, and keeps a history of commands on this computer. This is the edition with an open license.",
+  "version": "1.2.0",
+  "license": "Apache-2.0",
+  "license_url": "https://github.com/rtk-ai/rtk/blob/v1.2.0/LICENSE",
+  "parts": [
+    {
+      "kind": "program",
+      "command": "rtk",
+      "downloads": {
+        "linux-x64": {
+          "url": "https://github.com/rtk-ai/rtk/releases/download/v1.2.0/rtk-oss-x86_64-unknown-linux-musl.tar.gz",
+          "sha256": "a28407dc13038bdc9c2a1f5a047b0c636e0c1d495b15523576e2adb992a06a17",
+          "member": "rtk"
+        },
+        "linux-arm64": {
+          "url": "https://github.com/rtk-ai/rtk/releases/download/v1.2.0/rtk-oss-aarch64-unknown-linux-musl.tar.gz",
+          "sha256": "9786c61dbbea704e1468ee7060930d3b45b67f79ba2babfb73463e85340628d9",
+          "member": "rtk"
+        },
+        "darwin-arm64": {
+          "url": "https://github.com/rtk-ai/rtk/releases/download/v1.2.0/rtk-oss-aarch64-apple-darwin.tar.gz",
+          "sha256": "1959bd6d89a729ccdee176b7141490bbe750820f032c74f29a752576f2495254",
+          "member": "rtk"
+        },
+        "darwin-x64": {
+          "url": "https://github.com/rtk-ai/rtk/releases/download/v1.2.0/rtk-oss-x86_64-apple-darwin.tar.gz",
+          "sha256": "48f8cee63ae0b4853f9a77d7839e62ffcca18ef88c408f8a93d4e69986b1ab82",
+          "member": "rtk"
+        },
+        "win32-x64": {
+          "url": "https://github.com/rtk-ai/rtk/releases/download/v1.2.0/rtk-oss-x86_64-pc-windows-msvc.zip",
+          "sha256": "d105aaaa55822252f04ac28989e9069c1ea61755ca561940d887cb0b89c785fc",
+          "member": "rtk.exe"
+        }
+      }
+    },
+    {
+      "kind": "command",
+      "agent": "claude-code",
+      "on": [["rtk", "init", "-g", "--agent", "claude", "--hook-only", "--auto-patch"]],
+      "off": [["rtk", "init", "-g", "--agent", "claude", "--uninstall"]],
+      "check": { "file": "{root}/settings.json", "contains": "rtk hook claude" }
+    },
+    {
+      "kind": "command",
+      "agent": "hermes",
+      "on": [["rtk", "init", "-g", "--agent", "hermes"]],
+      "off": [["rtk", "init", "-g", "--agent", "hermes", "--uninstall"]],
+      "check": { "file": "{root}/plugins/rtk-rewrite/plugin.yaml" }
+    }
+  ]
+}

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Optional tools.** `notostack install` ends with a list of tools that are off until you want them, and asks what to install, switch on or off, or remove: the code graph, RTK, the Claude Code skills you have switched off, and Anthropic's document skills. `notostack addons` shows it at any time.
+- **Add-ons.** One JSON file adds your own agent, workflow, skills, plugins or tools to that list, without a change to notostack: `notostack addons add`, with a check for authors (`notostack addons check`), examples and [docs/ADDONS.md](docs/ADDONS.md). `uninstall` undoes them too.
+
 - **Settings.** Everything that was fixed in the code is now yours to choose, in a screen of `notostack install` and with `notostack settings`: which model leads and which one helps (free first, local first, only one kind, or one model by name), the local model and its context window, when Claude Code compacts and hands off, time limits and ports. `notostack install --set NAME=VALUE` does it in a script. The choices are in `<home>/settings.json`.
 - With a local model that can lead, `notostack settings lead local-first` puts it in charge. The screen offers a short test of the model first.
 - `install` finds the models that Ollama or llama-swap serves on this computer and offers them when you have none set up yet.

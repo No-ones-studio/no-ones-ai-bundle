@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "name": "gemini-cli",
+  "title": "Gemini CLI: notostack's advice in its own instructions",
+  "about": "An example of an agent that notostack does not know. It gets the same notes as Codex CLI.",
+  "agents": [
+    { "name": "gemini", "label": "Gemini CLI", "command": "gemini", "root": "~/.gemini", "rules_file": "GEMINI.md" }
+  ],
+  "parts": [{ "kind": "rules", "agent": "gemini", "template": "routing" }]
+}
