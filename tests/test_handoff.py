@@ -212,7 +212,7 @@ class DefaultInstallTests(HandoffSandbox):
 
     def test_enter_sets_up_the_handoff_with_the_hook_and_the_rules(self):
         code, out, _ = self.install_with_enter("y", "y")
-        self.assertIn("[1 2 3 4 5]", self.asked[0])
+        self.assertIn("[1 2 3 5 6]", self.asked[0])  # 4 is the observer, which is not preselected
         self.assertIn("License: MIT", out)
         manifest = read_manifest(self.home)
         self.assertEqual((code, len(manifest.hooks), len(manifest.blocks)), (0, 1, 1))

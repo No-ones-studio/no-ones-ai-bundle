@@ -30,6 +30,8 @@ from notostack.gateway_cli import run as run_gateway
 from notostack.keys_cli import add_parsers as add_keys_parsers
 from notostack.keys_cli import run as run_keys
 from notostack.manifest import empty_manifest
+from notostack.observer import add_parsers as add_observer_parsers
+from notostack.observer import run as run_observer
 from notostack.paths import notostack_home
 from notostack.project import add_parsers as add_project_parsers
 from notostack.project import run as run_project
@@ -102,6 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_work_parsers(subcommands)
     add_project_parsers(subcommands)
     add_settings_parsers(subcommands)
+    add_observer_parsers(subcommands)
     add_addons_parsers(subcommands)
     add_setup_parsers(subcommands)
     return parser
@@ -159,6 +162,8 @@ def main(argv: list[str] | None = None, context: Context | None = None) -> int:
         return run_models(args, active)
     if args.command == "settings":
         return run_settings(args, active)
+    if args.command == "observe":
+        return run_observer(args, active)
     if args.command == "addons":
         return run_addons(args, active)
     if args.command in ("add", "remove"):

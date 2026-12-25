@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from notostack import project, work
+from notostack.agents import AGENTS, HERMES
 from notostack.free_tier import answer, is_allowed, is_unanswered
 from notostack.project import RULES, find_check, read_projects, saved_check
 from test_setup import Sandbox
@@ -18,7 +19,8 @@ IDENTITY = ("-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.g
 class ProjectSandbox(Sandbox):
     def setUp(self):
         super().setUp()
-        (self.root / ".hermes").mkdir()
+        self.hermes = AGENTS[HERMES].root()  # in AppData on Windows
+        self.hermes.mkdir(parents=True)
         self.project = self.make("project")
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.project)
@@ -70,11 +72,11 @@ class AddTests(ProjectSandbox):
         self.assertIn("nothing to remove", self.do("remove", "--yes"))
 
     def test_without_hermes_there_is_no_note_about_handing_over(self):
-        (self.root / ".hermes").rmdir()
+        self.hermes.rmdir()
         self.assertNotIn("Try it", self.do("add", "--yes"))
         self.assertFalse(self.note.exists())
         self.assertTrue(saved_check(self.home, self.project))
-        (self.root / ".hermes").mkdir()
+        self.hermes.mkdir()
         self.do("add", "--yes")
         self.assertTrue(self.note.exists())
 

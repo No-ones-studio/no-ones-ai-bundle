@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from notostack import addons, addons_cli, agent_models, ccusage, claude_hooks, gateway, handoff, shared_rules, skills
+from notostack import addons, addons_cli, agent_models, ccusage, claude_hooks, gateway, handoff, observer, shared_rules, skills
 from notostack import project
 from notostack.agents import AGENTS, CLAUDE_CODE, CODEX, CODEX_OVERRIDE, HERMES, Agent, agent_root, found_agents, missing_message
 from notostack.catalog import Model, load_models
@@ -51,6 +51,7 @@ RULES_ITEM = "rules"
 GATEWAY_ITEM = "gateway"
 HANDOFF_ITEM = "handoff"
 CCUSAGE_ITEM = "ccusage"
+OBSERVER_ITEM = "observer"
 MODELS_ITEM = "agent-models"
 COOPERATE_ITEM = "cooperate"
 PONYTAIL_ITEM = "ponytail"
@@ -62,6 +63,7 @@ COMPONENTS = {  # every item, in the order of the menu, with what the menu says 
     GATEWAY_ITEM: "gateway to local and free models (third party: LiteLLM; about 700 MB)",
     HANDOFF_ITEM: "idle handoff: two Claude Code plugins (one is third party)",
     CCUSAGE_ITEM: "ccusage: Codex CLI and Hermes usage in `notostack report` (third party)",
+    OBSERVER_ITEM: "observer: a web app on this computer for the settings, `notostack observe` (third party: FastAPI)",
     MODELS_ITEM: "gateway models for Codex CLI (`--profile notostack`) and Hermes (its default, if it has no provider yet)",
     COOPERATE_ITEM: "cooperation: Claude Code and Hermes may hand tasks to each other (`notostack delegate`)",
     PONYTAIL_ITEM: "Ponytail: the simplest solution that works, in Claude Code and Hermes (third party)",
@@ -72,6 +74,7 @@ ONLY_CHOICES = tuple(COMPONENTS)
 DEFAULT_ITEMS = (  # Enter at the menu; a license is still asked
     HOOK_ITEM, RULES_ITEM, HANDOFF_ITEM, MODELS_ITEM, COOPERATE_ITEM, PONYTAIL_ITEM, CAVEMAN_ITEM, HANDOFF_SKILL_ITEM)
 LICENSED_ITEMS = {GATEWAY_ITEM: GATEWAY_TOOL, HANDOFF_ITEM: handoff.TOOL, CCUSAGE_ITEM: ccusage.TOOL,
+                  OBSERVER_ITEM: observer.TOOL,
                   **{item: found.tool for item, found in skills.SETS.items()}}
 OPT_IN_BLOCKS = {  # never part of a plain --yes; once chosen, later installs keep it up to date
     MODELS_ITEM: agent_models.BLOCK_ID, COOPERATE_ITEM: shared_rules.COOPERATION_BLOCK_ID,
@@ -96,7 +99,7 @@ class Item:
 def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     install = subcommands.add_parser(
         "install", help="set up the agents found here: the routing hook, the rules block, the idle handoff and, "
-                        "optionally, the gateway and ccusage",
+                        "optionally, the gateway, ccusage and the observer",
     )
     install.add_argument(
         "--agent", action="append", default=[], choices=tuple(AGENTS), metavar="AGENT",
@@ -110,7 +113,7 @@ def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser
     )
     install.add_argument(
         "--accept-license", action="append", default=[], metavar="TOOL",
-        help="accept a tool's license and install it (repeatable; today: litellm, auto-handoff, ccusage, ponytail, caveman)",
+        help="accept a tool's license and install it (repeatable; today: litellm, auto-handoff, ccusage, fastapi, ponytail, caveman)",
     )
     install.add_argument(
         "--only", action="append", default=[], choices=ONLY_CHOICES, metavar="ITEM",
@@ -440,6 +443,26 @@ def _install_ccusage(ctx: "Context", accepted: frozenset[str], interactive: bool
     return done
 
 
+def _report_observer(chosen: bool, home: Path) -> bool:
+    """Print the observer's status line. True when it is to be installed."""
+    if observer.is_installed(home):
+        print(f"observer: installed at {home / observer.DIRNAME}; start it with `notostack observe`")
+        return False
+    print(observer.plan_line(home) if chosen
+          else f"observer: not installed (pass --accept-license {observer.TOOL} to install it)")
+    return chosen
+
+
+def _install_observer(ctx: "Context", accepted: frozenset[str], interactive: bool) -> bool:
+    done = observer.install(
+        ctx.home(), _spec(ctx, observer.TOOL), accepted=accepted, ask=ctx.ask if interactive else None, write=print,
+        clock=ctx.clock, run=ctx.gateway_run,
+    )
+    if done:
+        print("applied: observer (start it with `notostack observe`)")
+    return done
+
+
 def _skill_roots(ctx: "Context", item: str, agents: tuple[Agent, ...]) -> dict[str, Path]:
     """Where an item of ``skills`` goes: the chosen agents that can have it."""
     able = {HERMES, *((CLAUDE_CODE,) if skills.SETS[item].has_claude_plugin else ())}
@@ -493,6 +516,7 @@ def _report_optional(
         GATEWAY_ITEM: lambda: _report_gateway(GATEWAY_ITEM in chosen, home),
         HANDOFF_ITEM: lambda: _report_handoff(ctx, HANDOFF_ITEM in chosen, home),
         CCUSAGE_ITEM: lambda: _report_ccusage(ctx, CCUSAGE_ITEM in chosen, home),
+        OBSERVER_ITEM: lambda: _report_observer(OBSERVER_ITEM in chosen, home),
         **{item: lambda item=item: _report_skills(ctx, item, item in chosen, agents) for item in skills.SETS},
     }
     return [item for item, report in reports.items() if item in wanted and report()]
@@ -508,7 +532,8 @@ def _apply(
         print(f"applied: {item.label}")
     if _changes_hermes(items):
         print(agent_models.reload_hermes())
-    installers = {GATEWAY_ITEM: _install_gateway, HANDOFF_ITEM: _install_handoff, CCUSAGE_ITEM: _install_ccusage, **{
+    installers = {GATEWAY_ITEM: _install_gateway, HANDOFF_ITEM: _install_handoff, CCUSAGE_ITEM: _install_ccusage,
+                  OBSERVER_ITEM: _install_observer, **{
         item: lambda ctx, accepted, interactive, item=item: _install_skills(ctx, item, agents, accepted, interactive)
         for item in skills.SETS}}
     return any([bool(items), *[installers[name](ctx, accepted, interactive) for name in optional]])
@@ -707,6 +732,7 @@ def _uninstall_all(ctx: "Context", manifest: Manifest, purge: bool) -> None:
     if manifest.tools:
         gateway.uninstall(home)
         ccusage.uninstall(home)
+        observer.uninstall(home)
         for warning in handoff.uninstall(home, ctx.claude_run):
             print(f"warning: {warning}", file=sys.stderr)
     shared_rules.uninstall(home)

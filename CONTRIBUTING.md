@@ -8,6 +8,12 @@ uv run python -m unittest discover -s tests
 
 The suite uses the standard library `unittest` only.
 
+The server of `notostack observe` needs FastAPI, so its tests are skipped above. CI runs them with the locked libraries:
+
+```
+uv run --with-requirements src/notostack/data/observer/lock.txt python -m unittest discover -s tests -p test_observer.py
+```
+
 The `handoff-move` plugin has its own tests, which need Claude Code (no login, no model call) and do not run in CI:
 
 ```

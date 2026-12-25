@@ -53,7 +53,7 @@ class DelegateSandbox(Sandbox):
             ["git", "-c", "user.name=t", "-c", "user.email=t@localhost", "-C", str(self.repo), *args],
             check=True, capture_output=True, text=True).stdout
 
-    def agent(self, command, cwd, env, timeout, stdin=""):
+    def agent(self, command, cwd, env, timeout, stdin="", on_line=None):
         self.calls.append((command, cwd, env, stdin))
         self.act(cwd)
         if command[0] == "claude":
@@ -198,6 +198,22 @@ class CopyTests(DelegateSandbox):
                 self.assertEqual((code, proof.exists()), (1, False))
                 self.assertIn("thrown away", err)
                 self.assertEqual(self.left_over(), [])
+
+    def test_the_observer_can_see_the_task(self):
+        os.environ.update(CLAUDE_CODE_SESSION_ID="c", HERMES_SESSION_ID="h")
+        self.delegate("look", to="hermes")
+        self.failed = True
+        self.delegate("again", to="hermes")
+        self.delegate("review", to="claude-code")
+        last = {}
+        for path in (self.home / "runs").iterdir():
+            records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+            agent = [record["agent"] for record in records if "agent" in record][-1]
+            last[agent["title"]] = (agent["tool"], agent["parent"], agent["state"], records[-1]["event"]["type"])
+        self.assertEqual(last, {
+            "look": ("hermes", "claude-code:c", "done", "end"), "again": ("hermes", "claude-code:c", "failed", "end"),
+            "review": ("claude-code", "hermes:h", "done", "end"),
+        })
 
     def test_an_agent_in_a_subdirectory_starts_there(self):
         (self.repo / "sub").mkdir()
@@ -420,6 +436,12 @@ class RunTests(unittest.TestCase):
     def test_a_missing_program_is_named(self):
         with self.assertRaisesRegex(AdapterError, "not found on PATH"):
             delegate._run(["notostack-no-such-program"], Path.cwd(), os.environ, 5)
+
+    def test_lines_are_told_as_they_come(self):
+        told = []
+        code = "import sys; print('é' * 3); print('b', flush=True); sys.exit(3)"
+        done = delegate._run([sys.executable, "-X", "utf8", "-c", code], Path.cwd(), os.environ, 60, "x" * 200_000, told.append)
+        self.assertEqual((done, told), ((3, "ééé\nb\n", ""), ["ééé\n", "b\n"]))
 
     def test_input_and_output_are_utf8(self):
         code = "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"
