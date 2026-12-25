@@ -12,12 +12,14 @@ from unittest import mock
 from notostack import delegate
 from notostack.adapters import AdapterError
 from notostack.agent_models import BLOCK_ID, HERMES_PLUGIN
+from notostack.catalog import Model
 from notostack.free_tier import allow_project
 from notostack.gateway import Status
 from notostack.ledger import load_ledger
 from notostack.manifest import OwnedBlock, update_manifest
 from test_setup import Sandbox
 
+SEPARATE_HERMES = delegate._separate_hermes
 POSIX_ONLY = unittest.skipIf(os.name == "nt", "uses a shell script")
 LOCAL = {"id": "loc", "tier": "local", "provider": "litellm", "upstream": "l", "context_tokens": 65536,
          "limits": {"requests_per_window": 5, "window_seconds": 3600}}
@@ -38,7 +40,8 @@ class DelegateSandbox(Sandbox):
         self.calls, self.act, self.code, self.failed = [], lambda cwd: None, 0, False
         os.environ.pop(delegate.RUNNING_ENV, None)
         for name, value in {
-            "notostack.delegate._run": self.agent, "notostack.delegate.current_project": lambda: self.repo,
+            "notostack.delegate._run": self.agent, "notostack.delegate._separate_hermes": lambda: None,
+            "notostack.delegate.current_project": lambda: self.repo,
         }.items():
             patch = mock.patch(name, value)
             patch.start()
@@ -267,6 +270,83 @@ class RefusalTests(DelegateSandbox):
     def test_a_long_report_is_cut(self):
         with mock.patch("notostack.delegate.MAX_REPORT_CHARS", 2):
             self.assertIn("sa\n[report cut", self.delegate("x")[1])
+
+
+class SeparateHermesTests(DelegateSandbox):
+    START = ["/store/python", "-I", "-c", "boot"]
+
+    def ask(self, version, start=None, python=sys.executable):
+        answers = {"--version": f"Hermes Agent v{version} (x)\nInstall directory: /code\n",
+                   "--print-runtime-command": json.dumps(start or self.START), "/code": f"{python}\n"}
+        with mock.patch("notostack.delegate._probe", lambda *command: answers[command[-1]]):
+            return SEPARATE_HERMES()
+
+    def test_only_a_hermes_with_a_background_process_runs_separately(self):
+        self.assertIsNone(self.ask("0.19.0"))
+        for version in ("0.20.0", "1.1.1"):
+            self.assertEqual(self.ask(version), [sys.executable, "-I", "-c", "boot"])
+
+    def test_an_installation_that_is_not_understood_is_not_started(self):
+        for wrong in ({"start": {"a": 1}}, {"python": "/no/such/python"}):
+            with self.assertRaisesRegex(delegate.DelegateError, "not started"):
+                self.ask("1.1.1", **wrong)
+        with mock.patch("notostack.delegate._probe", lambda *command: ""), \
+                self.assertRaisesRegex(delegate.DelegateError, "not started"):
+            SEPARATE_HERMES()
+
+    def separately(self):
+        root = self.root / "hermes"
+        (root / HERMES_PLUGIN).mkdir(parents=True)
+        (root / HERMES_PLUGIN / "__init__.py").write_text("ours", encoding="utf-8")
+        (root / "config.yaml").write_text("theirs", encoding="utf-8")
+        self.seen = []
+        for patch in (mock.patch.dict(os.environ, {"HERMES_HOME": str(root)}),
+                      mock.patch("notostack.delegate._separate_hermes", lambda: ["/py", "boot"]),
+                      mock.patch("notostack.delegate.STOP_WAIT_SECONDS", 0.5)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_it_gets_a_home_of_its_own_that_is_removed(self):
+        self.separately()
+
+        def act(cwd):
+            home = Path(self.calls[-1][2]["HERMES_HOME"])
+            self.seen.append((home, (home / HERMES_PLUGIN / "__init__.py").read_text(encoding="utf-8"),
+                              (home / "config.yaml").exists()))
+
+        self.act = act
+        with mock.patch("notostack.delegate.pick_gateway_model", lambda *args: Model(**LOCAL)):
+            code, out, err = self.delegate("look")
+        self.assertEqual(code, 0, err)
+        [(home, plugin, has_settings)] = self.seen
+        self.assertEqual((plugin, has_settings, home.exists()), ("ours", False, False))
+        command, cwd, env, _ = self.calls[-1]
+        self.assertEqual(command[:2], ["/py", "boot"])
+        self.assertEqual((env["HERMES_WRITE_SAFE_ROOT"], env["HERMES_INSTALL_STATE_DIR"]), (str(cwd), str(home / "state")))
+
+    def test_without_the_gateway_it_is_refused(self):
+        self.separately()
+        code, _, err = self.delegate("look")
+        self.assertEqual((code, self.calls), (1, []))
+        self.assertIn("only on the notostack gateway", err)
+        self.assertEqual(self.left_over(), [])
+
+    @POSIX_ONLY
+    def test_the_background_process_is_stopped_even_when_it_ignores_the_request(self):
+        for ignore in ("", "trap '' TERM; "):
+            process = subprocess.Popen(["sh", "-c", f"{ignore}echo up; while :; do sleep 0.1; done"], stdout=subprocess.PIPE,
+                                       start_new_session=True)
+            self.addCleanup(process.stdout.close)
+            process.stdout.readline()
+            (self.root / "gateway.pid").write_text(json.dumps({"pid": process.pid}), encoding="utf-8")
+            with mock.patch("notostack.delegate.STOP_WAIT_SECONDS", 0.5):
+                delegate._stop_background_hermes(self.root, False)
+            self.assertNotEqual(process.wait(5), 0)
+
+    def test_a_home_without_a_background_process_is_left_alone(self):
+        delegate._stop_background_hermes(self.root, True)
+        (self.root / "gateway.pid").write_text("{}", encoding="utf-8")
+        delegate._stop_background_hermes(self.root, False)
 
 
 class RunTests(unittest.TestCase):

@@ -80,22 +80,43 @@ def hermes_plugin(home: Path, model: Model, python: str) -> str:
     return f'''# hermes chat --provider {PROVIDER} -m MODEL
 import os
 import subprocess
+from importlib.util import find_spec
 
 from providers import register_provider
 from providers.base import ProviderProfile
 
-try:
-    done = subprocess.run([{command}],
-                          capture_output=True, text=True, timeout={KEY_TIMEOUT_SECONDS}, stdin=subprocess.DEVNULL)
-    key = done.stdout.strip() if done.returncode == 0 else ""
-except (OSError, subprocess.SubprocessError):
-    key = ""
-if key:
-    os.environ["{KEY_ENV}"] = key
-else:
-    os.environ.pop("{KEY_ENV}", None)
 
-register_provider(ProviderProfile(
+def gateway_key(cwd):
+    """The key for the project in cwd: free models only where free_tier.json allows them."""
+    try:
+        done = subprocess.run([{command}], cwd=cwd,
+                              capture_output=True, text=True, timeout={KEY_TIMEOUT_SECONDS}, stdin=subprocess.DEVNULL)
+        return done.stdout.strip() if done.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+class Gateway(ProviderProfile):
+    def resolve_api_key_secret(self):
+        # Hermes 1.x serves every project from one process, so its own directory says nothing about the session.
+        try:
+            from agent.runtime_cwd import scoped_session_cwd
+            cwd = scoped_session_cwd()
+        except Exception:
+            cwd = ""
+        return gateway_key(cwd or NO_PROJECT), "{PROVIDER}"
+
+
+NO_PROJECT = os.path.abspath(os.sep)
+if not hasattr(ProviderProfile, "resolve_api_key_secret"):  # Hermes 0.x asks for no key: it reads the environment
+    is_shared = find_spec("hermes_cli.gateway_chat_startup") is not None
+    key = gateway_key(NO_PROJECT if is_shared else None)
+    if key:
+        os.environ["{KEY_ENV}"] = key
+    else:
+        os.environ.pop("{KEY_ENV}", None)
+
+register_provider(Gateway(
     name="{PROVIDER}",
     display_name="notostack gateway",
     description="Local and free models (start it with: notostack gateway start)",

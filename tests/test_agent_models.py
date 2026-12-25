@@ -2,7 +2,10 @@
 
 import ast
 import json
+import os
+import subprocess
 import sys
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -45,6 +48,57 @@ class ContentTests(unittest.TestCase):
         lists = [ast.literal_eval(node) for node in ast.walk(ast.parse(text)) if isinstance(node, ast.List)]
         self.assertEqual(lists, [["/py", "-I", "-m", "notostack.gateway_key", "--home", str(AWKWARD_HOME)]])
         self.assertNotIn("sk-", text)
+
+
+class HermesPluginTests(unittest.TestCase):
+    """The generated plugin, run beside a stand-in for the few Hermes names it uses."""
+
+    def load(self, profile, session_cwd="", **modules):
+        def run(command, cwd, **options):
+            self.asked.append(cwd)
+            return subprocess.CompletedProcess(command, 0, f"key for {cwd}\n", "")
+
+        self.asked, registered = [], []
+        fakes = {
+            "providers": types.SimpleNamespace(register_provider=registered.append),
+            "providers.base": types.SimpleNamespace(ProviderProfile=profile),
+            "agent": types.ModuleType("agent"), "hermes_cli": mock.Mock(__path__=[]),
+            "agent.runtime_cwd": types.SimpleNamespace(scoped_session_cwd=lambda: session_cwd), **modules}
+        for patch in (mock.patch.dict(sys.modules, fakes), mock.patch.dict(os.environ), mock.patch("subprocess.run", run)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        os.environ.pop("NOTOSTACK_GATEWAY_KEY", None)
+        exec(compile(hermes_plugin(Path("/h"), model("big", "local"), "/py"), "plugin", "exec"), {})
+        return registered[0]
+
+    class OldProfile:
+        def __init__(self, **fields):
+            self.fields = fields
+
+    class NewProfile(OldProfile):
+        def resolve_api_key_secret(self):
+            return None
+
+    def test_a_shared_hermes_gets_the_key_of_each_sessions_project(self):
+        plugin = self.load(self.NewProfile, "/work/a")
+        self.assertEqual(self.asked, [])
+        self.assertNotIn("NOTOSTACK_GATEWAY_KEY", os.environ)
+        self.assertEqual(plugin.resolve_api_key_secret(), ("key for /work/a", "notostack"))
+
+    def test_a_session_without_a_known_project_gets_the_key_of_no_project(self):
+        self.assertEqual(self.load(self.NewProfile).resolve_api_key_secret()[0], f"key for {os.path.abspath(os.sep)}")
+        plugin = self.load(self.NewProfile, **{"agent.runtime_cwd": None})
+        self.assertEqual(plugin.resolve_api_key_secret()[0], f"key for {os.path.abspath(os.sep)}")
+
+    def test_an_older_hermes_gets_the_key_of_the_directory_it_was_started_in(self):
+        self.load(self.OldProfile)
+        self.assertEqual((self.asked, os.environ["NOTOSTACK_GATEWAY_KEY"]), ([None], "key for None"))
+
+    def test_a_shared_hermes_that_asks_for_no_key_gets_the_key_of_no_project(self):
+        startup = types.ModuleType("startup")
+        startup.__spec__ = mock.Mock()
+        self.load(self.OldProfile, **{"hermes_cli.gateway_chat_startup": startup})
+        self.assertEqual(self.asked, [os.path.abspath(os.sep)])
 
 
 class ItemSandbox(AgentSandbox):

@@ -154,10 +154,10 @@ Ties follow catalog order; in tier `free` the least recently used model (`update
 
 ### 5.4d Other agents on the gateway, and cooperation (2026-12-24, v0.11.0)
 
-- `agent_models.py` writes files only notostack owns (a Codex profile, a Hermes provider plugin). The user's TOML and YAML are never opened. No key is in them: both run `gateway_key.py` at each start.
+- `agent_models.py` writes files only notostack owns (a Codex profile, a Hermes provider plugin). The user's TOML and YAML are never opened. No key is in them: both run `gateway_key.py` at each start (Hermes newer than 0.19: for each session, in its directory).
 - Two gateway keys: `master.key` opens every model, `local.key` only the local ones. An agent gets the master key only in a project listed in `free_tier.json`. `Guard` in `gateway_launcher.py` enforces it.
 - Rotation (owner, 2026-12-24: keep models that fail, and try them again): `notostack-free` is the gateway's own model id. There a failed free model rests 5 min to 6 h; `run` rotates by the ledger (5.2).
-- `delegate.py`: the other agent works in a detached worktree; the result is a report and, with `--write`, a patch that is never applied. No nesting (`NOTOSTACK_DELEGATED`). Claude Code runs under the user's own login, never through the gateway.
+- `delegate.py`: the other agent works in a detached worktree; the result is a report and, with `--write`, a patch that is never applied. No nesting (`NOTOSTACK_DELEGATED`). Claude Code runs under the user's own login, never through the gateway. Hermes newer than 0.19 runs in a temporary home of its own, never on the user's background process, and is refused without the gateway.
 - Run with the real programs on Linux only: with a stand-in model server, and once or twice each with real models on one-line bugs (README, status).
 
 ### 5.4c Idle handoff (owner, 2026-12-23, v0.10.0)
