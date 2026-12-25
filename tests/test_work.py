@@ -113,7 +113,6 @@ class WorkTests(unittest.TestCase):
         ):
             patch.start()
             self.addCleanup(patch.stop)
-        os.environ.pop(work.WORKING_ENV, None)
         os.environ.pop(work.RUNNING_ENV, None)
         self.commands, self.choice = ("hermes", "claude"), (CLAUDE_CODE, "haiku")
         self.check = shlex.join([sys.executable, "-c", "import os,sys; print('no file'); sys.exit(not os.path.exists('ok'))"])
@@ -164,7 +163,6 @@ class WorkTests(unittest.TestCase):
         for words in ("stopped after 1800 s", "no file", "build it", "Do not start over"):
             self.assertIn(words, prompt)
         self.assertIn("the check still fails", self.calls[2][1])
-        self.assertEqual(self.calls[1][2][work.WORKING_ENV], "1")
         self.assertEqual(len(err.strip().splitlines()), 3)
 
     def note(self):
@@ -271,8 +269,10 @@ class WorkTests(unittest.TestCase):
         self.commands = ()
         self.assertEqual(self.start()[0], 2)
         self.commands = ("hermes",)
-        with mock.patch.dict(os.environ, {work.WORKING_ENV: "1"}):
+        with mock.patch.dict(os.environ, {work.RUNNING_ENV: "1"}):
             self.assertIn("cannot start others", self.start()[2])
+        with work.file_lock(work._lock_path(self.home, self.project)):
+            self.assertIn("another `notostack work`", self.start()[2])
         self.assertEqual(self.calls, [])
 
 

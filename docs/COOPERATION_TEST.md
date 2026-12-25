@@ -19,6 +19,7 @@ These are single runs. They show what worked once, not how often it works, and n
 | Hermes alone, 5 | 64 | Hermes stopped itself before the end | 14 min |
 | Hermes alone, 6 | 58 | finished, one file in the wrong folder | 17.5 min |
 | Hermes alone, 7 | 54 | stopped at the limit, small models led | 40 min |
+| Hermes alone, 8 | 63 | finished, one unhandled error (`0 ** -1`) | 18 min |
 
 Each run of Hermes had a newer build of notostack: what went wrong in one was changed before the next. A run with only the 4B local model, as leader and helper, reached 23 of 64. One more run was stopped by hand because a free model never ended its answer.
 
@@ -35,6 +36,8 @@ Each run of Hermes had a newer build of notostack: what went wrong in one was ch
 | Together | Claude Code, goes on from the note | 106,329 | 6,079 | 654,908 | $0.48 |
 | Hermes alone, 7 | lead | 4,000,599 | 54,748 | 0 | free |
 | Hermes alone, 7 | 2 subagents | 1,440,594 | 23,723 | 63,892 | free |
+| Hermes alone, 8 | lead, mostly a 120b model | 138,288 | 15,938 | 502,976 | free |
+| Hermes alone, 8 | 2 subagents, one on the local 4B model | 86,978 | 33,486 | 418,451 | free |
 
 "New input" includes what Claude Code writes to its cache.
 
@@ -53,6 +56,6 @@ Each run of Hermes had a newer build of notostack: what went wrong in one was ch
 - An answer that never ends is cut.
 - Hermes no longer shortens a conversation in the background, which ended run 5 before its time.
 - A model rests until its daily limit ends. Before, one run asked OpenRouter 17 times for nothing.
-- Hermes checks its work once before it ends, and hears about files outside the project folder.
+- Hermes checks its work once before it ends, and hears about files outside the project folder. In run 8 that brought the README, after Hermes had already said that it was done.
 - `delegate` takes new files that the task names into the copy.
 - `notostack work` lets another agent or a stronger model go on when one fails.

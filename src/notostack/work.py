@@ -11,6 +11,7 @@ they work, because one that is stopped cannot write it any more; notostack adds 
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -37,11 +38,11 @@ from notostack.delegate import (
     _run,
     _snippet,
 )
-from notostack.free_tier import current_project
+from notostack.fileio import LockTimeout, file_lock
+from notostack.free_tier import current_project, project_root
 from notostack.ledger import warn_stderr
 from notostack.settings import SettingsError, read
 
-WORKING_ENV = "NOTOSTACK_WORKING"
 CHECK_TIMEOUT_SECONDS = 600
 SHOWN_CHARS = 3_000
 TIERS = ("haiku", "sonnet", "opus")  # Claude's models, the weakest first
@@ -123,7 +124,7 @@ def _ask_hermes(prompt: str, project: Path, model: str | None, tools: tuple[str,
     with tempfile.TemporaryDirectory() as directory:
         usage = Path(directory, "usage.json")
         command = ["hermes", "-z", prompt, "--usage-file", str(usage), *(["-m", model] if model else [])]
-        code, out, err = _run(command, project, {**os.environ, WORKING_ENV: "1"}, timeout)
+        code, out, err = _run(command, project, os.environ, timeout)
         ran, tokens, _, is_failed = _hermes_usage(usage)
     answer = Completion(out.strip(), ran, tokens)
     if code or is_failed or not answer.text:  # Hermes exits 0 even when its model never answered
@@ -134,8 +135,7 @@ def _ask_hermes(prompt: str, project: Path, model: str | None, tools: tuple[str,
 def _ask_claude(prompt: str, project: Path, model: str | None, tools: tuple[str, ...], timeout: float) -> Completion:
     command = ["claude", "-p", *(["--model", model] if model else []), "--output-format", "json",
                "--permission-mode", "acceptEdits", "--allowedTools", *CLAUDE_TOOLS, *tools]
-    env = {**child_environment(os.environ), WORKING_ENV: "1"}
-    code, out, err = _run(command, project, env, timeout, stdin=prompt)
+    code, out, err = _run(command, project, child_environment(os.environ), timeout, stdin=prompt)
     failure = None
     if code:
         try:
@@ -335,13 +335,20 @@ def _line(place: int, turn: Turn) -> str:
             f"{turn.problem or 'finished'}{check}")
 
 
+def _lock_path(home: Path, project: Path) -> Path:
+    """Held while the agents work, so that they cannot start `work` themselves. A mark in their environment would not
+    do: Hermes's background process keeps the environment of its first run, for hours and for other projects."""
+    root = os.path.normcase(project_root(project).resolve())
+    return home / "work" / f"{hashlib.sha256(os.fsencode(root)).hexdigest()[:16]}.lock"
+
+
 def run(args: argparse.Namespace, home: Path) -> int:
     task = (sys.stdin.read() if args.task == "-" else args.task).strip()
     installed = [name for name in (HERMES, CLAUDE_CODE) if shutil.which(AGENTS[name].command)]
     project = current_project()
     problem = (
         "an agent that notostack started cannot start others this way"
-        if os.environ.get(WORKING_ENV) or os.environ.get(RUNNING_ENV)
+        if os.environ.get(RUNNING_ENV)
         else "the job is empty" if not task
         else f"the job is longer than {MAX_TASK_CHARS} characters; name files instead" if len(task) > MAX_TASK_CHARS
         else "the working directory no longer exists" if project is None
@@ -363,10 +370,15 @@ def run(args: argparse.Namespace, home: Path) -> int:
         return choose(installed, turns, args.first, args.model or settings["takeover-model"],
                       lambda: judge(home, task, installed, turns, output))
 
-    is_done, turns = work(
-        project, task, pick, check=args.check, turns=settings["takeovers"] + 1, seconds=settings["turn-seconds"],
-        is_alone=len(installed) == 1 or settings["takeovers"] == 0,  # nobody comes to look over the result
-        tell=lambda turn: print(_line(next(count), turn), file=sys.stderr, flush=True))
+    try:
+        with file_lock(_lock_path(home, project), timeout=0):
+            is_done, turns = work(
+                project, task, pick, check=args.check, turns=settings["takeovers"] + 1, seconds=settings["turn-seconds"],
+                is_alone=len(installed) == 1 or settings["takeovers"] == 0,  # nobody comes to look over the result
+                tell=lambda turn: print(_line(next(count), turn), file=sys.stderr, flush=True))
+    except LockTimeout:
+        print("error: another `notostack work` is at work in this project", file=sys.stderr)
+        return USAGE_EXIT_CODE
     if args.json:
         print(json.dumps({"is_done": is_done, "turns": [asdict(turn) for turn in turns]}, ensure_ascii=False))
     else:
