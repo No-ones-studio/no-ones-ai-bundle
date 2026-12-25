@@ -71,6 +71,14 @@ class InstallTests(SkillsSandbox):
         self.assertEqual(self.calls[-1], "claude plugin marketplace remove notostack-skills")
         self.assertFalse(catalog.exists())
 
+    def test_our_plugin_that_was_switched_off_is_still_removed_by_uninstall(self):
+        self.install(*PONYTAIL)
+        self.settings.write_text('{"enabledPlugins": {"ponytail@notostack-skills": false}}', encoding="utf-8")
+        self.install(*PONYTAIL)
+        self.assertEqual(self.calls[-1], "claude plugin enable ponytail@notostack-skills")
+        self.uninstall()
+        self.assertEqual(self.calls[-1], "claude plugin marketplace remove notostack-skills")
+
     def test_a_plugin_in_use_is_left_alone(self):
         self.settings.write_text('{"enabledPlugins": {"ponytail@ponytail": true}}', encoding="utf-8")
         self.assertIn("nothing to change", self.install(*PONYTAIL))
