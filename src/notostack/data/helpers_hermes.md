@@ -8,3 +8,6 @@ A small model needs exact instructions. Every entry of `tasks` has a `goal` and 
 no `output_schema`. Together they state the files the subagent may write, the names and signatures others rely on,
 examples of input and output, and the command that has to pass. Never give two subagents the same file. Run the tests
 of the whole project afterwards. If a part is wrong, give one correction; if it still fails, do it here.
+
+Write every missing file before you polish one. Before you end, go through the request line by line: each file it names
+exists, and each command it names was run once and does what it says.

@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+from functools import partial
 from pathlib import Path
 
 NOTOSTACK_HOME = Path(os.environ.get("NOTOSTACK_HOME") or Path.home() / ".notostack")
@@ -274,9 +275,10 @@ def hermes_sessions(project, since):
     return lead, below
 
 
-def hermes(project, prompt, log, seconds):
+def hermes(project, prompt, log, seconds, model=None):
     usage = log.with_suffix(".usage.json")
-    found = run_agent(["hermes", "-z", prompt, "--usage-file", str(usage)], project, "", log, seconds)
+    found = run_agent(["hermes", "-z", prompt, "--usage-file", str(usage),
+                       *(["--provider", "notostack", "-m", model] if model else [])], project, "", log, seconds)
     lead, below = hermes_sessions(project, found["started"])
     models, calls = {}, {}
     for row in (*lead, *below):
@@ -332,16 +334,16 @@ def lines_in(path):
         return []
 
 
-def one_run(name, project, logs, is_free):
+def one_run(name, project, logs, is_free, lead):
     make_project(project)
     logs.mkdir(parents=True)
-    result = {"run": name, "free_models": is_free, "agents": {}}
+    result = {"run": name, "free_models": is_free, "hermes_model": lead or "its default", "agents": {}}
     before, hooks, ledger = served(), len(lines_in(NOTOSTACK_HOME / "hook_log.jsonl")), read_json(NOTOSTACK_HOME / "ledger.json", {})
     with FreeModels(project, is_free):
         def work(agent, run):
             result["agents"][agent] = run(project, PROMPTS[name][agent], logs / f"{agent}.log", RUN_SECONDS)
 
-        threads = [threading.Thread(target=work, args=(agent, {"claude": claude, "hermes": hermes}[agent]))
+        threads = [threading.Thread(target=work, args=(agent, {"claude": claude, "hermes": partial(hermes, model=lead)}[agent]))
                    for agent in PROMPTS[name]]
         for thread in threads:
             thread.start()
@@ -351,7 +353,7 @@ def one_run(name, project, logs, is_free):
         git(project, "add", "-A")
         git(project, "commit", "-q", "--allow-empty", "-m", f"What the agents built ({name})")
         if name == "both":
-            note = hermes(project, HANDOFF_ASK, logs / "hermes-note.log", RUN_SECONDS)
+            note = hermes(project, HANDOFF_ASK, logs / "hermes-note.log", RUN_SECONDS, lead)
             notes = sorted((project / "docs" / "handoffs").glob("*.md"))
             result["handoff"] = {"note": notes[-1].name if notes else None, "hermes": note}
             if notes:
@@ -385,7 +387,7 @@ def verdict(result):
 
 
 def show(result):
-    print(f"\n## {result['run']} (free models: {'yes' if result['free_models'] else 'no'})")
+    print(f"\n## {result['run']} (free models: {'yes' if result['free_models'] else 'no'}, Hermes on: {result['hermes_model']})")
     for name, passed in result["verdict"].items():
         print(f"{'PASS' if passed else 'FAIL'} {name}")
     print("score:", result["score"]["parts"], result["score"]["own_tests"])
@@ -405,12 +407,13 @@ def main():
     parser.add_argument("directory", type=Path)
     parser.add_argument("--run", action="append", choices=tuple(PROMPTS))
     parser.add_argument("--free", action="store_true", help="list the project for free models while it runs")
+    parser.add_argument("--hermes-model", metavar="MODEL", help="a gateway model for the lead (default: Hermes's own default)")
     args = parser.parse_args()
     base = args.directory.expanduser().resolve()
     is_passed = True
     for name in args.run or PROMPTS:
         stamp = f"{name}-{time.strftime('%Y%m%d-%H%M%S')}"
-        result = one_run(name, base / stamp, base / f"{stamp}-logs", args.free)
+        result = one_run(name, base / stamp, base / f"{stamp}-logs", args.free, args.hermes_model)
         result["verdict"] = verdict(result)
         (base / f"{stamp}.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         show(result)
