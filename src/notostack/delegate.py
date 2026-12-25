@@ -114,7 +114,7 @@ def _is_named(path: str, starts: Sequence[str], task: str) -> bool:
     """Whether the task names this file, its folder (`src/` or in quotes), or a file beside it in a folder. A hidden
     file such as .env has to be named itself: what goes into the copy can reach a provider."""
     def has(name: str, end: str) -> bool:
-        return any(re.search(rf"(?<![\w/.-]){re.escape(start + name)}{end}", task) for start in starts)
+        return name in task and any(re.search(rf"(?<![\w/.-]){re.escape(start + name)}{end}", task) for start in starts)
 
     if has(path, r"(?![\w/-]|\.\w)"):
         return True
@@ -135,9 +135,10 @@ def take_snapshot(project: Path, task: str = "") -> Snapshot:
     commit = _git(root, "stash", "create").decode().strip() or head
     untracked = [name for name in _git(root, "ls-files", "--others", "--exclude-standard", "-z").split(b"\0") if name]
     names = [os.fsdecode(name) for name in untracked]
+    files = [name for name in names if not name.endswith("/")]  # the others are repositories of their own
     inside = project.resolve().relative_to(root.resolve()).as_posix()
     starts = ["", "./", f"{root.as_posix()}/"]
-    named = [name for name in names if _is_named(name, starts, task) or inside != "." and name.startswith(f"{inside}/")
+    named = [name for name in files if _is_named(name, starts, task) or inside != "." and name.startswith(f"{inside}/")
              and _is_named(name[len(inside) + 1:], starts[:2], task)]
     if named:
         commit = _with_files(root, commit, named)

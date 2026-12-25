@@ -118,6 +118,19 @@ class CopyTests(DelegateSandbox):
         self.assertEqual(self.seen("review engine.py", self.repo / "calc")[0], ["engine.py"])
         self.assertEqual(self.git("status", "--porcelain", "-uall"), status)
 
+    def test_a_repository_inside_the_project_is_named_as_missing(self):
+        (self.repo / "other").mkdir()
+        subprocess.run(["git", "init", "-q", str(self.repo / "other")], check=True)
+        (self.repo / "other" / "b.txt").write_bytes(b"x")
+        code, _, err = self.delegate("read `other/`")
+        self.assertEqual(code, 0, err)
+        self.assertIn("other/", err)
+
+    def test_many_new_files_do_not_hold_up_the_task(self):
+        names, started = [f"web/modules/p{i}/lib/f.js" for i in range(20_000)], time.monotonic()
+        self.assertFalse(any(delegate._is_named(name, ["", "./"], "fix the bug " * 500) for name in names))
+        self.assertLess(time.monotonic() - started, 5)
+
     def test_both_agents_are_told_which_new_files_are_missing(self):
         (self.repo / "new.txt").write_bytes(b"x")
         self.assertIn("new.txt", self.seen("look")[1])
