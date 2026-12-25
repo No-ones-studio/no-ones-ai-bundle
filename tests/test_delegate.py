@@ -87,6 +87,49 @@ class CopyTests(DelegateSandbox):
         self.assertEqual((self.repo / "a.txt").read_bytes(), b"two\n")
         self.assertEqual(self.left_over(), [])
 
+    def seen(self, task, directory=None):
+        """The files of the copy that the project does not track."""
+        found = []
+        self.act = lambda cwd: found.extend(path.relative_to(cwd).as_posix() for path in cwd.rglob("*")
+                                            if path.is_file() and path.name not in (".git", "a.txt"))
+        with mock.patch("notostack.delegate.current_project", lambda: directory or self.repo):
+            code, _, err = self.delegate(task)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.left_over(), [])
+        return sorted(found), err
+
+    def test_new_files_come_along_when_the_task_names_them_or_their_folder(self):
+        for name in ("calc/engine.py", "calc/errors.py", "calc/.env", "calc/deep/x.py", "other/y.py", "top.py", ".env", "it's [odd].py"):
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name, encoding="utf-8")
+        status = self.git("status", "--porcelain", "-uall")
+        calc = ["calc/deep/x.py", "calc/engine.py", "calc/errors.py"]
+        cases = {
+            "review calc/engine.py.": calc, "review calc/": calc, "review the `calc` folder": calc,
+            f"look at {self.repo.as_posix()}/calc/engine.py": calc, "look at calc/deep/x.py": ["calc/deep/x.py"],
+            "check top.py, please": ["top.py"], "what does ./top.py do?": ["top.py"], "read it's [odd].py": ["it's [odd].py"],
+            "the calc app": [], "stop.py or top.pyc": [], "read calc/.env": ["calc/.env", *calc], "see .env": [".env"],
+        }
+        for task, expected in cases.items():
+            with self.subTest(task=task):
+                self.assertEqual(self.seen(task)[0], expected)
+        self.assertEqual(self.seen("review engine.py", self.repo / "calc")[0], ["engine.py"])
+        self.assertEqual(self.git("status", "--porcelain", "-uall"), status)
+
+    def test_both_agents_are_told_which_new_files_are_missing(self):
+        (self.repo / "new.txt").write_bytes(b"x")
+        self.assertIn("new.txt", self.seen("look")[1])
+        self.assertIn("not in your copy", self.calls[-1][0][-1])
+        self.assertNotIn("not in your copy", (self.seen("look at new.txt"), self.calls[-1][0][-1])[1])
+
+    def test_a_patch_to_a_new_file_applies(self):
+        (self.repo / "new.txt").write_bytes(b"one\n")
+        self.act = lambda cwd: (cwd / "new.txt").write_bytes(b"one\ntwo\n")
+        data = json.loads(self.delegate("--write", "--json", "add a line to new.txt")[1])
+        self.git("apply", data["patch"])
+        self.assertEqual(((self.repo / "new.txt").read_bytes(), data["files"]), (b"one\ntwo\n", ["new.txt"]))
+
     def test_write_saves_a_patch_that_applies_to_the_project_as_it_was(self):
         (self.repo / "a.txt").write_bytes(b"two\n")
 

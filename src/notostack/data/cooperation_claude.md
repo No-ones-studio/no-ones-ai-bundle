@@ -6,7 +6,8 @@ first drafts of tests. Keep planning, hard debugging, security questions and the
 
 `notostack delegate --to hermes "TASK"` prints a report. With `--write` it also saves a patch, which nothing
 applies: read it, then `git apply` it. Hermes sees the repository, not this conversation, so name the goal, the
-files and what a good result looks like. A run takes up to 9 minutes: start the command in the background, with a 10
+files and what a good result looks like. Files that are new to git are in its copy only when the task names them or
+their folder (`src/`). A run takes up to 9 minutes: start the command in the background, with a 10
 minute timeout, and meanwhile work on a separate part that does not touch the same files. `notostack models` lists the
 models Hermes can use, with test results; `--model ID` picks one.
 `--shell` lets Hermes run any command unattended, so use it only when the user has said yes.

@@ -10,6 +10,7 @@ below never enter the project. ``--free`` lists the project for free models whil
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
 import sqlite3
@@ -228,11 +229,17 @@ def run_agent(command, project, prompt, log, seconds):
             "text": out.decode("utf-8", "replace")}
 
 
+# The last line of a `notostack delegate --to hermes` that worked, or its --json.
+HERMES_ANSWER = re.compile(r"hermes: [\w.:/-]+, \d+ tokens|\\\"cost_usd\\\": [\d.]+")
+
+
 def claude(project, prompt, log, seconds, model=None):
     found = run_agent(["claude", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits",
                        *(["--model", model] if model else []), "--allowedTools", *CLAUDE_TOOLS], project, prompt, log, seconds)
     result, subagents, delegated, denied = {}, [], 0, 0
-    for line in found.pop("text").splitlines():
+    text = found.pop("text")
+    answered = len(set(HERMES_ANSWER.findall(text)))
+    for line in text.splitlines():
         try:
             event = json.loads(line)
         except ValueError:
@@ -248,7 +255,7 @@ def claude(project, prompt, log, seconds, model=None):
                      "cache_read": use.get("cacheReadInputTokens", 0), "cache_write": use.get("cacheCreationInputTokens", 0),
                      "usd": round(use.get("costUSD", 0), 4)} for name, use in (result.get("modelUsage") or {}).items()}
     return {**found, "is_finished": found["exit"] == 0 and not result.get("is_error", True), "models": models,
-            "turns": result.get("num_turns"), "subagents": subagents, "delegated": delegated, "denied": denied,
+            "turns": result.get("num_turns"), "subagents": subagents, "delegated": delegated, "answered": answered, "denied": denied,
             "summary": result.get("result", "")}
 
 
@@ -381,7 +388,7 @@ def verdict(result):
         found["Hermes's subagents ran on notostack's models"] = all(
             str(model).startswith("notostack-helper") for model in result["agents"]["hermes"]["subagents"])
     if "handoff" in result:
-        found["Claude Code asked Hermes"] = result["agents"]["claude"]["delegated"] > 0
+        found["Claude Code got an answer from Hermes"] = result["agents"]["claude"]["answered"] > 0
         found["Hermes asked Claude Code"] = bool(CLAUDE_TIERS & set(result["ledger"]))
         found["the handoff was written and finished"] = bool(result["handoff"].get("score")) and not (
             result["handoff"]["score"]["failed"])
