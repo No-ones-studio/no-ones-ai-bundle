@@ -160,7 +160,7 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 | Sub-agents with their own context | Phase 1.x. CLI first in V1. | Deferred. | locked |
 | Symlinked shared rules | Generated copies are simpler for V1. | Deferred, after V1. | 2026-12-03, bh |
 | Codex or AGENTS.md shared-rules target | Only the Claude Code target was in V1. | Built after v0.9.7: `--agent codex` and `--agent hermes`. | 2026-12-03, bh; 2026-12-24, hh |
-| Pointing Codex or Hermes at the gateway | Codex needs the Responses API, the gateway key changes at every start, and their config files cannot be restored byte for byte with the standard library. | Not built. | 2026-12-24, hi |
+| Pointing Codex or Hermes at the gateway | Codex needs the Responses API, the gateway key changes at every start, and their config files cannot be restored byte for byte with the standard library. | Built for v0.11.0 without touching those files: a profile and a plugin of their own, and a key read at each start. | 2026-12-24, hi |
 | More gateways (OmniRoute, FreeLLMAPI, Bifrost, claude-code-router) and more local servers | Phase 1.x. | Deferred. | roadmap 1.x |
 | More code-navigation and memory tools (Graphify, Token Savior, Serena, claude-mem) | Phase 1.x. | Deferred. | roadmap 1.x |
 | ccusage integration | Phase 1.x. | Built after v0.9.7 as an optional part, for Codex CLI and Hermes only. | roadmap 1.x; 2026-12-24, hl |

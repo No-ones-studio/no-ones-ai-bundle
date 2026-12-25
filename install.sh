@@ -7,7 +7,7 @@ UV_VERSION=0.11.23
 UV_INSTALLER_URL=https://astral.sh/uv/0.11.23/install.sh
 UV_INSTALLER_SHA256=f2217f2fe451df47895a580143e2707b59c995186b47dfaa2e92b1aedf0dc764
 LOCAL_BIN="$HOME/.local/bin"
-RELEASE_TAG=v0.10.1
+RELEASE_TAG=v0.11.0
 RELEASE_URL="https://github.com/No-ones-studio/no-ones-ai-bundle/archive/refs/tags/$RELEASE_TAG.tar.gz"
 
 # Piped into sh, $0 is the shell, the current directory is not the source, and stdin is this script.

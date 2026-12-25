@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.11.0 - 2026-12-25, minor
 
 - New command `notostack keys`: a guided setup for free API keys (Z.ai, NVIDIA, OpenRouter, Google Gemini, Groq). It shows limits and what each provider does with prompts, stores the key, adds the model, and offers to allow the project and to send one test request.
 - Free models rotate: the gateway serves `notostack-free`, which passes each request to a free model that works and tries the next one when it fails. Failed models rest and are tried again later. `notostack keys --test` tries them all, and `notostack gateway status` shows how each did.
