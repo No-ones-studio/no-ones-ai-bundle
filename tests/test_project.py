@@ -37,7 +37,8 @@ class ProjectSandbox(Sandbox):
         return root
 
     def git(self, root, *args):
-        return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout
+        quiet = ("-c", "maintenance.auto=false", "-c", "gc.auto=0")  # else git works on in the background after a commit
+        return subprocess.run(["git", *quiet, "-C", str(root), *args], check=True, capture_output=True, text=True).stdout
 
     def do(self, *argv, code=0, **more):
         found, out, err = self.run_cli(*argv, **more)
