@@ -312,17 +312,17 @@ def _run_hermes(*args: str) -> str | None:
 
 
 def reload_hermes() -> str:
-    """After its files changed. Hermes 1.x serves all windows from one background process that keeps the old plugin for
-    ten minutes after the last window; it is stopped when nobody uses it. Returns what was done, or what is left to do."""
+    """After its files or settings changed. Hermes 1.x serves all windows from one background process that keeps the old
+    ones for ten minutes after the last window; it is stopped when nobody uses it. Returns what was done, or what is left to do."""
     try:
         service = _run_hermes("gateway", "service-status")
         if service is not None and json.loads(service).get("installed"):
-            return "run `hermes gateway restart`: until then Hermes uses the old plugin"
+            return "run `hermes gateway restart`: until then Hermes works as before"
         if service is not None and _run_hermes("gateway", "stop") is not None:  # refuses while a session works
-            return "Hermes loads the new plugin at its next start; its idle background process was stopped if there was one"
+            return "Hermes loads the change at its next start; its idle background process was stopped if there was one"
     except (AgentModelsError, ValueError, AttributeError):
         pass
-    return "close every open Hermes window and start Hermes again: until then it may run the old plugin"
+    return "close every open Hermes window and start Hermes again: until then it may work as before"
 
 
 def _set(key: str, value: str | None) -> None:

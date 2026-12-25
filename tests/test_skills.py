@@ -242,6 +242,11 @@ class HermesDefaultTests(ItemSandbox):
         with mock.patch("notostack.agent_models._hermes", with_its_default):
             self.assertIn(f"+{key}: false", self.install(*self.ONLY))
             self.assertEqual(self.config[key], "false")
+            self.config[key] = "true"
+            saved = self.home / agent_models.DEFAULT_FILENAME
+            saved.write_text(json.dumps({"set": "notostack-auto", "before": self.STOCK}), encoding="utf-8")
+            self.assertIn("close every open Hermes window", self.install(*self.ONLY), "an older install, only this changed")
+            self.assertEqual(self.config[key], "false")
             self.assertIn("nothing to change", self.install(*self.ONLY))
             self.config[key] = "true"  # by the user
             self.assertIn("nothing to change", self.install(*self.ONLY))
