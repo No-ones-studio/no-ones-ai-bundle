@@ -221,6 +221,12 @@ class WorkTests(unittest.TestCase):
         self.assertEqual((code, len(self.calls)), (1, 2))
         self.assertIn("NOT done", out)
 
+    def test_without_takeovers_and_a_check_the_agents_word_counts(self):
+        save(self.home, {"takeovers": 0})
+        self.plan = ["done"]
+        code, out, _ = self.start()
+        self.assertEqual((code, len(self.calls)), (0, 1), out)
+
     def test_claude_may_run_the_check_and_little_else(self):
         self.plan = ["done", "ok"]
         self.start("--check", self.check)

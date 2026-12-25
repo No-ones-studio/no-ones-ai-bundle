@@ -358,7 +358,7 @@ def run(args: argparse.Namespace, home: Path) -> int:
 
     is_done, turns = work(
         project, task, pick, check=args.check, turns=settings["takeovers"] + 1, seconds=settings["turn-seconds"],
-        is_alone=len(installed) == 1,
+        is_alone=len(installed) == 1 or settings["takeovers"] == 0,  # nobody comes to look over the result
         tell=lambda turn: print(_line(next(count), turn), file=sys.stderr, flush=True))
     if args.json:
         print(json.dumps({"is_done": is_done, "turns": [asdict(turn) for turn in turns]}, ensure_ascii=False))
