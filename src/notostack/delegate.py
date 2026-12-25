@@ -35,6 +35,7 @@ from notostack.gateway_key import PROJECT_ENV
 from notostack.gateway_resume import resume
 from notostack.ledger import LEDGER_FILENAME, LedgerTooNew, load_ledger, record, remaining, warn_stderr
 from notostack.manifest import ManifestError, read_manifest
+from notostack.secretstore import SecretsError
 from notostack.settings import FREE_ONLY, LOCAL_FIRST, LOCAL_ONLY, SettingsError, read
 
 DIRNAME = "delegate"
@@ -496,7 +497,8 @@ def run(args: argparse.Namespace, home: Path, clock: Callable[[], float]) -> int
             raise DelegateError("the working directory no longer exists")
         report = delegate(home, project, args.to, task, write=args.write, shell=args.shell, model=args.model,
                           timeout=args.timeout or read(home)["delegate-seconds"], clock=clock)
-    except (DelegateError, AdapterError, CatalogError, GatewayError, LedgerTooNew, ManifestError, SettingsError, OSError) as exc:
+    except (DelegateError, AdapterError, CatalogError, GatewayError, LedgerTooNew, ManifestError, SecretsError, SettingsError,
+            OSError) as exc:
         if args.json:
             print(json.dumps({"error": str(exc)}))
         print(f"error: {exc}", file=sys.stderr)

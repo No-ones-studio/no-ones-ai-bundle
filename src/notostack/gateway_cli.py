@@ -12,6 +12,7 @@ from notostack.gateway import PROFILES, GatewayError, model_health, start, statu
 from notostack.gateway_resume import choose_options, mark_stopped
 from notostack.manifest import ManifestError
 from notostack.secretstore import SecretsError, SecretStore, get_secret
+from notostack.settings import SettingsError
 
 FAILURE_EXIT_CODE = 1
 
@@ -66,6 +67,6 @@ def run(args: argparse.Namespace, home: Path, open_store: Callable[[Path], Secre
         print(f"gateway running on 127.0.0.1:{state.port} (pid {state.pid}), profile {profile}, "
               f"{len(rendered.config['model_list'])} models")
         return 0
-    except (GatewayError, CatalogError, SecretsError, ManifestError, OSError) as exc:
+    except (GatewayError, CatalogError, SecretsError, ManifestError, SettingsError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return FAILURE_EXIT_CODE

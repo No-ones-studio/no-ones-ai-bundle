@@ -17,6 +17,7 @@ from notostack.free_tier import allow_project
 from notostack.gateway import Status
 from notostack.ledger import load_ledger
 from notostack.manifest import OwnedBlock, update_manifest
+from notostack.secretstore import SecretsError
 from test_setup import Sandbox
 
 SEPARATE_HERMES = delegate._separate_hermes
@@ -280,6 +281,12 @@ class AgentTests(DelegateSandbox):
         models = load_ledger(self.home / "ledger.json").models
         self.assertEqual({name: (use.requests, use.tokens) for name, use in models.items()},
                          {"fre": (1, 0), "other": (3, 9)})
+
+    def test_a_key_that_cannot_be_read_is_an_error_message(self):
+        with mock.patch("notostack.delegate.pick_gateway_model", side_effect=SecretsError("no passphrase")):
+            code, _, err = self.delegate("task")
+        self.assertEqual(code, 1)
+        self.assertIn("no passphrase", err)
 
     def test_a_named_gateway_model_goes_through_the_gateway(self):
         self.use_gateway(FREE, LOCAL)

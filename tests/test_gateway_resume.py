@@ -90,6 +90,14 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual(gateway_resume.choose_options(self.home, None, 9393), ("pc", 9393))
         self.assertEqual(gateway_resume.choose_options(self.home, "laptop", None), ("laptop", None))
 
+    def test_a_settings_file_with_a_mistake_is_an_error_message(self):
+        (self.home / "settings.json").write_text('{"lead": 3}', encoding="utf-8")
+        self.assertEqual(self.cli("start"), 1)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            self.assertEqual(gateway_key.main(["--home", str(self.home)]), 1)
+        self.assertIn("lead must be", err.getvalue())
+
     def test_without_an_installed_gateway_nothing_starts(self):
         gateway.uninstall(self.home)
         self.assertFalse(gateway_resume.resume(self.home).running)
