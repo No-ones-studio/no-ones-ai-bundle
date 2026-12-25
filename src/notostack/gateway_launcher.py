@@ -62,10 +62,10 @@ ANSWER_SECONDS = 180  # a rotating model that has not begun to answer by then ha
 class Rotation:
     """Which free models work, and which one a conversation gets.
 
-    A conversation keeps its model until that fails, so the provider's prompt cache helps and the style stays. A new
-    one goes to the provider with the fewest conversations at the moment, so tasks that run side by side use
-    different providers and their limits. ``facts`` says for each model who provides it and how it did in the last
-    check (free_models.py): the better one comes first, then the faster one."""
+    A conversation keeps its model until that fails, so the provider's prompt cache helps and the style stays, or until
+    a clearly better one is there. ``facts`` says for each model who provides it and how it did in the last check
+    (free_models.py). A new conversation gets the best score, and among equal ones the provider with the fewest
+    conversations at the moment, so tasks that run side by side use different providers and their limits."""
 
     def __init__(self, ids, path, clock=time.time, facts=None, rest_seconds=REST_SECONDS[0], is_spread=True):
         self._rests = [rest_seconds * seconds // REST_SECONDS[0] for seconds in REST_SECONDS]
@@ -81,17 +81,23 @@ class Rotation:
     def _provider(self, model_id):
         return self._facts.get(model_id, {}).get("provider") or model_id
 
+    def _score(self, model_id):
+        return self._facts.get(model_id, {}).get("score", 0)
+
     def order(self, talk=None):
         """Every model in the order to try; those that rest come last, the first to wake up first."""
         now = self._clock()
-        busy = Counter(self._provider(model_id) for other, (model_id, last) in self._talks.items()
-                       if self._is_spread and other != talk and now - last < TALK_SECONDS)
+        used = [model_id for other, (model_id, last) in self._talks.items()
+                if self._is_spread and other != talk and now - last < TALK_SECONDS]
+        busy, taken = Counter(map(self._provider, used)), Counter(used)
         mine = self._talks.get(talk, (None, 0))[0]
+        if self._score(mine) < max((self._score(i) for i in self._ids if not self.rests(i)), default=0) - 1:
+            mine = None  # it got a weak model while the good ones rested
 
         def place(model_id):
             facts = self._facts.get(model_id, {})
-            return (self._retry_at(model_id) if self.rests(model_id) else 0, model_id != mine, busy[self._provider(model_id)],
-                    -facts.get("score", 0), facts.get("seconds", 0), model_id != self._current)
+            return (self._retry_at(model_id) if self.rests(model_id) else 0, model_id != mine,
+                    -self._score(model_id), busy[self._provider(model_id)], taken[model_id], facts.get("seconds", 0), model_id != self._current)
 
         return sorted(self._ids, key=place)
 

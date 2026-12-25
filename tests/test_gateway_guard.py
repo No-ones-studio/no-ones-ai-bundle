@@ -256,6 +256,19 @@ class RotationTests(unittest.TestCase):
             rotation.take("one", first)
             self.assertEqual([first, rotation.order("two")[0]], expected)
 
+    def test_a_weak_model_leads_only_while_the_good_ones_rest(self):
+        facts = {"good": {"provider": "n", "score": 5}, "fine": {"provider": "n", "score": 5}, "weak": {"provider": "z", "score": 3}}
+        now = [0]
+        rotation = Rotation(["weak", "good", "fine"], os.devnull + "/none", lambda: now[0], facts)
+        rotation.take("helper", "good")
+        self.assertEqual(rotation.order("lead"), ["fine", "good", "weak"], "a busy provider is no reason for a weaker model")
+        with redirect_stderr(io.StringIO()):
+            rotation.note("good", 500), rotation.note("fine", 500)
+        self.assertEqual(rotation.order("lead")[0], "weak")
+        rotation.take("lead", "weak")
+        now[0] = 301
+        self.assertNotEqual(rotation.order("lead")[0], "weak")
+
     def test_the_rest_after_a_failure_follows_the_setting(self):
         rotation = Rotation(["a"], os.devnull + "/none", lambda: 0, rest_seconds=10)
         with redirect_stderr(io.StringIO()):
