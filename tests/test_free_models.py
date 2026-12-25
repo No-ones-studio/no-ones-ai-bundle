@@ -1,5 +1,7 @@
 import json
+import socket
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -94,6 +96,29 @@ class CheckTests(unittest.TestCase):
         self.assertFalse(is_due(self.home, providers, {"one"}, 1001.0))
         self.assertTrue(is_due(self.home, providers, {"one", "two"}, 1001.0))
         self.assertTrue(is_due(self.home, providers, {"one"}, 1000.0 + 8 * 86400))
+
+    def test_an_answer_that_breaks_off_is_no_answer(self):
+        server = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(server.close)
+
+        def serve():
+            for _ in range(2):
+                connection, _ = server.accept()
+                with connection:
+                    connection.recv(65536)
+                    connection.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n{\"da")
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        port = server.getsockname()[1]
+        with mock.patch("notostack.free_models.urlsplit", lambda url: mock.Mock(scheme="https")):
+            self.assertEqual(free_models.fetch(f"http://127.0.0.1:{port}/", "k", {}, 5), (0, None))
+        self.assertEqual(free_models.test_local(port, "m").status, 0)
+        thread.join()
+
+    def test_a_number_without_end_is_a_wrong_answer(self):
+        call = {"function": {"name": "save_answers", "arguments": '{"numbers": [1e999]}'}}
+        self.assertEqual(free_models._answer({"choices": [{"message": {"tool_calls": [call]}}]}), (False, 0))
 
     def test_only_https_is_used(self):
         with mock.patch("urllib.request.build_opener", side_effect=AssertionError):

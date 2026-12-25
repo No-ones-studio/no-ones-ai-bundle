@@ -4,6 +4,7 @@ The profile and the port of the local models come from the config of the last st
 mark, and the gateway then stays stopped until `notostack gateway start`.
 """
 
+import http.client
 import json
 import sys
 import urllib.request
@@ -57,7 +58,7 @@ def local_models(port: int) -> list[str]:
     try:
         with opener.open(f"http://{HOST}:{port}/v1/models", timeout=PROBE_TIMEOUT_SECONDS) as answer:
             return [str(model["id"]) for model in json.load(answer)["data"]]
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):  # the last one: it speaks no HTTP
         return []
 
 

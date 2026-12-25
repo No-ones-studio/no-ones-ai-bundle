@@ -5,13 +5,14 @@ import io
 import json
 import os
 import signal
+import socket
 import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 
-from notostack import agent_models, gateway, gateway_resume
+from notostack import agent_models, gateway, gateway_key, gateway_resume
 from notostack.cli import Context, main
 from notostack.gateway import GatewayError, gateway_dir, status
 from test_gateway import NOW, POSIX_ONLY, LifecycleTests
@@ -138,6 +139,21 @@ class OptionTests(unittest.TestCase):
         with mock.patch.dict(gateway_resume.LOCAL_PORTS, ports), \
                 mock.patch("notostack.gateway_resume.PROBE_TIMEOUT_SECONDS", 0.5):
             self.assertEqual(gateway_resume.find_options(), ("pc", server.server_port))
+
+    def test_a_program_that_speaks_no_http_serves_no_models(self):
+        server = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(server.close)
+
+        def serve():
+            connection, _ = server.accept()
+            with connection:
+                connection.recv(65536)
+                connection.sendall(b"SSH-2.0-other\r\n")
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        self.assertEqual(gateway_resume.local_models(server.getsockname()[1]), [])
+        thread.join()
 
     def test_an_agent_waits_longer_for_its_key_than_a_start_may_take(self):
         self.assertGreater(agent_models.KEY_TIMEOUT_SECONDS, gateway_resume.RESUME_TIMEOUT_SECONDS)
