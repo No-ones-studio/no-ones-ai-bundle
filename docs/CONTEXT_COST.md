@@ -67,7 +67,7 @@ Four pairs of interactive sessions with Claude Code 2.1.357 on Linux, one sessio
 - A background shell command on its own does not count as a running agent, so it does not stop the move.
 - The notes are not committed. They show up as untracked files in the repository.
 - Both plugins use Claude Code's early-access function hooks. An update to Claude Code can break them.
-- Proven on Linux with Claude Code 2.1.357 in the terminal: the whole sequence with a shortened timer against a fake local API, and a real install and uninstall in a throwaway home. The context-size option was run the same way on 2026-12-24 (on, off, with a draft open, and with `claude -p`). The measured test above ran the real 50-minute timer four times against the real service. It also ran in the desktop app on Linux, where the note's path was lost when the app stopped the idle session (fixed in `handoff-move` 0.2.1), and on Windows with the fake API. Not tested on macOS.
+- Proven on Linux with Claude Code 2.1.357 in the terminal: the whole sequence with a shortened timer against a fake local API, and a real install and uninstall in a throwaway home. The context-size option was run the same way on 2026-12-24 (on, off, with a draft open, and with `claude -p`). The measured test above ran the real 50-minute timer four times against the real service. It also ran in the desktop app on Linux, where the note's path was lost when the app stopped the idle session (fixed in `handoff-move` 0.2.1 and passed there afterwards), and on Windows and macOS with the fake API.
 
 ## The code graph is an option per repository
 
