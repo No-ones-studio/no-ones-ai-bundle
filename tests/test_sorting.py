@@ -56,7 +56,7 @@ class SortingSandbox(Sandbox):
 
 class SortingTests(SortingSandbox):
     def test_claude_gets_the_command_only_for_work_that_can_be_handed_over(self):
-        self.assertIn("notostack delegate --to hermes --write", self.respond())
+        self.assertIn("notostack delegate --to hermes --apply", self.respond())
         self.assertIn(WORK, self.asked[0])
         self.assertIn("delegate", self.respond(answer="Is it KEEP? No: the files are named.\n**HAND**"))
         self.assertIsNone(self.respond(answer="KEEP"))

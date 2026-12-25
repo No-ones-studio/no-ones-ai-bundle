@@ -2,7 +2,7 @@
 
 The other agent works in a throwaway git worktree that holds the project's tracked files as they are now, uncommitted
 changes included, and the files new to git that the task names. The caller gets its report and, with ``--write``, a patch file. Nothing in the project
-changes: applying the patch is the caller's step. An agent that was itself started here cannot hand work on.
+changes, unless the caller asks for that with ``--apply``. An agent that was itself started here cannot hand work on.
 """
 
 import argparse
@@ -548,6 +548,37 @@ def delegate(
                     warn_stderr(f"the temporary copy {worktree} was not removed: {exc}")
 
 
+def apply_patch(project: Path, patch: Path) -> str | None:
+    """Put the changes into the project's files: all of them, or none when one does not fit. Returns why not."""
+    root = Path(os.fsdecode(_git(project, "rev-parse", "--show-toplevel")).strip())
+    try:
+        _git(root, "apply", str(patch))
+    except DelegateError as exc:
+        return str(exc)
+    return None
+
+
+def _apply(home: Path, project: Path, report: Report) -> tuple[bool, str]:
+    """Whether the changes are in the files and the check does not fail, and what to tell the caller."""
+    from notostack.project import ProjectError, saved_check  # imported here: these modules import this one
+    from notostack.work import run_check
+
+    files = f"{len(report.files)} files: {', '.join(report.files[:20])}"
+    problem = apply_patch(project, report.patch)
+    if problem:
+        return False, (f"NOT applied, because the files changed meanwhile: {problem}\nThe changes to {files}\nare in "
+                       f"{shlex.quote(str(report.patch))}")
+    report.patch.unlink(missing_ok=True)
+    try:
+        check = saved_check(home, project)
+    except ProjectError as exc:
+        return False, f"applied to {files}\nno check was run: {exc}"
+    if check is None:
+        return True, f"applied to {files}\nno check is saved for this project, so run its tests"
+    is_good, output = run_check(check, project)
+    return is_good, f"applied to {files}\nthe check `{check}` " + ("succeeds" if is_good else f"FAILS and ends with:\n{output}")
+
+
 def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     parser = subcommands.add_parser("delegate", help="hand one task to the other agent, Claude Code or Hermes")
     parser.add_argument("--to", required=True, choices=PEERS, help="the agent that does the work")
@@ -558,6 +589,8 @@ def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser
     )
     parser.add_argument("--model", help=f"the model to use (default: {CLAUDE_MODEL}; for Hermes, a gateway model "
                                         "with budget left, else Hermes's own default)")
+    parser.add_argument("--apply", action="store_true",
+                        help="like --write, and put the changes into your files, then run the check saved by `notostack add`")
     parser.add_argument("--timeout", type=float, metavar="SECONDS", help="default: the setting delegate-seconds")
     parser.add_argument("--json", action="store_true", help="print machine-readable output")
     parser.add_argument("task", help="the task text, or - to read it from stdin")
@@ -570,6 +603,7 @@ def run(args: argparse.Namespace, home: Path, clock: Callable[[], float]) -> int
         else "the task is empty" if not task.strip()
         else f"the task is longer than {MAX_TASK_CHARS} characters; name files instead" if len(task) > MAX_TASK_CHARS
         else "--shell is for Hermes only" if args.shell and args.to != HERMES
+        else "--json does not go with --apply" if args.json and args.apply
         else "--timeout must be more than 0" if args.timeout is not None and not args.timeout > 0
         else None
     )
@@ -580,7 +614,7 @@ def run(args: argparse.Namespace, home: Path, clock: Callable[[], float]) -> int
     try:
         if project is None:
             raise DelegateError("the working directory no longer exists")
-        report = delegate(home, project, args.to, task, write=args.write, shell=args.shell, model=args.model,
+        report = delegate(home, project, args.to, task, write=args.write or args.apply, shell=args.shell, model=args.model,
                           timeout=args.timeout or read(home)["delegate-seconds"], clock=clock)
     except (DelegateError, AdapterError, CatalogError, GatewayError, LedgerTooNew, ManifestError, SecretsError, SettingsError,
             OSError) as exc:
@@ -599,11 +633,18 @@ def run(args: argparse.Namespace, home: Path, clock: Callable[[], float]) -> int
         }, ensure_ascii=False))
         return 0
     print(text)
-    if report.patch:
+    is_good = True
+    if report.patch and args.apply:
+        try:
+            is_good, said = _apply(home, project, report)
+        except (DelegateError, OSError) as exc:
+            is_good, said = False, f"error: {exc}"
+        print(f"\n{said}")
+    elif report.patch:
         print(f"\nchanged {len(report.files)} files: {', '.join(report.files[:20])}\nnot applied. Read it, then from the "
               f"repository's top directory: git apply {shlex.quote(str(report.patch))}")
-    elif args.write:
+    elif args.write or args.apply:
         print(f"\n{NO_CHANGE}")
     print(f"{args.to}: {report.model}, {report.tokens} tokens"
           + (f", ${report.cost_usd:.4f} (list-price estimate)" if report.cost_usd > 0 else ""), file=sys.stderr)
-    return 0
+    return 0 if is_good else FAILURE_EXIT_CODE
