@@ -224,7 +224,7 @@ The block for Codex and Hermes offers the code graph and, only when your catalog
 notostack install --only agent-models
 ```
 
-adds the gateway's `local` and `free` models to Codex CLI and Hermes, in files of its own that `uninstall` deletes, and starts the gateway (or restarts one that does not know every model). Codex keeps its default, and its `config.toml` is not opened. A Hermes that has no provider yet, as after its own install, gets these models as its default: notostack sets `model.provider` and `model.default` with `hermes config`, and `uninstall` puts back what was there, unless you changed it since. A provider you chose stays.
+adds the gateway's `local` and `free` models to Codex CLI and Hermes, in files of its own that `uninstall` deletes, and starts the gateway (or restarts one that runs older code or other models). Codex keeps its default, and its `config.toml` is not opened. A Hermes that has no provider yet, as after its own install, gets these models as its default: notostack sets `model.provider` and `model.default` with `hermes config`, and `uninstall` puts back what was there, unless you changed it since. A provider you chose stays.
 
 | Agent | Command |
 |---|---|
@@ -236,7 +236,7 @@ adds the gateway's `local` and `free` models to Codex CLI and Hermes, in files o
 - **`notostack-free` stands for whichever free model works** (see "Rotation"). Naming one model with `-m` uses that model only.
 - Run the command again after you change `models.json`.
 - **Free models stay limited to the projects you listed** in `free_tier.json`. The agents hold no key. They ask notostack for it at each start, and in a project that is not listed they get a key that opens only the local models. The gateway enforces this. It is a guard against mistakes, not against a program that sets out to read the main key's file as your user.
-- **After a reboot** the first Codex CLI or Hermes session, or handed-over task, starts the gateway, with the profile and port of the last start (about 10 seconds). After `notostack gateway stop` it stays stopped until `notostack gateway start`.
+- **After a reboot** the first Codex CLI or Hermes session, or handed-over task, starts the gateway, with the profile and port of the last start (about 10 seconds). After `notostack gateway stop` it stays stopped, also by `install`, until `notostack gateway start`.
 - **After a gateway restart** the keys are new: restart an open Hermes 0.19 session; Hermes 1.x asks again for a new session. Codex asks again by itself when a key is refused, by its docs; that was not tested.
 - **Usage** of these sessions is not in the ledger, so the limits in `models.json` do not hold them back. The provider's own limits do.
 - An agent sends far more than `notostack run`: about 10,000 tokens with its first message, and a request for every step. Small free tiers run out fast.

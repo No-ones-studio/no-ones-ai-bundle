@@ -21,7 +21,7 @@ from notostack.consent import has_consent, is_accepted_answer, license_lines
 from notostack.delegate import DIRNAME as DELEGATE_DIRNAME
 from notostack.doctor import render_text, run_checks
 from notostack.gateway import GatewayError
-from notostack.gateway_resume import bring_up
+from notostack.gateway_resume import bring_up, is_outdated
 from notostack.hook_log import LOCK_FILENAME, LOG_FILENAME, ROTATED_FILENAME
 from notostack.ledger import LEDGER_FILENAME
 from notostack.manifest import LOCK_SUFFIX, Manifest, ManifestError, read_manifest
@@ -485,9 +485,9 @@ def _apply(
     return any([bool(items), *[installers[name](ctx, accepted, interactive) for name in optional]])
 
 
-def _wants_gateway(home: Path, wanted: frozenset[str], optional: list[str]) -> bool:
+def _starts_gateway(home: Path, wanted: frozenset[str], optional: list[str]) -> bool:
     return gateway.is_supported() and bool(wanted & {GATEWAY_ITEM, MODELS_ITEM}) and (
-        GATEWAY_ITEM in optional or gateway.is_installed(home))
+        GATEWAY_ITEM in optional or is_outdated(home))
 
 
 def _bring_up_gateway(ctx: "Context") -> None:
@@ -497,7 +497,7 @@ def _bring_up_gateway(ctx: "Context") -> None:
     except HANDLED_ERRORS as exc:
         print(f"warning: the gateway was not started: {exc}\nStart it with `notostack gateway start`", file=sys.stderr)
     else:
-        print(f"applied: {done}" if done else "gateway: runs with every model, or has none to serve")
+        print(f"applied: {done}" if done else "gateway: runs with the current models, or has none to serve")
 
 
 def _print_doctor(ctx: "Context") -> None:
@@ -533,8 +533,9 @@ def run_install(args: argparse.Namespace, ctx: "Context") -> int:
         _show_items(planned, items)
         licensed = frozenset(item for item, tool in LICENSED_ITEMS.items() if asks or tool in accepted)
         optional = _report_optional(ctx, licensed, wanted, agents)
-        if (items or optional) and _wants_gateway(home, wanted, optional):
-            print("gateway: will be started, or restarted if it does not know every model")
+        starts_gateway = _starts_gateway(home, wanted, optional)
+        if starts_gateway:
+            print("gateway: will be started, or restarted to load new code or models")
         if items or optional:
             print(f"manifest: {home / MANIFEST_FILENAME} records these changes (used by uninstall)")
         if args.dry_run:
@@ -542,11 +543,11 @@ def run_install(args: argparse.Namespace, ctx: "Context") -> int:
                 _preview_license(ctx, home, LICENSED_ITEMS[item])
             print("dry run: nothing was written")
             return 0
-        if not items and not optional:
+        if not items and not optional and not starts_gateway:
             print("nothing to change")
             return 0
-        is_applied = (args.yes or _approved(ctx, APPLY_PROMPT)) and _apply(
-            ctx, items, optional, accepted, interactive, agents)
+        is_applied = (args.yes or _approved(ctx, APPLY_PROMPT)) and (
+            _apply(ctx, items, optional, accepted, interactive, agents) or starts_gateway)
     except EOFError:
         is_applied = False
     except HANDLED_ERRORS as exc:
@@ -555,7 +556,7 @@ def run_install(args: argparse.Namespace, ctx: "Context") -> int:
     if not is_applied:
         print("nothing was applied", file=sys.stderr)
         return FAILURE_EXIT_CODE
-    if _wants_gateway(home, wanted, []):
+    if starts_gateway:
         _bring_up_gateway(ctx)
     _print_doctor(ctx)
     return 0

@@ -69,7 +69,7 @@ class HermesPluginTests(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         os.environ.pop("NOTOSTACK_GATEWAY_KEY", None)
-        exec(compile(hermes_plugin(Path("/h"), [model("big", "local")], "/py"), "plugin", "exec"), {})
+        exec(compile(hermes_plugin(Path("/h"), [model("big", "local", 65536)], "/py"), "plugin", "exec"), {})
         return registered[0]
 
     class OldProfile:
@@ -85,6 +85,11 @@ class HermesPluginTests(unittest.TestCase):
         self.assertEqual(self.asked, [])
         self.assertNotIn("NOTOSTACK_GATEWAY_KEY", os.environ)
         self.assertEqual(plugin.resolve_api_key_secret(), ("key for /work/a", "notostack"))
+
+    def test_hermes_is_told_the_window_of_each_model(self):
+        plugin = self.load(self.NewProfile)
+        self.assertEqual((plugin.get_model_context_length("big"), plugin.get_model_context_length("x")),
+                         (65536, None))
 
     def test_a_session_without_a_known_project_gets_the_key_of_no_project(self):
         self.assertEqual(self.load(self.NewProfile).resolve_api_key_secret()[0], f"key for {os.path.abspath(os.sep)}")
@@ -135,11 +140,12 @@ class AgentModelsItemTests(ItemSandbox):
         self.assertEqual(self.snapshot(), before)
 
     def test_an_installed_gateway_is_started_and_a_failure_keeps_the_rest(self):
-        with mock.patch("notostack.setup_cli.gateway.is_installed", lambda home: True), \
+        with mock.patch("notostack.setup_cli.is_outdated", lambda home: True), \
                 mock.patch("notostack.setup_cli.bring_up", return_value="started the gateway") as bring_up:
             self.assertIn("will be started", self.run_cli("install", "--dry-run", *self.ONLY)[1])
             bring_up.assert_not_called()
-            self.assertIn("applied: started the gateway", self.install(*self.ONLY))
+            for _ in range(2):  # the second time only the gateway is outdated
+                self.assertIn("applied: started the gateway", self.install(*self.ONLY))
             self.uninstall()
             bring_up.side_effect = GatewayError("port 4000 is in use")
             code, _, err = self.run_cli("install", "--yes", *self.ONLY)

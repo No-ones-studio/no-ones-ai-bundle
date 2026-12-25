@@ -22,9 +22,9 @@ from notostack.gateway import (
     Status,
     gateway_dir,
     is_installed,
-    key_for,
+    fingerprint,
     render_config,
-    served_models,
+    running_fingerprint,
     start,
     status,
     stop,
@@ -49,15 +49,14 @@ def mark_stopped(home: Path, is_stopped: bool) -> None:
         mark.touch()
 
 
-def _get_models(port: int, key: str = "none") -> list[str]:
-    """The model ids a server on this machine lists; empty when none answers."""
-    request = urllib.request.Request(f"http://{HOST}:{port}/v1/models", headers={"Authorization": f"Bearer {key}"})
+def _has_models(port: int) -> bool:
+    """Whether a model server answers on this port of this machine."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(request, timeout=PROBE_TIMEOUT_SECONDS) as answer:
-            return [str(entry["id"]) for entry in json.load(answer)["data"] or ()]
+        with opener.open(f"http://{HOST}:{port}/v1/models", timeout=PROBE_TIMEOUT_SECONDS) as answer:
+            return bool(json.load(answer)["data"])
     except (OSError, ValueError, KeyError, TypeError):
-        return []
+        return False
 
 
 def last_options(home: Path) -> tuple[str, int] | None:
@@ -75,7 +74,7 @@ def last_options(home: Path) -> tuple[str, int] | None:
 
 def find_options() -> tuple[str, int]:
     """The profile whose program answers at its default port, else the default profile."""
-    found = next((name for name in PROFILES if _get_models(LOCAL_PORTS[name])), PROFILES[0])
+    found = next((name for name in PROFILES if _has_models(LOCAL_PORTS[name])), PROFILES[0])
     return found, LOCAL_PORTS[found]
 
 
@@ -113,23 +112,24 @@ def resume(home: Path, open_secrets: OpenStore = _open_quietly) -> Status:
         return _start(home, open_secrets)
 
 
-def bring_up(home: Path, open_secrets: OpenStore) -> str | None:
-    """After an install: start the gateway, or restart one that does not know a model of the catalog yet. Returns what
-    it did, or None."""
-    if not is_installed(home):
-        return None
+def is_outdated(home: Path) -> bool:
+    """Whether an installed gateway with models to serve does not run, or runs older code or other models. Never for one
+    the user stopped."""
+    if not is_installed(home) or (gateway_dir(home) / STOPPED_FILENAME).exists():
+        return False
     catalog, stored = load_models(home), {entry.name for entry in read_manifest(home).secrets}
-    wanted = {model["id"] for model in served_models(catalog, render_config(catalog, PROFILES[0], stored))}
-    if not wanted:
+    profile, local_port = choose_options(home, None, None)
+    rendered = render_config(catalog, profile, stored, local_port)
+    if not rendered.config["model_list"]:
+        return False
+    return not status(home).running or running_fingerprint(home) != fingerprint(home, catalog, rendered)
+
+
+def bring_up(home: Path, open_secrets: OpenStore) -> str | None:
+    """After an install: start or restart a gateway that is outdated. Returns what it did, or None."""
+    if not is_outdated(home):
         return None
     with file_lock(gateway_dir(home) / LOCK_FILENAME, RESUME_TIMEOUT_SECONDS):
-        state = status(home)
-        if state.running:
-            key, is_still_ours = key_for(home, HOST, state.port)
-            if not is_still_ours() or wanted <= set(_get_models(state.port, key)):
-                return None
-            stop(home)
-        mark_stopped(home, False)
+        was_running = stop(home)
         fresh = _start(home, open_secrets)
-    return f"{'restarted' if state.running else 'started'} the gateway on {HOST}:{fresh.port} (pid {fresh.pid})"
-
+    return f"{'restarted' if was_running else 'started'} the gateway on {HOST}:{fresh.port} (pid {fresh.pid})"

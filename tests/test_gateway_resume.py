@@ -76,6 +76,7 @@ class ResumeTests(unittest.TestCase):
         self.cli("start")
         self.cli("stop")
         self.assertFalse(gateway_resume.resume(self.home).running)
+        self.assertIsNone(gateway_resume.bring_up(self.home, no_secrets))
         self.cli("start")
         self.reboot()
         self.assertTrue(gateway_resume.resume(self.home).running)
@@ -94,12 +95,17 @@ class ResumeTests(unittest.TestCase):
         self.assertIsNone(gateway_resume.bring_up(self.home, no_secrets))
         self.assertFalse(gateway_dir(self.home).exists())
 
-    def test_an_install_starts_it_then_restarts_it_only_for_a_new_model(self):
+    def test_an_install_starts_it_then_restarts_it_only_when_it_would_behave_differently(self):
         with mock.patch("notostack.gateway_resume.find_options", return_value=("pc", 8080)):
             self.assertIn("started the gateway", gateway_resume.bring_up(self.home, no_secrets))
-        with mock.patch("notostack.gateway_resume._get_models", return_value=["qwen", "notostack-auto"]):
+        self.assertIsNone(gateway_resume.bring_up(self.home, no_secrets))
+        for models in ((LOCAL, OTHER), ({**LOCAL, "context_tokens": 131072}, OTHER)):
+            self.catalog(*models)
+            self.assertIn("restarted the gateway", gateway_resume.bring_up(self.home, no_secrets))
             self.assertIsNone(gateway_resume.bring_up(self.home, no_secrets))
-            self.catalog(LOCAL, OTHER)
+        newer = self.home / "launcher.py"
+        newer.write_bytes(gateway.LAUNCHER.read_bytes() + b"# newer\n")
+        with mock.patch("notostack.gateway.LAUNCHER", newer):
             self.assertIn("restarted the gateway", gateway_resume.bring_up(self.home, no_secrets))
         self.assertEqual(gateway_resume.last_options(self.home), ("pc", 8080))
 

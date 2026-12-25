@@ -85,6 +85,7 @@ def codex_profile(home: Path, model: Model, python: str) -> str:
 def hermes_plugin(home: Path, models: Sequence[Model], python: str) -> str:
     model, names = models[0], "".join(f"{_text(m.id)}, " for m in models)
     command = ", ".join(map(_text, _key_command(home, python)))
+    windows = json.dumps({m.id: m.context_tokens for m in models if m.context_tokens}, ensure_ascii=False)
     return f'''# hermes chat --provider {PROVIDER} -m MODEL
 import os
 import subprocess
@@ -104,6 +105,9 @@ def gateway_key(cwd):
         return ""
 
 
+WINDOWS = {windows}
+
+
 class Gateway(ProviderProfile):
     def resolve_api_key_secret(self):
         # Hermes 1.x serves every project from one process, so its own directory says nothing about the session.
@@ -113,6 +117,10 @@ class Gateway(ProviderProfile):
         except Exception:
             cwd = ""
         return gateway_key(cwd or NO_PROJECT), "{PROVIDER}"
+
+    def get_model_context_length(self, model):
+        # Else Hermes takes the window of whatever the gateway lists: outside listed projects, a local model's.
+        return WINDOWS.get(model)
 
 
 NO_PROJECT = os.path.abspath(os.sep)

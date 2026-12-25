@@ -8,6 +8,7 @@ process (pid and start time) is still alive. Subscription OAuth never goes throu
 Claude tiers are refused in the config.
 """
 
+import hashlib
 import json
 import os
 import platform
@@ -334,6 +335,31 @@ def served_models(catalog: Sequence[Model], rendered: GatewayConfig) -> list[dic
     ]
 
 
+def guard_settings(home: Path, catalog: Sequence[Model], rendered: GatewayConfig) -> dict:
+    """What gateway_launcher.Guard is told, except the local key."""
+    models = served_models(catalog, rendered)
+    served = {model["id"] for model in models}
+    return {
+        "models": models, "rotating": ROTATING_MODEL, "state": str(gateway_dir(home) / ROTATION_FILENAME),
+        "rotate": [m.id for m in _agent_sized(catalog, FREE_TIER) if m.id in served],
+        "auto": AUTO_MODEL, "auto_local": [m.id for m in _agent_sized(catalog, LOCAL_TIER) if m.id in served],
+    }
+
+
+def fingerprint(home: Path, catalog: Sequence[Model], rendered: GatewayConfig) -> str:
+    """Changes when a gateway started now would behave differently: its code, its models or its settings."""
+    settings = json.dumps([rendered.config, guard_settings(home, catalog, rendered)], sort_keys=True)
+    return hashlib.sha256(LAUNCHER.read_bytes() + settings.encode("utf-8")).hexdigest()
+
+
+def running_fingerprint(home: Path) -> str | None:
+    """The fingerprint of the gateway that was started last; None for one started before v0.12.0."""
+    try:
+        return json.loads((gateway_dir(home) / PID_FILENAME).read_text(encoding="utf-8")).get("fingerprint")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def scrubbed_env(home: Path, master_key: str, secret_values: Mapping[str, str]) -> dict[str, str]:
     """Only what the proxy needs. HOME points at the gateway dir, so nothing is read from the user's home."""
     base = str(gateway_dir(home))
@@ -558,19 +584,14 @@ def start(
         atomic_write_text(base / CONFIG_FILENAME, json.dumps(rendered.config, indent=2) + "\n")
         key = "sk-" + secrets.token_hex(32)
         local_key = "sk-" + secrets.token_hex(32)
-        models = served_models(catalog, rendered)
-        served = {model["id"] for model in models}
-        guard = {
-            "local_key": local_key, "models": models, "rotating": ROTATING_MODEL, "state": str(base / ROTATION_FILENAME),
-            "rotate": [m.id for m in _agent_sized(catalog, FREE_TIER) if m.id in served],
-            "auto": AUTO_MODEL, "auto_local": [m.id for m in _agent_sized(catalog, LOCAL_TIER) if m.id in served],
-        }
+        guard = {"local_key": local_key, **guard_settings(home, catalog, rendered)}
         process = _spawn(home, listener, {**scrubbed_env(home, key, values), GUARD_ENV: json.dumps(guard)})
     # Our copy of the socket is closed now: only the launcher holds the port.
     _CHILDREN[process.pid] = process
     record = _Record(process.pid, port, process_start(process.pid))
     with _open_private(base / PID_FILENAME) as handle:  # state before key: a key never exists without it
-        json.dump({"pid": record.pid, "port": record.port, "started": record.started}, handle)
+        json.dump({"pid": record.pid, "port": record.port, "started": record.started,
+                   "fingerprint": fingerprint(home, catalog, rendered)}, handle)
     for name, value in ((LOCAL_KEY_FILENAME, local_key), (KEY_FILENAME, key)):
         with _open_private(base / name) as handle:
             handle.write(value)

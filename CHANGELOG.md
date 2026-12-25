@@ -7,6 +7,7 @@
 - New install items `ponytail` and `caveman` for Claude Code and Hermes, and `handoff-skill` for Hermes. Each is pinned to a commit and asks for its license. A plugin that is installed but switched off is switched on.
 - The menu preselects these, `cooperate` and `agent-models` when the agents and the gateway are there. A plain `--yes` still adds none of them.
 - The gateway starts at the end of an install and by itself after a reboot, when Codex CLI, Hermes or a handed-over task needs it. It stays stopped after `notostack gateway stop`.
+- Hermes is told the context window of each gateway model. Before, using it in a folder that is not listed for free models could make it take the window of a small local model for `notostack-free`, everywhere.
 - `notostack gateway start` without `--profile` uses the profile and port of the last start.
 - `notostack delegate --to hermes` takes a free model first in projects listed for them, and a local one next.
 
