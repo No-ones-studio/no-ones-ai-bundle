@@ -56,7 +56,8 @@ because other parts rely on them. Every module gets its own test file `tests/tes
 
 ## `calc/history.py`
 - `class History(path, limit=100)`: keeps the last `limit` entries in a JSON file, across runs
-  - `add(expression: str, result)`, `entries() -> list[tuple[str, float]]` (oldest first), `clear()`
+  - `add(expression: str, result: int | float)`, `clear()`
+  - `entries() -> list[tuple[str, int | float]]`, oldest first; a whole number stays `int`, `4.0` stays `float`
   - a missing or damaged file counts as empty
 
 ## `calc/cli.py`
