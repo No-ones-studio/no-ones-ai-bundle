@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -43,7 +44,7 @@ class RotationTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.home = Path(directory.name)
         gateway_dir(self.home).mkdir()
-        self.now, self.asked, self.replies = 1000.0, [], {}
+        self.now, self.asked, self.replies, self.delay = 1000.0, [], {}, 0
         self.guard = guard(self.app, ("a", "b", "c"), str(gateway_dir(self.home) / gateway.ROTATION_FILENAME),
                            lambda: self.now, 0.2)
 
@@ -55,6 +56,7 @@ class RotationTests(unittest.TestCase):
         status = self.replies.get(name, 200)
         if status is None:
             await asyncio.sleep(60)
+        await asyncio.sleep(self.delay if status == 200 else 0)
         if status == "crash":
             raise RuntimeError("upstream")
         headers = [(b"Retry-After", b"7")] if status == 429 else []
@@ -62,9 +64,9 @@ class RotationTests(unittest.TestCase):
         await send({"type": "http.response.body", "body": f"{name} ".encode(), "more_body": True})
         await send({"type": "http.response.body", "body": b"end"})
 
-    def ask(self, model="notostack-free", key=MASTER):
+    def ask(self, model="notostack-free", key=MASTER, **more):
         self.asked, sent = [], []
-        body = json.dumps({"model": model}).encode()
+        body = json.dumps({"model": model, **more}).encode()
 
         async def receive():
             return {"type": "http.request", "body": body, "more_body": False}
@@ -145,6 +147,35 @@ class RotationTests(unittest.TestCase):
         with redirect_stderr(io.StringIO()):
             self.assertEqual((self.ask(AUTO), self.asked), ((200, b"home end"), ["a", "b", "c", "home"]))
         self.assertEqual(self.health()["home"].served, 1)
+
+    def test_the_automatic_model_prefers_a_local_model_to_a_free_one_that_rests(self):
+        self.replies = {"a": 500, "b": 500}
+        with redirect_stderr(io.StringIO()):
+            self.ask()
+        self.replies = {"c": 500}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual((self.ask(AUTO), self.asked), ((200, b"home end"), ["c", "home"]))
+            self.assertEqual((self.ask(AUTO), self.asked), ((200, b"home end"), ["home"]))
+            self.replies = {"home": 500}
+            self.assertEqual((self.ask(AUTO), self.asked), ((200, b"c end"), ["home", "c"]))
+
+    def test_a_streamed_request_leaves_a_slow_model_while_another_is_ready(self):
+        self.guard._patience, self.guard._answer_seconds = 0.05, 1
+        self.replies = {"a": None}
+        started = time.monotonic()
+        self.assertEqual((self.ask(stream=True), self.asked), ((200, b"b end"), ["a", "b"]))
+        self.assertLess(time.monotonic() - started, 0.8)
+        self.assertEqual(self.health()["a"].retry_at, self.now + 300)
+
+    def test_the_last_ready_model_and_a_request_without_streaming_get_the_full_time(self):
+        self.guard._patience, self.guard._answer_seconds = 0.01, 5
+        self.delay = 0.2
+        self.replies = {"a": 404, "b": 404}
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual((self.ask(stream=True), self.asked), ((200, b"c end"), ["a", "b", "c"]))
+        self.now += 10_000
+        self.replies = {}
+        self.assertEqual((self.ask(), self.asked), ((200, b"c end"), ["c"]))
 
     def pause(self, *command):
         self.guard._may_use_local = gateway_launcher.LocalCheck([sys.executable, "-c", *command], dict(os.environ))

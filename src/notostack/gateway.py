@@ -277,7 +277,9 @@ def render_config(
         # Codex CLI speaks only the Responses API. LiteLLM answers it from Chat Completions, which every upstream has.
         params["use_chat_completions_api"] = True
         entries.append({"model_name": model.id, "litellm_params": params})
-    return GatewayConfig({"model_list": entries}, tuple(dict.fromkeys(needed)), tuple(skipped))
+    # Without retries of LiteLLM's own, a busy model fails at once and the rotation goes on to the next one.
+    settings = {"router_settings": {"num_retries": 0}}
+    return GatewayConfig({"model_list": entries, **settings}, tuple(dict.fromkeys(needed)), tuple(skipped))
 
 
 def is_agent_sized(model: Model) -> bool:

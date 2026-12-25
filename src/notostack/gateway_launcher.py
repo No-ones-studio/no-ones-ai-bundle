@@ -45,6 +45,9 @@ REQUEST_FAULTS = frozenset({400, 413, 422})
 CLIENT_GONE = 499  # LiteLLM's status when the agent closed the connection: no model is at fault
 CHECK_SECONDS = 5  # a check of the local models that takes longer counts as no
 CHECK_KEPT_SECONDS = 2
+# An overloaded free model often starts to answer only after a minute or two. While another model is ready, a streamed
+# request does not wait for that.
+PATIENCE_SECONDS = 45
 ANSWER_SECONDS = 180  # a rotating model that has not begun to answer by then has failed
 
 
@@ -68,6 +71,9 @@ class Rotation:
 
         return sorted(self._ids, key=place)
 
+    def rests(self, model_id):
+        return self._models.get(model_id, {}).get("retry_at", 0) > self._clock()
+
     def note(self, model_id, status, retry_after=None):
         """Remember how a model answered. ``status`` None: it did not answer in time."""
         entry = self._models.setdefault(model_id, {"served": 0, "failures": 0, "retry_at": 0, "error": None})
@@ -78,7 +84,7 @@ class Rotation:
         elif status in REQUEST_FAULTS or status == CLIENT_GONE:
             return
         else:
-            rest = REST_SECONDS[min(entry["failures"], len(REST_SECONDS) - 1)]
+            rest = REST_SECONDS[min(entry["failures"], len(REST_SECONDS) - 1)] if status else REST_SECONDS[0]
             if status == RATE_LIMITED:
                 rest = min(retry_after or RATE_LIMIT_REST_SECONDS, REST_SECONDS[-1])
             entry.update(failures=entry["failures"] + 1, retry_at=self._clock() + rest,
@@ -135,7 +141,7 @@ class Guard:
     passes a request for the rotating model on to the first free model that answers."""
 
     def __init__(self, app, master_key, local_key, models, rotating, rotation, answer_seconds=ANSWER_SECONDS,
-                 auto=None, auto_local=(), helper=None, may_use_local=None):
+                 auto=None, auto_local=(), helper=None, may_use_local=None, patience=PATIENCE_SECONDS):
         self._app = app
         self._master = master_key.encode()
         self._local = local_key.encode()
@@ -148,6 +154,7 @@ class Guard:
         self._auto = auto
         self._auto_local = list(auto_local)
         self._helper = helper
+        self._patience = patience
         self._may_use_local = may_use_local or LocalCheck(None, None)
 
     async def __call__(self, scope, receive, send):
@@ -183,7 +190,10 @@ class Guard:
             local = self._auto_local if await self._may_use_local() else []
             if not (free or local):
                 return await _refuse(send, PAUSED + ", and this project is not listed for free models", 503)
-            both = [*free, *local] if model == self._auto else [*local, *free]
+            if model == self._auto:  # a free model that just failed is not worth waiting for while a local one can answer
+                both = sorted([*free, *local], key=lambda i: 2 if i in free and self._rotation.rests(i) else i in local)
+            else:
+                both = [*local, *free]
             return await self._rotate(scope, receive, send, data, both)
         if isinstance(model, str) and model in self._local_ids and not await self._may_use_local():
             return await _refuse(send, PAUSED, 503)
@@ -195,10 +205,12 @@ class Guard:
     async def _rotate(self, scope, receive, send, data, order):
         first = None
         headers = [pair for pair in scope["headers"] if pair[0].lower() != b"content-length"]
-        for model_id in order:
+        for place, model_id in enumerate(order):
+            is_other_ready = any(not self._rotation.rests(other) for other in order[place + 1:])
+            seconds = min(self._patience, self._answer_seconds) if data.get("stream") and is_other_ready else self._answer_seconds
             body = json.dumps({**data, "model": model_id}).encode()
             sized = {**scope, "headers": [*headers, (b"content-length", str(len(body)).encode())]}
-            attempt = Attempt(self._app, sized, receive, send, body, self._answer_seconds)
+            attempt = Attempt(self._app, sized, receive, send, body, seconds)
             await attempt.run()
             self._rotation.note(model_id, attempt.status, attempt.retry_after())
             if attempt.is_passed:

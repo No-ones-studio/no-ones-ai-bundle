@@ -4,6 +4,7 @@
 
 - `notostack install` now sets up Hermes completely. A Hermes without a provider gets the gateway's models as its default (`hermes config`; undone by `uninstall`), and a provider you chose stays.
 - New gateway model `notostack-auto`: the free models where the project is listed for them, then the local ones; elsewhere only the local ones.
+- The rotation of free models is quicker. A model that does not start to answer a streamed request within 45 seconds is left while another one is ready (before: 180 seconds), and LiteLLM no longer repeats a refused request twice by itself.
 - New gateway model `notostack-helper`: the local models first, then the free ones. Hermes's own subagents use it, and a note in `SOUL.md` tells Hermes to hand them independent parts of a task. So Hermes splits work between a larger and a smaller model without Claude Code.
 - notostack asks once per project whether free models may be used there, names the providers, and remembers yes and no: in `install`, `keys`, `run`, `delegate` and at the start of Hermes, only in a terminal. `notostack free [yes|no]` shows or changes the answer. A script or an agent is never asked, and until you answer it is no.
 - `<home>/local_check.json` names a command that says whether the local models may be used now, for example not during a game. While it says no, the gateway uses only free models, and only where they are allowed.
