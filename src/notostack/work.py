@@ -33,6 +33,7 @@ from notostack.delegate import (
     RUNNING_ENV,
     USAGE_EXIT_CODE,
     _hermes_usage,
+    _kill,
     _run,
     _snippet,
 )
@@ -150,12 +151,17 @@ ASK = {HERMES: _ask_hermes, CLAUDE_CODE: _ask_claude}
 
 def run_check(check: str, project: Path) -> tuple[bool, str]:
     """Whether the user's command succeeds, and the end of what it printed."""
+    process = subprocess.Popen(check, shell=True, cwd=project, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, start_new_session=os.name != "nt")
     try:
-        done = subprocess.run(check, shell=True, cwd=project, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, timeout=CHECK_TIMEOUT_SECONDS)
+        out, _ = process.communicate(timeout=CHECK_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
+        _kill(process)  # with what the shell started, else it runs on beside the next agent
         return False, f"stopped after {CHECK_TIMEOUT_SECONDS} s"
-    return done.returncode == 0, done.stdout.decode("utf-8", "replace").strip()[-SHOWN_CHARS:]
+    except BaseException:
+        _kill(process)
+        raise
+    return process.returncode == 0, out.decode("utf-8", "replace").strip()[-SHOWN_CHARS:]
 
 
 def _allowed(check: str | None) -> tuple[str, ...]:

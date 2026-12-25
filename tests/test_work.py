@@ -5,6 +5,7 @@ import os
 import shlex
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
@@ -213,6 +214,15 @@ class WorkTests(unittest.TestCase):
         self.assertIn("says that it is done", self.calls[1][1])
         self.commands, self.calls, self.plan = ("hermes",), [], ["done"]
         self.assertEqual((self.start()[0], self.who()), (0, ["hermes"]), "nobody else is there")
+
+    def test_a_check_that_takes_too_long_is_stopped_with_all_it_started(self):
+        script = self.project / "slow.py"
+        script.write_text("import pathlib, time\ntime.sleep(2)\npathlib.Path('late').touch()\n", encoding="utf-8")
+        with mock.patch("notostack.work.CHECK_TIMEOUT_SECONDS", 0.5):
+            is_good, said = work.run_check(f'"{sys.executable}" slow.py && echo done', self.project)
+        self.assertEqual((is_good, said), (False, "stopped after 0.5 s"))
+        time.sleep(2.5)
+        self.assertFalse((self.project / "late").exists())
 
     def test_the_number_of_turns_is_limited(self):
         save(self.home, {"takeovers": 1})
