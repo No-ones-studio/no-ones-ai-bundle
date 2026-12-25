@@ -22,7 +22,7 @@ BOTH = [HERMES, CLAUDE_CODE]
 
 
 def turn(agent, asked=None, problem=None, is_checked=None):
-    return work.Turn(agent, asked, asked or "m", 1, 2, 0.0, problem, is_checked, "")
+    return work.Turn(agent, asked, asked or "m", 1, 2, 0.0, problem, is_checked, (), "")
 
 
 def failed(agent, asked=None, problem=None):
@@ -130,8 +130,11 @@ class WorkTests(unittest.TestCase):
         act = self.plan.pop(0)
         prompt = command[2] if command[0] == "hermes" else stdin
         self.calls.append((command, prompt, env))
-        if act == "ok":
+        if act.startswith("ok"):
             (cwd / "ok").touch()
+            for name in act.split()[1:]:
+                (cwd / name).parent.mkdir(exist_ok=True)
+                (cwd / name).write_text(f"{len(self.calls)}", encoding="utf-8")
         elif act != "done":
             raise AdapterError(act)
         if command[0] == "claude":
@@ -223,13 +226,42 @@ class WorkTests(unittest.TestCase):
         self.plan = ["it stopped"]
         self.assertEqual((self.start("--check", self.check)[0], len(self.calls)), (0, 1))
 
+    def test_a_check_with_the_agents_own_tests_is_looked_over_by_another_one(self):
+        for turns, expected in ((["ok tests/test_a.py", "done"], ["hermes", "haiku"]),
+                                (["ok src/a.py"], ["hermes"]),
+                                (["ok tests/test_a.py", "it stopped", "ok tests/test_b.py"], ["hermes", "haiku", "sonnet"])):
+            with self.subTest(turns=turns):
+                for name in ("ok", "tests/test_a.py", "tests/test_b.py"):
+                    (self.project / name).unlink(missing_ok=True)
+                self.calls, self.plan = [], list(turns)
+                code, out, err = self.start("--check", self.check)
+                self.assertEqual((code, self.who()), (0, expected), err)
+                self.assertNotIn(work.NOT_LOOKED_OVER, out)
+        self.assertIn("`tests/test_a.py`", self.calls[1][1])
+        self.assertIn("may accept what the job forbids", self.calls[1][1])
+
+    def test_without_a_turn_left_it_says_that_nobody_looked(self):
+        save(self.home, {"takeovers": 0})
+        self.plan = ["ok tests/test_a.py"]
+        code, out, _ = self.start("--check", self.check)
+        self.assertEqual((code, len(self.calls)), (0, 1))
+        self.assertIn(work.NOT_LOOKED_OVER, out)
+
+    def test_what_counts_as_a_test(self):
+        for name in ("tests/a.txt", "src/test_a.py", "a_test.go", "ui/app.spec.ts", "conftest.py", "check.sh"):
+            (self.project / name).parent.mkdir(exist_ok=True)
+            (self.project / name).touch()
+        (self.project / "src" / "latest.py").touch()
+        (self.project / "contest.py").touch()
+        self.assertEqual(len(work._tests(self.project, "bash ./check.sh && npm test")), 6)
+
     def test_without_a_check_somebody_else_looks_over_the_result(self):
         self.plan = ["done", "done"]
         code, out, _ = self.start("--json")
         self.assertEqual((code, self.who(), json.loads(out)["is_done"]), (0, ["hermes", "haiku"], True))
         self.assertIn("says that it is done", self.calls[1][1])
-        self.commands, self.calls, self.plan = ("hermes",), [], ["done"]
-        self.assertEqual((self.start()[0], self.who()), (0, ["hermes"]), "nobody else is there")
+        self.commands, self.calls, self.plan = ("hermes",), [], ["done", "done"]
+        self.assertEqual((self.start()[0], self.who()), (0, ["hermes", "hermes"]), "a new session")
 
     def test_a_check_that_takes_too_long_is_stopped_with_all_it_started(self):
         script = self.project / "slow.py"

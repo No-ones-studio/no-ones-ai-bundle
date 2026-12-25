@@ -3,8 +3,9 @@
 Hermes and Claude Code work on it in turn, in the project itself. Before each turn a small model reads the job and what
 happened so far, and says who goes on and with which model. When a turn fails, runs out of time or leaves the check
 failing, the next one starts from the files that are there, and never with a model that just failed. An agent's own
-"done" is not trusted: a check command decides, or without one, another turn looks over the result. The number of turns
-is limited.
+"done" is not trusted: a check command decides, or without one, another turn looks over the result. It also does when
+the agents wrote or changed the tests themselves, because such a check only shows that they agree with themselves. The
+number of turns is limited.
 
 They pass each other a handoff note in the project's ``docs/handoffs/``. The agents keep its progress up to date while
 they work, because one that is stopped cannot write it any more; notostack adds after each turn what it saw itself.
@@ -20,7 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -101,10 +102,18 @@ GO_ON = (
     "repair what is wrong, add what is missing. Do not start over.\n{output}\n# The job\n\n{task}\n\n{rules}"
 )
 LOOK_OVER = (
-    "{who} worked on the job below in this directory and says that it is done. That may be wrong.{note} Compare every point of "
-    "the job with the files, and the files it names with what exists. Repair what is wrong and add what is missing; "
+    "{who} worked on the job below in this directory and {why}. That may be wrong.{note} Compare every point of "
+    "the job with the files, and the files it names with what exists.{tests} Repair what is wrong and add what is missing; "
     "leave the rest as it is.\n\n# The job\n\n{task}\n\n{rules}"
 )
+OWN_TESTS = (
+    " The check succeeds, but these tests were written or changed on the way, so they may accept what the job forbids: "
+    "{names}. For each rule of the job, work out yourself what has to come out for a normal, an edge and a wrong input, "
+    "and see what the code really does. Correct wrong tests, and add a test for each fault that you find."
+)
+TEST_FILE = re.compile(r"(^|/)(tests?|specs?|__tests__)/|(^|/)(test_|conftest)|[_.-](test|spec)s?\.\w+$", re.IGNORECASE)
+SCRIPTS = (".sh", ".bat", ".cmd", ".ps1")
+NOT_LOOKED_OVER = "The check succeeds with tests that the agents wrote or changed, and nobody has compared the result with the job."
 
 
 @dataclass(frozen=True)
@@ -117,6 +126,7 @@ class Turn:
     cost_usd: float
     problem: str | None  # why it did not finish by itself
     is_checked: bool | None  # what the check said, None without one
+    own_tests: tuple[str, ...]  # tests that the agents wrote or changed since the job began
     text: str
 
 
@@ -176,6 +186,11 @@ def _note_text(task: str, check: str | None) -> str:
                        progress=PROGRESS)
 
 
+def _names(files: Sequence[str]) -> str:
+    more = f" and {len(files) - SHOWN_FILES} more" if len(files) > SHOWN_FILES else ""
+    return ", ".join(f"`{name}`" for name in files[:SHOWN_FILES]) + more
+
+
 def _changed_files(project: Path) -> list[str]:
     """New and changed files against the last commit. Empty outside a git repository."""
     names = []
@@ -186,6 +201,30 @@ def _changed_files(project: Path) -> list[str]:
             continue
         names += done.stdout.decode("utf-8", "replace").split("\0") if done.returncode == 0 else []
     return sorted({name for name in names if name and not name.startswith(NOTES.as_posix())})
+
+
+def _tests(project: Path, check: str) -> dict[str, tuple[int, int]]:
+    """The files that decide over the check, tests and the scripts that its command names, each with its time and size."""
+    try:
+        done = subprocess.run(["git", "ls-files", "-z", "-c", "-o", "--exclude-standard"], cwd=project, capture_output=True,
+                              stdin=subprocess.DEVNULL, timeout=30)
+        names = os.fsdecode(done.stdout).split("\0") if done.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
+        names = None
+    if names is None:
+        names = []
+        for folder, folders, files in os.walk(project):
+            folders[:] = [name for name in folders if not name.startswith(".") and name != "node_modules"]
+            names += [Path(folder, name).relative_to(project).as_posix() for name in files]
+    words, found = set(re.split(r"[\s;&|'\"]+", check)), {}
+    for name in names:
+        if TEST_FILE.search(name) or name.endswith(SCRIPTS) and (name in words or f"./{name}" in words):
+            try:
+                about = (project / name).stat()
+            except OSError:
+                continue
+            found[name] = (about.st_mtime_ns, about.st_size)
+    return found
 
 
 class Note:
@@ -216,10 +255,11 @@ class Note:
                  f"- How it ended: {turn.problem or 'by itself'}"]
         if turn.is_checked is not None:
             lines.append(f"- The check: {'succeeds' if turn.is_checked else 'fails'}")
+        if turn.own_tests:
+            lines.append("- Tests that the agents wrote or changed: " + _names(turn.own_tests))
         files = _changed_files(self.project)
         if files:
-            more = f" and {len(files) - SHOWN_FILES} more" if len(files) > SHOWN_FILES else ""
-            lines.append("- New or changed since the last commit: " + ", ".join(f"`{name}`" for name in files[:SHOWN_FILES]) + more)
+            lines.append("- New or changed since the last commit: " + _names(files))
         if turn.text:
             lines.append(f"- Its last words: {_snippet(turn.text)}")
         if output and not turn.is_checked:
@@ -230,7 +270,9 @@ class Note:
 
 def _history(turns: Sequence[Turn], output: str) -> str:
     lines = [f"- {AGENTS[turn.agent].label} ({turn.asked or 'its own model'}): {turn.problem or 'says it is done'}"
-             + ("" if turn.is_checked is None else "; the check fails") for turn in turns]
+             + {None: "", False: "; the check fails",
+                True: "; the check succeeds, but with tests that the agents wrote: somebody has to compare the result with "
+                      "the job"}[turn.is_checked] for turn in turns]
     return "\n".join([*lines, *([f"The check ends with:\n{output}"] if output else [])]) or "nothing, this is the first turn"
 
 
@@ -274,13 +316,23 @@ def choose(
     return agent, TIERS[max(lowest, TIERS.index(model or FALLBACK_TIER))]
 
 
+def _own_tests(before: Mapping[str, tuple[int, int]], now: Mapping[str, tuple[int, int]]) -> tuple[str, ...]:
+    return tuple(sorted(name for name in {*before, *now} if before.get(name) != now.get(name)))
+
+
+def _is_unseen(turns: Sequence[Turn]) -> bool:
+    """Whether the job ended on a check with the agents' own tests, without a finished turn that looked over the result."""
+    last = turns[-1]
+    return bool(last.is_checked and last.own_tests) and (len(turns) == 1 or last.problem is not None or not turns[-2].is_checked)
+
+
 def _has_failed(turn: Turn) -> bool:
     return turn.problem is not None or turn.is_checked is False
 
 
 def work(
     project: Path, task: str, pick: Callable[[Sequence[Turn], str], tuple[str, str | None]], *, check: str | None, turns: int,
-    seconds: float, is_alone: bool = False, clock: Callable[[], float] = time.monotonic,
+    seconds: float, clock: Callable[[], float] = time.monotonic,
     tell: Callable[[Turn], None] = lambda turn: None,
 ) -> tuple[bool, list[Turn]]:
     """Let the agents work in turn until the job is done. Returns whether it is, and what each turn did."""
@@ -288,7 +340,8 @@ def work(
     note = Note(project, task, check)
     if note.is_there:
         rules += NOTE_RULE.format(note=note.name.as_posix())
-    prompt, done, output = FIRST.format(task=task, rules=rules), [], ""
+    prompt, done, output, is_look_over = FIRST.format(task=task, rules=rules), [], "", False
+    before = _tests(project, check) if check else {}
     for place in range(turns):
         agent, model = pick(done, output)
         started, problem = clock(), None
@@ -298,18 +351,23 @@ def work(
             answer = exc.completion or Completion("", model or "unknown", 0)
             problem = str(exc)
         is_good, output = run_check(check, project) if check else (None, "")
-        turn = Turn(agent, model, answer.model, round(clock() - started), answer.tokens, answer.cost_usd, problem, is_good, answer.text)
+        turn = Turn(agent, model, answer.model, round(clock() - started), answer.tokens, answer.cost_usd, problem, is_good,
+                    _own_tests(before, _tests(project, check)) if check else (), answer.text)
         done.append(turn)
         tell(turn)
-        # Without a check, one agent's word is not enough while another one can look.
-        is_done = bool(is_good or not check and problem is None and (place or is_alone))
+        # One agent's word, or a check with its own tests, is not enough while another turn can look over the result.
+        seems_done = is_good if check else problem is None
+        is_seen = (is_look_over and problem is None or not turn.own_tests) if check else place > 0
+        is_done = bool(seems_done and (is_seen or place + 1 == turns))
         note.add(place + 1, turn, output, is_done)
         if is_done:
             return True, done
         words = {"who": AGENTS[agent].label, "task": task, "rules": rules,
                  "note": f" Read the handoff note `{note.name.as_posix()}` first." if note.is_there else ""}
-        if problem is None and not check:
-            prompt = LOOK_OVER.format(**words)
+        is_look_over = bool(seems_done)
+        if is_look_over:
+            prompt = LOOK_OVER.format(**words, why=f"did not end by itself: {problem}" if problem else "says that it is done",
+                                      tests=OWN_TESTS.format(names=_names(turn.own_tests)) if check else "")
         else:
             why = problem or "the check still fails"
             shown = f"\nThe check `{check}` fails and ends with:\n```\n{output}\n```\n" if check else ""
@@ -374,7 +432,6 @@ def run(args: argparse.Namespace, home: Path) -> int:
         with file_lock(_lock_path(home, project), timeout=0):
             is_done, turns = work(
                 project, task, pick, check=args.check, turns=settings["takeovers"] + 1, seconds=settings["turn-seconds"],
-                is_alone=len(installed) == 1 or settings["takeovers"] == 0,  # nobody comes to look over the result
                 tell=lambda turn: print(_line(next(count), turn), file=sys.stderr, flush=True))
     except LockTimeout:
         print("error: another `notostack work` is at work in this project", file=sys.stderr)
@@ -383,5 +440,7 @@ def run(args: argparse.Namespace, home: Path) -> int:
         print(json.dumps({"is_done": is_done, "turns": [asdict(turn) for turn in turns]}, ensure_ascii=False))
     else:
         print(turns[-1].text or "(no report)")
+        if is_done and _is_unseen(turns):
+            print(f"\n{NOT_LOOKED_OVER}")
         print("\ndone" if is_done else "\nNOT done: every turn is used up. Look at the files, then start it again to go on.")
     return 0 if is_done else FAILURE_EXIT_CODE
