@@ -15,6 +15,7 @@ from helpers_routing import model
 from notostack.agent_models import CODEX_PROFILE, HERMES_PLUGIN, codex_profile, gateway_models, hermes_choice, hermes_plugin, reload_hermes
 from notostack.gateway import GatewayError
 from notostack.manifest import read_manifest
+from notostack.gateway import HELPER_MODEL
 from notostack.settings import save
 from test_agents import SOUL, AgentSandbox
 from test_setup import OFFERS_GATEWAY
@@ -53,6 +54,16 @@ class ContentTests(unittest.TestCase):
         self.assertEqual(lists, [["/py", "-I", "-m", f"notostack.{name}", "--home", str(AWKWARD_HOME)]
                                  for name in ("gateway_key", "free_cli")])
         self.assertNotIn("sk-", text)
+
+    def test_hermes_is_told_the_window_of_a_model_with_a_colon_in_its_name(self):
+        text = hermes_plugin(AWKWARD_HOME, [model("qwen3:4b", "local", 65536), model(HELPER_MODEL, "local", 131072)], "/py")
+        base = types.SimpleNamespace(ProviderProfile=type("ProviderProfile", (), {
+            "__init__": lambda self, **options: None, "resolve_api_key_secret": None}))
+        made = []
+        with mock.patch.dict(sys.modules, {"providers": types.SimpleNamespace(register_provider=made.append), "providers.base": base}):
+            exec(compile(text, "plugin", "exec"), {})
+        windows = [made[0].get_model_context_length(name) for name in ("qwen3:4b", f"{HELPER_MODEL}:free", "other", None)]
+        self.assertEqual(windows, [65536, 131072, None, None])
 
     def test_an_idle_background_hermes_is_stopped_and_a_service_or_a_busy_one_is_not(self):
         def answers(service, stop):

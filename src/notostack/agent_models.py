@@ -145,7 +145,7 @@ class Gateway(ProviderProfile):
 
     def get_model_context_length(self, model):
         # Else Hermes takes the window of whatever the gateway lists: outside listed projects, a local model's.
-        return WINDOWS.get((model or "").partition(":")[0])
+        return WINDOWS.get(model) or WINDOWS.get((model or "").partition(":")[0])  # notostack-helper:MODEL
 
 
 def ask_about_free_models():
