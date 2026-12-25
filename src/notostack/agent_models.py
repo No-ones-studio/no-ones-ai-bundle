@@ -184,14 +184,28 @@ version: 1.0.0
 description: Local and free models through the notostack gateway"""
 
 
+FINAL_CHECK = """[notostack] Before you end, check your work once:
+1. Read the task again, and the file it points to (a SPEC, an issue). Look that every file it names exists in the project folder.
+2. In the project folder, run every command it names, and all tests.
+3. For each rule that refuses or limits something, try a normal, an edge and a wrong input.
+Repair what is missing or wrong. Then give your final answer again, in full."""
+OUTSIDE_PROJECT = """These files are outside the project folder {root}. Unless the user asked for that place, move them into it:
+{files}"""
+
+
 def hermes_choice(home: Path) -> str:
     return f'''# Lets Hermes's agent choose a model for each subagent. The list is from: notostack models --check
+# It also asks a model of the gateway to check its work once before it ends (`notostack settings final-check`).
 import json
+import os
 
 from agent.delegation_provider import DelegationProvider
 
 FOUND = {_text(str(home / FOUND_FILENAME))}
 SHOWN = 10
+IS_CHECKED = {read(home)["final-check"]}
+CHECK = {_text(FINAL_CHECK)}
+OUTSIDE = {_text(OUTSIDE_PROJECT)}
 
 
 def found():
@@ -233,8 +247,29 @@ class Choice(DelegationProvider):
         return {{"provider": "{PROVIDER}", "model": model, "label": chosen or "any"}}
 
 
+def project():
+    try:
+        from agent.runtime_cwd import scoped_session_cwd
+        return os.path.realpath(scoped_session_cwd() or "") if scoped_session_cwd() else ""
+    except Exception:
+        return ""
+
+
+def check(model="", attempt=0, changed_paths=(), **_):
+    if attempt or not (model or "").startswith("{PROVIDER}-"):
+        return None
+    root, text = project(), CHECK
+    outside = [path for path in changed_paths or () if root and os.path.isabs(path) and os.path.exists(path)
+               and not os.path.realpath(path).startswith(root + os.sep)]
+    if outside:
+        text += "\\n\\n" + OUTSIDE.format(root=root, files="\\n".join(f"- {{path}}" for path in outside))
+    return {{"action": "continue", "message": text}}
+
+
 def register(ctx):
-    ctx.register_delegation_provider(Choice())'''
+    ctx.register_delegation_provider(Choice())
+    if IS_CHECKED:
+        ctx.register_hook("pre_verify", check)'''
 
 
 HERMES_CHOICE_MANIFEST = f"""name: {PROVIDER}

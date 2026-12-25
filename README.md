@@ -220,6 +220,7 @@ notostack settings --json               # for other programs
 | `lead` | `free-first` | who leads the work in Hermes and Codex CLI (`notostack-auto`): `free-first`, `local-first`, `free-only`, `local-only`, or the name of one model, which then comes first |
 | `helpers` | `local-first` | the same for the tasks Hermes hands to its subagents (`notostack-helper`) |
 | `agent-picks-model` | on | Hermes picks a model for each subagent |
+| `final-check` | on | before it ends, Hermes reads the task again, runs its commands and tests, and moves files it saved outside the project (one more step; needs `agent-picks-model`) |
 | `local-model`, `local-context` | none, 65536 | a local model from Ollama or llama-swap, without writing `models.json`, and its context window |
 | `local-check` | none | a command that says whether local models may run now |
 | `compact-at` | 300000 | when Claude Code compacts a session (`autoCompactWindow`) |

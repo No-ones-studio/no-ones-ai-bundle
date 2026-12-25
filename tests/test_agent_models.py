@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -14,6 +15,7 @@ from helpers_routing import model
 from notostack.agent_models import CODEX_PROFILE, HERMES_PLUGIN, codex_profile, gateway_models, hermes_choice, hermes_plugin, reload_hermes
 from notostack.gateway import GatewayError
 from notostack.manifest import read_manifest
+from notostack.settings import save
 from test_agents import SOUL, AgentSandbox
 from test_setup import OFFERS_GATEWAY
 
@@ -68,6 +70,34 @@ class ContentTests(unittest.TestCase):
         texts = [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant)]
         self.assertIn(str(AWKWARD_HOME / "found_models.json"), texts)
         self.assertIn("\n", texts)
+
+    def test_hermes_is_asked_once_to_check_its_work_and_told_of_files_outside_the_project(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        home, project = Path(directory.name) / "home", Path(directory.name) / "project"
+        project.mkdir()
+        inside, stray = project / "a.py", Path(directory.name) / "b.py"
+        inside.touch(), stray.touch()
+        fakes = {"agent": types.ModuleType("agent"), "agent.delegation_provider": types.SimpleNamespace(DelegationProvider=object),
+                 "agent.runtime_cwd": types.SimpleNamespace(scoped_session_cwd=lambda: str(project))}
+        for is_on in (True, False):
+            save(home, {"final-check": is_on})
+            hooks, names = {}, {}
+            ctx = mock.Mock(register_hook=hooks.__setitem__)
+            with mock.patch.dict(sys.modules, fakes):
+                exec(compile(hermes_choice(home), "plugin", "exec"), names)
+                names["register"](ctx)
+                self.assertEqual(list(hooks), ["pre_verify"] * is_on)
+                if not is_on:
+                    continue
+                ask, paths = hooks["pre_verify"], [str(inside), str(stray), str(project / "gone.py")]
+                found = ask(model="notostack-auto", attempt=0, changed_paths=paths, coding=True)
+                self.assertEqual(found["action"], "continue")
+                self.assertIn(str(stray), found["message"])
+                self.assertNotIn("a.py", found["message"])
+                self.assertNotIn("outside", ask(model="notostack-auto", changed_paths=paths[:1])["message"])
+                self.assertIsNone(ask(model="notostack-auto", attempt=1, changed_paths=paths))
+                self.assertIsNone(ask(model="claude-opus", changed_paths=paths))
 
 
 class HermesPluginTests(unittest.TestCase):
