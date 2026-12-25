@@ -138,4 +138,4 @@ def bring_up(home: Path, open_secrets: OpenStore) -> str | None:
     with file_lock(gateway_dir(home) / LOCK_FILENAME, RESUME_TIMEOUT_SECONDS):
         was_running = stop(home)
         fresh = _start(home, open_secrets)
-    return f"{'restarted' if was_running else 'started'} the gateway on {HOST}:{fresh.port} (pid {fresh.pid})"
+    return f"{'restarted' if was_running else 'started'} the gateway on {HOST}:{fresh.port} ({fresh.where})"

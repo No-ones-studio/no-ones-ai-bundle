@@ -84,7 +84,7 @@ class KeyTests(PageSandbox):
 
     def test_a_missing_package_is_said_before_a_key_is_typed(self):
         with mock.patch("notostack.page_actions.find_spec", lambda name: None):
-            self.assertIn("--secrets", page_actions.keys_problem())
+            self.assertIn("install.sh", page_actions.keys_problem())
         with mock.patch("notostack.page_actions.find_spec", lambda name: object()):
             self.assertIsNone(page_actions.keys_problem())
 

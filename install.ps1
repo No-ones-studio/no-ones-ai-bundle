@@ -4,6 +4,7 @@ param(
     [switch]$Yes,
     [switch]$DryRun,
     [switch]$Secrets,
+    [switch]$NoSecrets,
     [switch]$Uninstall
 )
 
@@ -64,13 +65,13 @@ function Invoke-Checked([scriptblock]$Command, [string]$Message) {
     }
 }
 
-# The tool requirement: the clone, or with -Secrets the pinned extra (a PEP 508 file URL).
+# The tool requirement: the clone, with the pinned secrets extra (a PEP 508 file URL) unless -NoSecrets.
 function Get-InstallSpec {
     if ($Source -eq $ReleaseUrl) {
-        $extra = if ($Secrets) { '[secrets]' } else { '' }
+        $extra = if ($NoSecrets) { '' } else { '[secrets]' }
         return "notostack$extra @ $ReleaseUrl"
     }
-    if (-not $Secrets) {
+    if ($NoSecrets) {
         return $Source
     }
     return "notostack[secrets] @ $(([Uri]$Source).AbsoluteUri)"

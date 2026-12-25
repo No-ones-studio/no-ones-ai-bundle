@@ -28,7 +28,7 @@ This walks you from nothing to a working setup. It takes about five minutes, plu
 
 | Need | Notes |
 |---|---|
-| Linux, macOS or Windows | The optional gateway needs Linux x86_64 or macOS arm64. |
+| Linux, macOS or Windows | The optional gateway needs Linux x86_64 or macOS arm64, or Docker. |
 | `git` | To get the code. |
 | Network access | During the install only. |
 | `curl` (Linux and macOS) | Only if uv is missing: the script downloads uv's installer with it. |
@@ -162,7 +162,7 @@ That runs `notostack uninstall` (removes the hook, the CLAUDE.md block, the gate
 | `doctor` warns about `claude` | Install or update Claude Code and log in (`claude auth login`). |
 | No lines appear in `hook_log.jsonl` | Start a new Claude Code session. Hooks are off under `disableAllHooks`, `--bare` and managed `allowManagedHooksOnly`. Check `notostack doctor`. |
 | In auto mode, a subagent call is first refused with "a hook changed this call's input" | Expected: Claude Code's auto-mode check sees the model the hook set and asks for the call to be sent again with it; the second call runs. |
-| The gateway is not offered on Windows | By design; see Known limits. |
+| The gateway is not offered on Windows | It runs there only in Docker (see The gateway in Docker), which nobody has tested yet. |
 
 ### Install script options
 
@@ -172,7 +172,7 @@ Both scripts print the plan and ask `[y/N]` before changing anything. In a termi
 |---|---|---|
 | `--yes` | `-Yes` | skip the confirmation; installs the tool only and never sets up an agent |
 | `--dry-run` | `-DryRun` | print every action, perform none, no network |
-| `--secrets` | `-Secrets` | install the tool with the pinned `secrets` extra (keyring, keyrings.cryptfile) |
+| `--no-secrets` | `-NoSecrets` | leave out the pinned `secrets` extra (keyring, keyrings.cryptfile), which stores API keys |
 | `--uninstall` | `-Uninstall` | run `notostack uninstall --yes` first (stops if it fails), then remove the tool; uv is left in place |
 
 If uv is missing, the scripts download Astral's installer for uv 0.11.23, check its SHA-256 against a hash pinned in the script, and only then run it. That installer prints its own messages (where it put uv, and a PATH hint); they come from uv, not notostack. They do not edit shell profiles; they print the PATH line to add. Set `NOTOSTACK_SOURCE` to install from a directory other than the clone.
@@ -219,13 +219,13 @@ notostack settings --json               # for other programs
 #### In the browser
 
 ```
-notostack install --only observer       # shows the license (MIT), asks, and opens the page
+notostack install --only observer       # shows the licenses, asks, and opens the page
 notostack observe                       # opens the page from a terminal
 ```
 
 `notostack install` asks whether you want a page for the settings. After that, "notostack" is in the app menu (Linux, macOS and Windows) and opens it without a terminal. The page shows the same settings and applies a change the way the terminal does. Its server runs in the background and ends 10 minutes after the last page is closed. `notostack observe` opens the page of a running server, or starts one that Ctrl+C stops. `install` puts FastAPI and uvicorn (hash-pinned, about 12 MB) into `<home>/observer` and one entry into the app menu (`~/.local/share/applications/notostack.desktop`, `~/Applications/notostack.app` or `notostack.lnk` in the Start menu; none on a computer without a desktop), and `uninstall` deletes them. The page is served to this computer only (127.0.0.1) and loads nothing from the internet. It needs a key that is new at each start and is part of the address, so do not share the address. While the server runs, the key is also in `<home>/observer/running.json`, readable by you only. `local-check` holds a command, so the page shows it and only the terminal changes it. `--port` picks the port and `--no-browser` only prints the address.
 
-Three more parts of the settings page take effect at once. **API keys** stores, tests and removes a key for each free provider, in the same keychain as `notostack keys` (the extra from `sh install.sh --secrets` is needed; the page never shows a stored key). **Projects** says where free models may be used; a yes first names the providers that get the code, as `notostack free` does. **Add-ons** installs, switches and removes optional tools after showing each step and the license.
+Three more parts of the settings page take effect at once. **API keys** stores, tests and removes a key for each free provider, in the same keychain as `notostack keys` (the page never shows a stored key). **Projects** says where free models may be used; a yes first names the providers that get the code, as `notostack free` does. **Add-ons** installs, switches and removes optional tools after showing each step and the license.
 
 The first view shows in 3D what Claude Code, Hermes and the tasks between them do right now: each agent is a cloud of particles in the color of what pays for it (violet the Claude plan, pink free models, blue the local model). A click on an agent opens its work: every message, command and result, and each edit as a diff. The timeline below replays up to 24 hours, and the key `H` hides the panels for a recording. The live view is read from the logs they keep on this computer: [docs/OBSERVER.md](docs/OBSERVER.md). For that, `notostack delegate` writes a log of each run to `<home>/runs`, readable by you only and removed after 7 days.
 
@@ -537,7 +537,7 @@ notostack secret list [--json]         # names and backends, never values
 notostack secret delete openrouter
 ```
 
-Secrets need the optional extra: `uv tool install --force 'notostack[secrets] @ <path to clone>'`. Without it, `secret set` and `secret delete` exit 1 with that hint. Everything else works without it.
+Secrets need the extra `secrets`, which the install scripts add unless you pass `--no-secrets`. By hand: `uv tool install --force 'notostack[secrets] @ <path to clone>'`. Without it, `secret set` and `secret delete` exit 1 with that hint. Everything else works without it.
 
 notostack stores each secret under service `notostack` in the native OS keychain: Windows Credential Manager, macOS Keychain, or Secret Service or KWallet on Linux. If none is available, for example on headless Linux or over SSH without a D-Bus session, it uses an encrypted file `<home>/secrets.cfg` (`keyrings.cryptfile`: AES-GCM with an Argon2-derived key, file mode 0600 on POSIX). The file's passphrase comes from `NOTOSTACK_SECRETS_PASSPHRASE`, or from a prompt in a terminal (asked twice for a new file). Without either, the command exits 1. notostack never uses a plaintext backend.
 
@@ -668,6 +668,8 @@ The gateway is LiteLLM 1.110.1 in its own venv at `<home>/gateway/venv`. The lib
 
 The proxy listens on `127.0.0.1:4000` only (the port is the setting `gateway-port`). It runs with a scrubbed environment: `PATH`, `LANG`, `HOME` set to `<home>/gateway`, `CONFIG_FILE_PATH`, a master key and the secrets the config needs. Each start writes a new random master key to `<home>/gateway/master.key` (mode 0600), which `run` sends to the gateway, and a second key to `local.key`, with which the gateway answers only for local models (see "Codex CLI and Hermes on gateway models"). `stop` ends the whole process group and deletes both keys.
 
+**The gateway in Docker.** `notostack install` asks whether the gateway goes into Docker, and `notostack settings gateway-docker on` or the settings page moves it there later (`off` moves it back). It then has no access to your files. If Docker is missing, `install` shows the commands that install it (apt, dnf, pacman, Homebrew or winget) and runs them only after a yes. notostack builds the image itself from [the files here](src/notostack/data/gateway/docker) with the same hash-pinned packages (about 1 GB) and starts it with Docker Compose: read-only, without privileges, as your own user, and reachable from this computer only. Your keys go into the running container through a pipe in memory, so they are not in the image, in `docker inspect` or in a file. That is also why `docker compose up` by hand is not enough: use `notostack gateway start`. The setting `local-check` does not work with it, because a container cannot run a command of your computer. It was run on Linux; Docker Desktop on macOS and Windows is untested.
+
 How the port and the key are protected:
 
 - `start` refuses, with exit 1, if anything already answers on its port (`127.0.0.1` or `::1`). It never moves to another port.
@@ -722,7 +724,7 @@ uv run python -m unittest discover -s tests
 - The tool registry lists five tools, `litellm` 1.110.1, `auto-handoff` 0.1.0, `ccusage` 20.1.3, `ponytail` 5.4.0 and `caveman` 5.1.0. ccusage was run for real on Linux x86_64 only, on made-up Codex and Hermes logs; its other builds are pinned by checksum and were not run. The CI wheel job checks that `tools.json`, `models.json`, `rules.json` and `providers.json` are in the installed wheel. It also checks `shared_rules.md`, `agent_rules.md` and both gateway lock files.
 - `notostack doctor` reads the environment only. Its one kind of request goes to Ollama on localhost, and only when `models.json` has a local model of the provider `ollama` (see Local models). Its probes are `uv --version`, `claude --version`, `claude --help`, and `node --version` only when a registered tool needs Node. It also checks that the recorded hook is still in `settings.json` and that its Python exists, and, when the gateway is installed, whether it runs. The only write: like `gateway status`, it removes the leftover key and state files of a gateway that has died. A missing `claude` is a warning, never a failure.
 - The manifest path is `$NOTOSTACK_HOME/manifest.json`, or `~/.notostack/manifest.json` when `NOTOSTACK_HOME` is unset. `secret set` and `secret delete` write the `secrets` list. The gateway install and uninstall functions write the `litellm` tool entry.
-- `install.sh` and `install.ps1` install notostack without the `secrets` extra unless you pass `--secrets` (`-Secrets`). With it, a source path containing `%`, `#` or `?` is refused. `install.ps1 -Secrets` and the PowerShell plan were not run on Linux; CI runs them.
+- `install.sh` and `install.ps1` install notostack with the `secrets` extra unless you pass `--no-secrets` (`-NoSecrets`). From a source path containing `%`, `#` or `?`, `install.sh` leaves it out. The PowerShell plan were not run on Linux; CI runs them.
 - `keyrings.cryptfile` 1.3.9 is the latest release (2022-11-20). It works on Python 3.10 to 3.14 in our tests, but upstream releases are rare.
 - `NOTOSTACK_SECRETS_PASSPHRASE` in the environment is visible to other processes of the same user. Prefer the prompt where a terminal exists.
 - Secrets in a native keychain are tested automatically with a fake backend only (Linux Secret Service was checked by hand). The real encrypted-file backend has an optional test that runs when the extra is installed.

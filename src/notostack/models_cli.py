@@ -100,7 +100,7 @@ def run(args: argparse.Namespace, ctx: "Context") -> int:
             if not run_check(ctx, home):
                 print("error: no free model can be used now; `notostack keys` adds a provider", file=sys.stderr)
                 return FAILURE_EXIT_CODE
-            if gateway.is_supported() and gateway.is_installed(home):
+            if gateway.is_usable(home):
                 done = bring_up(home, ctx.secret_store)
                 print(done or "the gateway already has these models", file=sys.stderr)
         if args.json:

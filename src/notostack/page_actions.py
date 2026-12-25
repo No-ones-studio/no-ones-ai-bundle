@@ -25,8 +25,8 @@ if TYPE_CHECKING:
     from notostack.cli import Context
 
 MAX_KEY = 1000
-NO_KEYRING = ("Storing a key needs one more package. Run the install script of notostack once more with it: "
-              "`sh install.sh --secrets`, on Windows `install.ps1 -Secrets`.")
+NO_KEYRING = ("Storing a key needs one more package. The install script of notostack adds it: "
+              "`sh install.sh`, on Windows `install.ps1`.")
 CHANGED = "this changed in the meantime, so nothing was done; look at it again"
 
 
@@ -54,7 +54,7 @@ def _use_keys(ctx: "Context") -> list[str]:
     from notostack.setup_cli import refresh_agent_models  # imported here: it is slow to load
 
     done = refresh_agent_models(ctx)
-    if gateway.is_supported() and gateway.is_installed(ctx.home()):
+    if gateway.is_usable(ctx.home()):
         was_running = gateway.stop(ctx.home())
         started = bring_up(ctx.home(), ctx.secret_store)
         done += [started] if started else ["stopped the gateway: it has no models left"] if was_running else []
@@ -80,8 +80,8 @@ def test_key(ctx: "Context", name: str) -> list[dict[str, Any]]:
     """One short request to each model of the provider, through the gateway."""
     home = ctx.home()
     provider = _provider(home, name)
-    if not gateway.is_supported() or not gateway.is_installed(home):
-        raise ValueError("the test needs the gateway; `notostack install` sets it up (Linux and macOS)")
+    if not gateway.is_usable(home):
+        raise ValueError("the test needs the gateway; `notostack install` sets it up")
     if not gateway.status(home).healthy:
         raise ValueError("the gateway does not run; `notostack gateway start` starts it")
     return [{"model": model, "problem": problem}

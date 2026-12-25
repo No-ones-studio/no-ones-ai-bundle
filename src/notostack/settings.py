@@ -112,6 +112,9 @@ SETTINGS = (
             "Claude Code stops a command after 10 minutes at most.", minimum=30, maximum=86_400, is_advanced=True),
     Setting("run-tiers", LIMITS, NUMBER, 3, "Tiers that `notostack run` tries before it gives up",
             "", minimum=1, maximum=5, is_advanced=True),
+    Setting("gateway-docker", LIMITS, SWITCH, False, "Run the gateway in Docker",
+            "It then has no access to your files, only to the network. Needs Docker, and about 1 GB of disk. The setting "
+            "`local-check` does not work with it.", is_advanced=True),
     Setting("gateway-port", LIMITS, NUMBER, 4_000, "Port of the gateway on this computer",
             "", minimum=1_024, maximum=65_535, is_advanced=True),
 )

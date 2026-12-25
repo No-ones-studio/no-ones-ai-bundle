@@ -124,7 +124,7 @@ def _test(ctx: "Context", home: Path, ids: Sequence[str]) -> set[str]:
 
 
 def _offer_test(ctx: "Context", args: argparse.Namespace, home: Path, ready: Sequence[FreeProvider]) -> bool:
-    if not gateway.is_supported() or not gateway.is_installed(home):
+    if not gateway.is_usable(home):
         print("\nThe models need the gateway: notostack install --only gateway (Linux and macOS)")
         return True
     profile, local_port = choose_options(home, args.profile, args.local_port)

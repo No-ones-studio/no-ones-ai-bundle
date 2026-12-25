@@ -471,10 +471,10 @@ def _fail(message: str) -> None:
     sys.exit(4)
 
 
-def main(descriptor: int) -> None:
+def main(descriptor: int, host: str = LOOPBACK) -> None:
     listener = socket.socket(fileno=descriptor)
-    if listener.getsockname()[0] != LOOPBACK:
-        _fail(f"the socket is not bound to {LOOPBACK}")
+    if listener.getsockname()[0] != host:
+        _fail(f"the socket is not bound to {host}")
     listener.set_inheritable(False)  # a child of the proxy must not keep the port after the proxy
     held = listener.dup()  # keeps the port taken until this process ends, server shutdown included
     try:

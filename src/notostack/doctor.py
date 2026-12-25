@@ -295,7 +295,7 @@ def _home_checks(inputs: DoctorInputs) -> list[Check]:
     if inputs.home is None:
         return []
     checks = [check_hook(inputs.home), *check_rules(inputs.home)]
-    gateway_check = check_gateway(inputs.home, inputs.gateway_status) if gateway.is_supported() else None
+    gateway_check = check_gateway(inputs.home, inputs.gateway_status) if gateway.is_supported() or gateway.is_usable(inputs.home) else None
     checks += [gateway_check] if gateway_check is not None else []
     return checks + check_local_models(inputs.home, inputs.fetch)
 

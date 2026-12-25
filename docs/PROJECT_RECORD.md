@@ -98,7 +98,7 @@ What is proven by hand, what ran in CI only and what is not verified is listed a
 30. **The proxy runs on loopback with a scrubbed environment. Each start writes a new master key with mode 0600, and `stop` deletes it.** `stop` and `status` act only on a process that leads its own group and runs from our venv. (2026-12-03, am, an, ao)
 31. **The provider key file must be a relative path inside the home. The same check runs on every OS.** (2026-12-06, ce)
 32. **The gateway verifies the serving process before it sends credentials.** notostack binds the port itself and hands the socket to the proxy. The client sends the key only after it checks the process. (2026-12-08, ed, ej; shipped in v0.9.1, 2026-12-09, em)
-33. **The gateway is not supported on Windows.** The Windows `pywin32` package adds a `.pth` file that the no-`.pth` rule refuses. This is a named exception to the three-OS principle. (2026-12-03, as, O12)
+33. **The gateway is not supported on Windows.** The Windows `pywin32` package adds a `.pth` file that the no-`.pth` rule refuses. This is a named exception to the three-OS principle. Since 2026-12-25 the setting `gateway-docker` runs it in Docker there, untested on Windows. (2026-12-03, as, O12)
 34. **Licence exceptions: LGPL, MPL and ZPL packages in the gateway tree are accepted.** notostack installs them unmodified into the user's venv and redistributes none of them. Revisit if the gateway is ever bundled or hosted. (2026-12-03, bt)
 
 ### Secrets

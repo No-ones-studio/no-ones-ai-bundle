@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from notostack import addons, addons_cli, agent_models, ccusage, claude_hooks, gateway, handoff, observer, observer_app, project, shared_rules, skills
+from notostack import addons, addons_cli, agent_models, ccusage, claude_hooks, docker_setup, gateway, handoff, observer, observer_app, project, shared_rules, skills
 from notostack.agents import AGENTS, CLAUDE_CODE, CODEX, CODEX_OVERRIDE, HERMES, Agent, agent_root, found_agents, missing_message
 from notostack.catalog import Model, load_models
 from notostack.consent import has_consent, is_accepted_answer, license_lines
@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 FAILURE_EXIT_CODE = 1
 USAGE_EXIT_CODE = 2
 GATEWAY_TOOL = "litellm"
-# The gateway runs on Linux and macOS only (DECISIONS O12). A module constant so a test can flip it.
+# Without Docker, the gateway runs on Linux and macOS only (DECISIONS O12). A module constant so a test can flip it.
 GATEWAY_SUPPORTED = os.name != "nt"
 APPLY_PROMPT = "Apply all of the above? [y/N] "
 HOOK_ITEM = "hook"
@@ -183,9 +183,14 @@ def _plan_cooperation(home: Path, claude: Path, manifest: Manifest) -> list[Item
     return planned
 
 
+def _has_gateway(home: Path) -> bool:
+    return GATEWAY_SUPPORTED or gateway.uses_docker(home)
+
+
 def _plan_agent_models(home: Path, claude: Path, agents: tuple[Agent, ...], manifest: Manifest) -> list[Item]:
-    if not GATEWAY_SUPPORTED:
-        raise agent_models.AgentModelsError("the gateway does not run on Windows, so there are no models to connect")
+    if not _has_gateway(home):
+        raise agent_models.AgentModelsError(
+            "on Windows the gateway runs only in Docker (`notostack settings gateway-docker on`), so there are no models to connect")
     found = [agent for agent in found_agents(claude) if agent.name in agent_models.SUPPORTED]
     recorded = shared_rules.recorded_paths(manifest, agent_models.BLOCK_ID)
     able = [agent for agent in found if agent in agents
@@ -300,15 +305,15 @@ def _approved(ctx: "Context", prompt: str) -> bool:
 
 def _report_gateway(chosen: bool, home: Path) -> bool:
     """Print the gateway's status line. True when it is to be installed."""
-    if not GATEWAY_SUPPORTED:
-        print("gateway: not offered on this OS (Windows)")
+    if not _has_gateway(home):
+        print("gateway: on Windows only in Docker (`notostack settings gateway-docker on`)")
     elif gateway.is_installed(home):
         print(f"gateway: installed at {home / 'gateway'}")
     elif not chosen:
         print(f"gateway: not installed (pass --accept-license {GATEWAY_TOOL} to install it)")
     else:
-        print(f"gateway: not installed; will create {home / 'gateway'} with uv "
-              f"(hash-pinned {GATEWAY_TOOL}; uses the network)")
+        how = "build a Docker image" if gateway.uses_docker(home) else f"create {home / 'gateway'} with uv"
+        print(f"gateway: not installed; will {how} (hash-pinned {GATEWAY_TOOL}; uses the network)")
         return True
     return False
 
@@ -345,7 +350,7 @@ def _choose_items(ctx: "Context", args: argparse.Namespace, agents: tuple[Agent,
         return frozenset(args.only)
     has_claude = AGENTS[CLAUDE_CODE] in agents
     left_out = frozenset() if has_claude else CLAUDE_ONLY_ITEMS
-    if asks and GATEWAY_SUPPORTED and {agent.name for agent in agents} & set(agent_models.SUPPORTED):
+    if asks and _has_gateway(ctx.home()) and {agent.name for agent in agents} & set(agent_models.SUPPORTED):
         offer_local_model(ctx.home(), ctx.ask)
     if agents == (AGENTS[CLAUDE_CODE],) and ccusage.TOOL not in args.accept_license:
         left_out |= {CCUSAGE_ITEM}  # the report reads Claude Code itself
@@ -356,7 +361,7 @@ def _choose_items(ctx: "Context", args: argparse.Namespace, agents: tuple[Agent,
     if not {CLAUDE_CODE, HERMES} <= (found if COOPERATE_ITEM in chosen_before else names):
         left_out |= {COOPERATE_ITEM}
     connectable = (found if MODELS_ITEM in chosen_before else names) & set(agent_models.SUPPORTED)
-    if not GATEWAY_SUPPORTED or not connectable or not (
+    if not _has_gateway(ctx.home()) or not connectable or not (
             agent_models.gateway_models(load_models(ctx.home()))):
         left_out |= {MODELS_ITEM}
     if HERMES not in names:
@@ -366,7 +371,7 @@ def _choose_items(ctx: "Context", args: argparse.Namespace, agents: tuple[Agent,
     offered = [item for item in ONLY_CHOICES if item not in left_out]
     if not asks:
         return frozenset(item for item in offered if item not in OPT_IN_BLOCKS or item in chosen_before)
-    offered = [item for item in offered if item != OBSERVER_ITEM and (item != GATEWAY_ITEM or GATEWAY_SUPPORTED)]
+    offered = [item for item in offered if item != OBSERVER_ITEM and (item != GATEWAY_ITEM or _has_gateway(ctx.home()))]
     commands = {CLAUDE_CODE: handoff.has_claude_command(), HERMES: agent_models.has_hermes_command()}
     needs = {HANDOFF_ITEM: (CLAUDE_CODE,), **dict.fromkeys(skills.SETS, tuple(names & {CLAUDE_CODE, HERMES}))}
     usual = [item for item in DEFAULT_ITEMS if all(commands.get(name) for name in needs.get(item, ()))]
@@ -566,7 +571,7 @@ def _choose_settings(ctx: "Context", args: argparse.Namespace, wanted: frozenset
 
 
 def _starts_gateway(home: Path, wanted: frozenset[str], optional: list[str]) -> bool:
-    return gateway.is_supported() and bool(wanted & {GATEWAY_ITEM, MODELS_ITEM}) and (
+    return _has_gateway(home) and bool(wanted & {GATEWAY_ITEM, MODELS_ITEM}) and (
         GATEWAY_ITEM in optional or is_outdated(home))
 
 
@@ -632,7 +637,11 @@ def run_install(args: argparse.Namespace, ctx: "Context") -> int:
             return USAGE_EXIT_CODE
         if not agents and (not args.only or set(args.only) & {HOOK_ITEM, RULES_ITEM}):
             raise claude_hooks.HooksError(_none_found_message(ctx.claude_dir()))
+        if asks and not args.only and not GATEWAY_SUPPORTED:
+            docker_setup.offer(home, ctx.ask, is_needed=True)
         wanted = _choose_items(ctx, args, agents, asks)
+        if asks and GATEWAY_SUPPORTED and GATEWAY_ITEM in wanted and not gateway.is_recorded(home):
+            docker_setup.offer(home, ctx.ask, is_needed=False)
         _choose_settings(ctx, args, wanted, asks)
         changed = differences(before, read(home))
         if not args.dry_run and MODELS_ITEM in wanted:
