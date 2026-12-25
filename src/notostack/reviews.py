@@ -5,15 +5,21 @@ First the project's check runs, which costs nothing. Then Claude reads the chang
 Hermes gets one try. If the result is still wrong, Claude repairs the files itself, without a shell. When Claude cannot
 answer, for example because the plan is used up, Hermes ends without it and the review waits in ``<home>/reviews.json``,
 for `notostack reviews --run`.
+
+Hermes waits for its plugins only so long and then ends without them. So everything here has to end before that, and no
+file may change afterwards: the time left bounds each step, and when Hermes ends first, this stops with it.
 """
 
 import argparse
 import json
+import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
@@ -32,7 +38,7 @@ from notostack.manifest import ManifestError, read_manifest
 from notostack.project import ProjectError, saved_check
 from notostack.settings import SettingsError, read
 from notostack.shared_rules import COOPERATION_BLOCK_ID
-from notostack.work import _lock_path, run_check
+from notostack.work import CHECK_TIMEOUT_SECONDS, _lock_path, run_check
 
 MODULE = "notostack.reviews"
 HOME_FLAG = "--home"
@@ -41,6 +47,7 @@ MAX_WAITING = 50
 MAX_TASK_CHARS = 20_000
 MAX_DIFF_CHARS = 60_000
 SHOWN_FILES = 40
+MIN_SECONDS = 30  # with less time left, Claude does not begin
 
 REVIEW = """Another coding agent, with a simpler model, has done the task below in this directory. Review its work. Read the
 changed files, and what they depend on. Report only faults that matter: the task is not met, a wrong result, a broken
@@ -88,13 +95,14 @@ REPAIRED = """[notostack] Faults were left, so Claude Code has repaired them in 
 {check}
 Change nothing more. Read the files that it changed, then give your final answer in full, and say in it what Claude Code repaired."""
 STILL_FAILS = "\nThe check `{check}` still fails. Say so to the user.\n"
+NOT_CHECKED = "\nNo time was left to run the check `{check}` again. Say so to the user.\n"
 WAITS = """[notostack] Claude Code could not review this change ({reason}). {check}Change nothing more. Give your final answer in
 full, and tell the user that the review by Claude is still missing: `notostack reviews --run` does it later."""
 NOT_REPAIRED = """[notostack] Faults are left, and Claude Code could not repair them ({reason}):
 
 {faults}
 
-Repair what you can, and run the tests. Then give your final answer in full, and tell the user which faults are left and
+Claude Code may have changed files before it stopped, so look at them first. Repair what you can, and run the tests. Then give your final answer in full, and tell the user which faults are left and
 that the review by Claude is still missing: `notostack reviews --run` does it later."""
 
 
@@ -129,8 +137,15 @@ class Tools:
     """What a review uses, replaceable in tests."""
 
     claude: Callable[..., tuple[str, Completion]] = field(default=ask_claude)
-    check: Callable[[str, Path], tuple[bool, str]] = field(default=run_check)
+    check: Callable[[str, Path, float], tuple[bool, str]] = field(default=run_check)
     clock: Callable[[], float] = field(default=time.time)
+    end: float = math.inf  # on the clock: when Hermes stops waiting
+
+    def left(self) -> float:
+        return self.end - self.clock()
+
+    def run_check(self, check: str, root: Path) -> tuple[bool, str]:
+        return self.check(check, root, max(1, round(min(CHECK_TIMEOUT_SECONDS, self.left()))))
 
 
 def _git(root: Path, *args: str) -> str | None:
@@ -173,6 +188,8 @@ def _diff(change: Change) -> str:
 
 
 def _ask(home: Path, change: Change, prompt: str, *, write: bool, tools: Tools) -> str:
+    if tools.left() < MIN_SECONDS:
+        raise AdapterError("no time was left before Hermes ends")
     settings = read(home)
     model, name = settings["review-model"], f"{int(tools.clock())}-review-{os.getpid()}"
     log = RunLog(home, name, Agent(f"{HANDOVER}:{name}", CLAUDE_CODE, HANDOVER, folder=str(change.root), model=model), tools.clock)
@@ -185,7 +202,7 @@ def _ask(home: Path, change: Change, prompt: str, *, write: bool, tools: Tools) 
             warn_stderr(f"the usage was not recorded ({exc})")
 
     try:
-        _, answer = tools.claude(prompt, change.root, write, model, settings["delegate-seconds"], log)
+        _, answer = tools.claude(prompt, change.root, write, model, min(settings["delegate-seconds"], tools.left()), log)
     except AdapterError as exc:
         if exc.completion:
             count(exc.completion)
@@ -258,7 +275,7 @@ def _is_worked_on(home: Path, root: Path) -> bool:
 def review(home: Path, change: Change, step: int, tools: Tools) -> Verdict:
     """``step`` 0: the first look. Later: Hermes has had its try, so Claude repairs what is left."""
     check = saved_check(home, change.root)
-    is_good, output = tools.check(check, change.root) if check else (True, "")
+    is_good, output = tools.run_check(check, change.root) if check else (True, "")
     faults = None if is_good else CHECK_FAILS.format(check=check, output=output)
     if faults and step == 0:
         return Verdict(TRY_AGAIN.format(faults=faults), is_last=False)
@@ -280,7 +297,11 @@ def review(home: Path, change: Change, step: int, tools: Tools) -> Verdict:
     except AdapterError as exc:
         _wait(home, change, tools)
         return Verdict(NOT_REPAIRED.format(reason=exc, faults=faults))
-    still = STILL_FAILS.format(check=check) if check and not tools.check(check, change.root)[0] else ""
+    still = ""
+    if check and tools.left() < MIN_SECONDS:
+        still = NOT_CHECKED.format(check=check)
+    elif check and not tools.run_check(check, change.root)[0]:
+        still = STILL_FAILS.format(check=check)
     return Verdict(REPAIRED.format(report=report, check=still))
 
 
@@ -294,18 +315,38 @@ def respond(request: Mapping[str, Any], home: Path, tools: Tools) -> Verdict:
     if (not files or not (root / ".git").exists() or _is_worked_on(home, root)
             or not any(block.block_id == COOPERATION_BLOCK_ID for block in read_manifest(home).blocks)):
         return Verdict()
+    seconds = request.get("seconds")
+    if isinstance(seconds, (int, float)):
+        tools = replace(tools, end=tools.clock() + seconds)
     task = task if isinstance(task, str) and task.strip() else "(not known: judge the change by itself)"
     return review(home, Change(root, task[:MAX_TASK_CHARS], files), int(request.get("step") or 0), tools)
 
 
+def _end_with_input() -> None:
+    """The plugin keeps the input open while it waits. When it ends, because the user stopped Hermes or Hermes is gone,
+    this program stops, and with it the check or Claude."""
+    while os.read(sys.stdin.fileno(), 1024):  # not sys.stdin.read: its lock would disturb the end of Python
+        pass
+    if os.name == "nt":  # a waiting thread hears no signal there
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(os.getpid())], capture_output=True)
+    else:
+        signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
+
+
 def main(argv: list[str] | None = None) -> int:
-    """For the plugin: the request as JSON on stdin, the answer as JSON on stdout. A fault here never holds Hermes up."""
+    """For the plugin: the request as one line of JSON on stdin, the answer as JSON on stdout. A fault here never holds Hermes up."""
     args = sys.argv[1:] if argv is None else argv
     if len(args) != 2 or args[0] != HOME_FLAG:
         print(f"usage: python -I -m {MODULE} {HOME_FLAG} HOME", file=sys.stderr)
         return 2
+    if os.name != "nt":
+        signal.signal(signal.SIGINT, signal.default_int_handler)  # a program in the background can inherit "ignore"
     try:
-        verdict = respond(json.loads(sys.stdin.buffer.read().decode("utf-8")), Path(args[1]), Tools())
+        request = json.loads(sys.stdin.buffer.readline().decode("utf-8"))
+        threading.Thread(target=_end_with_input, daemon=True).start()
+        verdict = respond(request, Path(args[1]), Tools())
+    except KeyboardInterrupt:
+        return FAILURE_EXIT_CODE
     except Exception as exc:  # noqa: BLE001 - Hermes must be able to end
         print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return FAILURE_EXIT_CODE

@@ -4,8 +4,11 @@ import io
 import json
 import os
 import subprocess
+import sys
+import time
 import unittest
 from dataclasses import replace
+from pathlib import Path
 from unittest import mock
 
 from notostack import reviews
@@ -39,20 +42,23 @@ class ReviewTests(Sandbox):
             patch = mock.patch(name, value)
             patch.start()
             self.addCleanup(patch.stop)
-        self.calls, self.answers, self.checks = [], [], []
-        self.tools = reviews.Tools(self.claude_says, self.check_says, lambda: 1_800_000_000.0)
+        self.calls, self.answers, self.checks, self.limits = [], [], [], []
+        self.now, self.takes = 1_800_000_000.0, 0
+        self.tools = reviews.Tools(self.claude_says, self.check_says, lambda: self.now)
 
     def git(self, *args):
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@localhost", "-C", str(self.repo), *args], check=True)
 
     def claude_says(self, prompt, cwd, write, model, timeout, log):
         self.calls.append((prompt, cwd, write, model))
+        self.limits.append(timeout)
+        self.now += self.takes
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
         return model, Completion(answer, "claude-sonnet", 7, cost_usd=0.1)
 
-    def check_says(self, check, project):
+    def check_says(self, check, project, timeout):
         return self.checks.pop(0)
 
     def with_check(self, *results):
@@ -127,6 +133,37 @@ class ReviewTests(Sandbox):
         self.assertEqual(self.run_cli("reviews", "--clear")[0], 0)
         self.assertEqual(reviews.read_waiting(self.home), [])
 
+    def test_claude_stops_before_hermes_does_and_begins_nothing_that_cannot_end_in_time(self):
+        self.answers = ["OK"]
+        self.ask(seconds=200)
+        self.assertEqual(self.limits, [200])
+        self.takes, self.answers = 175, ["a.py:1 is wrong"]
+        found = self.ask(step=1, seconds=200)
+        self.assertIn("no time was left", found.message)
+        self.assertEqual([write for _, _, write, _ in self.calls], [False, False])
+        self.assertIn("no time was left", self.ask(seconds=20).message)
+        self.assertEqual(len(reviews.read_waiting(self.home)), 2)
+
+    def test_when_hermes_stops_first_the_review_and_what_it_started_stop(self):
+        started, late = self.root / "started", self.root / "late"
+        (self.repo / "slow.py").write_text(f"import pathlib, time\npathlib.Path({str(started)!r}).touch()\ntime.sleep(4)\n"
+                                           f"pathlib.Path({str(late)!r}).touch()\n")
+        (self.home / "projects.json").write_text(json.dumps({"projects": {str(self.repo): {
+            "check": f'"{sys.executable}" slow.py'}}}), encoding="utf-8")
+        command = [sys.executable, "-m", "notostack.reviews", "--home", str(self.home)]
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              env={**os.environ, "PYTHONPATH": str(Path(reviews.__file__).parents[1])}) as process:
+            process.stdin.write(json.dumps({"project": str(self.repo), "files": ["a.py"], "step": 0}).encode() + b"\n")
+            process.stdin.flush()
+            end = time.monotonic() + 20
+            while not started.exists() and time.monotonic() < end:
+                time.sleep(0.05)
+            self.assertTrue(started.exists())
+            process.stdin.close()
+            self.assertEqual(process.stdout.read(), b"")
+        time.sleep(4.5)
+        self.assertFalse(late.exists())
+
     def test_nothing_is_reviewed_where_it_should_not_be(self):
         nothing = reviews.Verdict()
         self.assertEqual(self.ask(files=[str(self.root / "elsewhere")]), nothing)
@@ -146,6 +183,7 @@ class ReviewTests(Sandbox):
     def test_the_plugins_command_answers_in_json_or_fails(self):
         for text, code in (('{"project": ""}', 0), ("{", 1)):
             with mock.patch("sys.stdin", mock.Mock(buffer=io.BytesIO(text.encode()))), \
+                    mock.patch("notostack.reviews._end_with_input"), \
                     mock.patch("sys.stdout", new_callable=io.StringIO) as out, mock.patch("sys.stderr", io.StringIO()):
                 self.assertEqual(reviews.main(["--home", str(self.home)]), code)
             if not code:

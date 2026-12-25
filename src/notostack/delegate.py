@@ -136,7 +136,12 @@ def take_snapshot(project: Path, task: str = "") -> Snapshot:
         head = _git(root, "rev-parse", "--verify", "HEAD").decode().strip()
     except DelegateError as exc:
         raise DelegateError(f"this needs a git repository with at least one commit ({exc})") from None
-    commit = _git(root, "stash", "create").decode().strip() or head
+    try:
+        commit = _git(root, "stash", "create").decode().strip() or head
+    except DelegateError:  # git also fails, now and then, on a file that was written again with the text it had
+        if _git(root, "diff", "--name-only", "--no-ext-diff", "HEAD"):
+            raise
+        commit = head
     untracked = [name for name in _git(root, "ls-files", "--others", "--exclude-standard", "-z").split(b"\0") if name]
     names = [os.fsdecode(name) for name in untracked]
     files = [name for name in names if not name.endswith("/")]  # the others are repositories of their own
