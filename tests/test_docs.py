@@ -105,7 +105,7 @@ class ChangelogTests(unittest.TestCase):
         if sections[0].startswith("Unreleased\n"):  # work after the release, until the owner picks its version
             sections = sections[1:]
         self.assertTrue(sections[0].startswith(f"v{__version__} "), sections[0][:20])
-        tagged = ("v0.1.", "v0.9.2 ", "v0.9.3 ", "v0.9.4 ", "v0.9.5 ", "v0.9.6 ", "v0.9.7 ", "v0.10.0 ", "v0.10.1 ", "v0.11.0 ", "v0.11.1 ")  # releases that have a git tag; every other older entry is an untagged milestone
+        tagged = ("v0.1.", "v0.9.2 ", "v0.9.3 ", "v0.9.4 ", "v0.9.5 ", "v0.9.6 ", "v0.9.7 ", "v0.10.0 ", "v0.10.1 ", "v0.11.0 ", "v0.11.1 ", "v0.12.0 ")  # releases that have a git tag; every other older entry is an untagged milestone
         older = [s for s in sections[1:] if not s.startswith(tagged)]
         self.assertGreaterEqual(len(older), 9)
         for section in older:
