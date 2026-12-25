@@ -61,10 +61,11 @@ only when the work is not done twice, so:
 
 1. Do not study the code first. `notostack delegate --to hermes --apply "TASK"`, with a 10 minute timeout: it puts the
    changes into the files{check}. Hermes does not see this conversation: give the user's own words, the
-   files they name, and what you know from here. Split what takes longer than 9 minutes into separate parts.
+   files they name, and what you know from here. Split what takes longer than 9 minutes into separate parts, and hand over
+   all of them before you edit anything.
 2. While it runs, {meanwhile}, and read nothing meanwhile.
-3. Then read the change once (`git diff`, and the new files). Repair real faults only. Do not write again what works, and
-   do not polish it.
+3. Then read the change once (`git diff`, and the new files). Run the tests, and repair real faults only: what the
+   user asked for and does not work. Do not write again what works, and add no limits, cases or features of your own.
 4. If the command fails or no model answers, give the same task to a subagent: model haiku for routine work, else sonnet.
 
 Tell the user in one short sentence that Hermes does this part."""

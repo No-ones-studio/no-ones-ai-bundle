@@ -177,6 +177,23 @@ class CopyTests(DelegateSandbox):
                 self.assertIn(word, out)
         self.assertEqual(self.delegate("--apply", "--json", "x")[0], 2)
 
+    def test_apply_gives_the_agent_one_try_at_a_check_that_fails(self):
+        check = f'"{sys.executable}" -c "import pathlib, sys; sys.exit(pathlib.Path(\'new.txt\').read_text() != \'right\')"'
+        self.home.mkdir(exist_ok=True)
+        (self.home / "projects.json").write_text(json.dumps({"projects": {str(self.repo): {"check": check}}}), encoding="utf-8")
+        texts = ["wrong", "right"]
+        self.act = lambda cwd: (cwd / "new.txt").write_text(texts.pop(0))
+        code, out, err = self.delegate("--apply", "make it")
+        self.assertEqual((code, (self.repo / "new.txt").read_text(), len(self.calls)), (0, "right", 2), out + err)
+        self.assertIn("one more try", out)
+        self.assertIn("FAILS", self.calls[1][0][-1])
+        (self.repo / "new.txt").unlink()
+        texts[:] = ["wrong", "wrong again", "right"]
+        self.assertEqual((self.delegate("--apply", "make it")[0], len(self.calls)), (1, 4))
+        (self.repo / "new.txt").unlink()
+        texts[:] = ["wrong", "right"]
+        self.assertEqual((self.delegate("--apply", "--timeout", "50", "make it")[0], len(self.calls)), (1, 5), "no time is left")
+
     def test_apply_changes_nothing_when_the_file_was_edited_meanwhile(self):
         def act(cwd):
             (cwd / "a.txt").write_bytes(b"two\n")

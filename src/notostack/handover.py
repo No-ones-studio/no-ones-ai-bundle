@@ -11,11 +11,12 @@ import os
 import re
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 EVENT = "PreToolUse"
-DIRNAME = "handovers"
+DIRNAME, LOCK_FILENAME = "handovers", "handovers.lock"
 EDITS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 SHELLS = ("Bash", "PowerShell")
 SESSION_ENV = "CLAUDE_CODE_SESSION_ID"  # Claude Code gives it to the commands it runs
@@ -45,11 +46,18 @@ def _read(path: Path) -> dict[str, Any] | None:
         return None
 
 
-def _write(path: Path, state: dict[str, Any]) -> None:
-    from notostack.fileio import atomic_write_text  # only here: most calls of the hook write nothing
+def _change(path: Path, change: Callable[[dict[str, Any]], dict[str, Any] | None]) -> None:
+    """One change at a time, because parts of a job can end together. None: the hold ends."""
+    from notostack.fileio import atomic_write_text, file_lock  # only here: most calls of the hook write nothing
 
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    atomic_write_text(path, json.dumps(state))
+    with file_lock(path.parent.parent / LOCK_FILENAME):
+        before = _read(path) or {}
+        after = change(before)
+        if after is None:
+            path.unlink(missing_ok=True)
+        elif after != before:
+            atomic_write_text(path, json.dumps(after))
 
 
 def begin(home: Path, session: Any, project: Path, now: float) -> bool:
@@ -61,7 +69,7 @@ def begin(home: Path, session: Any, project: Path, now: float) -> bool:
         for old in path.parent.iterdir():
             if now - old.stat().st_mtime > KEPT_SECONDS:
                 old.unlink(missing_ok=True)
-    _write(path, {"project": os.path.realpath(project), "until": now + KEPT_SECONDS})
+    _change(path, lambda _: {"project": os.path.realpath(project), "until": now + KEPT_SECONDS})
     return True
 
 
@@ -71,12 +79,30 @@ def end(home: Path, session: Any) -> None:
         path.unlink(missing_ok=True)
 
 
-def started(home: Path, session: Any, seconds: float, now: float) -> None:
-    """Hermes is at work, for this long at most."""
+def started(home: Path, session: Any, part: str, seconds: float, now: float) -> None:
+    """Hermes is at work on this part, for so long at most."""
+    path = _path(home, session)
+    if path and path.exists():
+        _change(path, lambda state: {**state, "until": now, "running": {
+            **state.get("running", {}), part: now + seconds + SPARE_SECONDS}} if state else None)
+
+
+def ended(home: Path, session: Any, part: str, now: float) -> None:
+    """The hold ends with the last part that is at work."""
+    def change(state: dict[str, Any]) -> dict[str, Any] | None:
+        running = {name: until for name, until in state.get("running", {}).items() if name != part and until > now}
+        return {**state, "running": running} if running else None
+
+    path = _path(home, session)
+    if path and path.exists():
+        _change(path, change)
+
+
+def is_alone(home: Path, session: Any, part: str) -> bool:
+    """Whether no other part of the job is at work."""
     path = _path(home, session)
     state = _read(path) if path else None
-    if state:
-        _write(path, {**state, "until": now + seconds + SPARE_SECONDS})
+    return not state or not set(state.get("running", {})) - {part}
 
 
 def _only_reads(command: str) -> bool:
@@ -109,11 +135,11 @@ def respond(payload: Any, home: Path, now: float) -> dict[str, Any] | None:
     state = _read(path) if path else None
     if state is None or not isinstance(given, dict):
         return None
-    if now > state["until"]:
+    if now > max([state["until"], *state.get("running", {}).values()]):
         path.unlink(missing_ok=True)
         return None
     if payload.get("tool_name") in SHELLS and HANDOVER.search(str(given.get("command"))):
-        _write(path, {**state, "until": now + START_SECONDS})  # `delegate` itself makes it longer
+        _change(path, lambda state: {**state, "until": now + START_SECONDS})  # `delegate` itself makes it longer
         return None
     what = _waits(payload.get("tool_name"), given, state["project"], payload.get("cwd"))
     return {"hookSpecificOutput": {"hookEventName": EVENT, "permissionDecision": "deny",

@@ -76,7 +76,7 @@ class HandoverTests(SortingSandbox):
         self.assertIsNotNone(self.edit(now=NOW + 20))
         self.assertIsNone(self.edit(now=NOW + 40), "it was refused")
         self.respond(now=NOW)
-        handover.started(self.home, "s", 540, NOW)
+        handover.started(self.home, "s", "1", 540, NOW)
         self.assertIsNotNone(self.edit(now=NOW + 600))
         self.assertIsNone(self.edit(now=NOW + 700), "it was killed")
 
@@ -99,6 +99,17 @@ class HandoverTests(SortingSandbox):
                         except RuntimeError:
                             pass
                     self.assertEqual(self.edit() is None, is_free)
+
+    def test_with_several_parts_the_last_one_ends_it(self):
+        self.respond()
+        for part in ("1", "2"):
+            handover.started(self.home, "s", part, 540, NOW)
+        self.assertFalse(handover.is_alone(self.home, "s", "1"))
+        handover.ended(self.home, "s", "1", NOW + 50)
+        self.assertIsNotNone(self.edit(now=NOW + 60))
+        self.assertTrue(handover.is_alone(self.home, "s", "2"))
+        handover.ended(self.home, "s", "2", NOW + 70)
+        self.assertIsNone(self.edit(now=NOW + 80))
 
     def test_any_fault_lets_the_edit_through(self):
         self.respond()

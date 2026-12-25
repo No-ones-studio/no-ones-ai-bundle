@@ -772,7 +772,7 @@ def _uninstall_all(ctx: "Context", manifest: Manifest, purge: bool) -> None:
     agent_models.remove_leftovers(manifest)
     for warning in claude_hooks.uninstall(home):
         print(f"warning: {warning}", file=sys.stderr)
-    for name in (reviews.FILENAME, reviews.LOCK_FILENAME, sorting.REST_FILENAME):
+    for name in (reviews.FILENAME, reviews.LOCK_FILENAME, sorting.REST_FILENAME, handover.LOCK_FILENAME):
         (home / name).unlink(missing_ok=True)
     shutil.rmtree(home / handover.DIRNAME, ignore_errors=True)
     if purge and manifest.secrets:

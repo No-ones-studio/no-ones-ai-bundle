@@ -66,6 +66,15 @@ WRITE_RULE = (
 NO_SHELL_RULE = " You have no shell, so write no script to check your work."
 MISSING = "\n\nThese files of the project are new and not in your copy. If you need one, say so and do not look for it: {names}"
 MAX_MISSING_NAMES = 20
+MIN_RETRY_SECONDS = 60
+RETRY = """{task}
+
+# What is left to do
+
+You have done the task above in these files: {files}
+Now {failure}
+
+Find the cause and repair it. Change a test only when the test itself is wrong."""
 NO_CHANGE = "no files were changed: the report may only describe the work, so do not take it as done"
 # Newer Hermes versions hand each run to a background process of their home, which keeps the environment that the first
 # run gave it. So the limits set here reach it only in a home of its own.
@@ -563,8 +572,8 @@ def apply_patch(project: Path, patch: Path) -> str | None:
     return None
 
 
-def _apply(home: Path, project: Path, report: Report) -> tuple[bool, str]:
-    """Whether the changes are in the files and the check does not fail, and what to tell the caller."""
+def _apply(home: Path, project: Path, report: Report) -> tuple[bool, str, str | None]:
+    """Whether the changes are in the files and the check does not fail, what to tell the caller, and how the check failed."""
     from notostack.project import ProjectError, saved_check  # imported here: these modules import this one
     from notostack.work import run_check
 
@@ -572,16 +581,35 @@ def _apply(home: Path, project: Path, report: Report) -> tuple[bool, str]:
     problem = apply_patch(project, report.patch)
     if problem:
         return False, (f"NOT applied, because the files changed meanwhile: {problem}\nThe changes to {files}\nare in "
-                       f"{shlex.quote(str(report.patch))}")
+                       f"{shlex.quote(str(report.patch))}"), None
     report.patch.unlink(missing_ok=True)
     try:
         check = saved_check(home, project)
     except ProjectError as exc:
-        return False, f"applied to {files}\nno check was run: {exc}"
+        return False, f"applied to {files}\nno check was run: {exc}", None
     if check is None:
-        return True, f"applied to {files}\nno check is saved for this project, so run its tests"
+        return True, f"applied to {files}\nno check is saved for this project, so run its tests", None
     is_good, output = run_check(check, project)
-    return is_good, f"applied to {files}\nthe check `{check}` " + ("succeeds" if is_good else f"FAILS and ends with:\n{output}")
+    if is_good:
+        return True, f"applied to {files}\nthe check `{check}` succeeds", None
+    failure = f"the check `{check}` FAILS and ends with:\n{output}"
+    return False, f"applied to {files}\n{failure}", failure
+
+
+def _try_again(home: Path, project: Path, peer: str, task: str, first: Report, failure: str, *, shell: bool, model: str | None,
+               end: float, clock: Callable[[], float]) -> tuple[bool, str] | None:
+    """The same agent's one try at a check that fails after its work. None when there is no time, or it changed nothing."""
+    if end - clock() < MIN_RETRY_SECONDS:
+        return None
+    asked = RETRY.format(task=task, files=", ".join(f"`{name}`" for name in first.files), failure=failure)
+    try:
+        report = delegate(home, project, peer, asked, write=True, shell=shell, model=model, timeout=end - clock(), clock=clock)
+        if report.patch:
+            is_good, said, _ = _apply(home, project, report)
+            return is_good, f"{report.text[:MAX_REPORT_CHARS]}\n\n{said}"
+    except (DelegateError, AdapterError, GatewayError, OSError) as exc:
+        warn_stderr(f"the second try failed: {exc}")
+    return None
 
 
 def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
@@ -601,6 +629,9 @@ def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser
     parser.add_argument("task", help="the task text, or - to read it from stdin")
 
 
+PART = str(os.getpid())  # this command, among the parts of a job that Claude hands over
+
+
 def _time_limit(home: Path) -> float:
     try:
         return read(home)["delegate-seconds"]
@@ -613,11 +644,11 @@ def run(args: argparse.Namespace, home: Path, clock: Callable[[], float]) -> int
     is_awaited = args.to == HERMES and session and not os.environ.get(RUNNING_ENV)
     try:
         if is_awaited:
-            handover.started(home, session, args.timeout or _time_limit(home), clock())
+            handover.started(home, session, PART, args.timeout or _time_limit(home), clock())
         return _run_task(args, home, clock)
     finally:
         if is_awaited:
-            handover.end(home, session)
+            handover.ended(home, session, PART, clock())
 
 
 def _run_task(args: argparse.Namespace, home: Path, clock: Callable[[], float]) -> int:
@@ -638,8 +669,10 @@ def _run_task(args: argparse.Namespace, home: Path, clock: Callable[[], float]) 
     try:
         if project is None:
             raise DelegateError("the working directory no longer exists")
+        seconds = args.timeout or read(home)["delegate-seconds"]
+        end = clock() + seconds
         report = delegate(home, project, args.to, task, write=args.write or args.apply, shell=args.shell, model=args.model,
-                          timeout=args.timeout or read(home)["delegate-seconds"], clock=clock)
+                          timeout=seconds, clock=clock)
     except (DelegateError, AdapterError, CatalogError, GatewayError, LedgerTooNew, ManifestError, SecretsError, SettingsError,
             OSError) as exc:
         if args.json:
@@ -660,10 +693,15 @@ def _run_task(args: argparse.Namespace, home: Path, clock: Callable[[], float]) 
     is_good = True
     if report.patch and args.apply:
         try:
-            is_good, said = _apply(home, project, report)
+            is_good, said, failure = _apply(home, project, report)
         except (DelegateError, OSError) as exc:
-            is_good, said = False, f"error: {exc}"
-        print(f"\n{said}")
+            is_good, said, failure = False, f"error: {exc}", None
+        print(f"\n{said}", flush=True)
+        if failure and handover.is_alone(home, os.environ.get(handover.SESSION_ENV), PART):  # else another part may be missing
+            again = _try_again(home, project, args.to, task, report, failure, shell=args.shell, model=args.model, end=end, clock=clock)
+            if again:
+                is_good = again[0]
+                print(f"\n{args.to} had one more try at the check:\n{again[1]}")
     elif report.patch:
         print(f"\nchanged {len(report.files)} files: {', '.join(report.files[:20])}\nnot applied. Read it, then from the "
               f"repository's top directory: git apply {shlex.quote(str(report.patch))}")
