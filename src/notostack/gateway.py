@@ -26,11 +26,12 @@ from importlib.resources import files
 from pathlib import Path
 
 from notostack.adapters import local_opener
-from notostack.catalog import CLAUDE_TIERS, Model
+from notostack.catalog import CLAUDE_TIERS, LOCAL_TIER, Model
 from notostack.consent import Ask, Clock, Write, grant_consent
 from notostack.fileio import atomic_write_text, make_private_dir
 from notostack.manifest import Manifest, read_manifest, update_manifest
 from notostack.registry import ToolSpec
+from notostack.router import FREE_TIER
 
 TOOL = "litellm"
 GATEWAY_DIRNAME = "gateway"
@@ -38,6 +39,7 @@ VENV_DIRNAME = "venv"
 LOCK_COPY_FILENAME = "lock.txt"
 CONFIG_FILENAME = "config.yaml"  # JSON text, which YAML readers accept
 KEY_FILENAME = "master.key"
+LOCAL_KEY_FILENAME = "local.key"  # opens the local models only: for an agent in a project not listed for free models
 PID_FILENAME = "proxy.pid"
 LOG_FILENAME = "proxy.log"
 HOST = "127.0.0.1"
@@ -49,6 +51,10 @@ MAX_PORT = 65535
 GATEWAY_BINARY = "litellm-gateway"
 HEALTH_PATH = "/health/liveliness"
 SECRET_ENV_PREFIX = "NOTOSTACK_SECRET_"
+GUARD_ENV = "NOTOSTACK_GUARD"  # read by gateway_launcher.py
+ROTATION_FILENAME = "rotation.json"  # which free models work, written by gateway_launcher.Rotation
+ROTATING_MODEL = "notostack-free"  # the gateway's own model: whichever free model works
+AGENT_CONTEXT_TOKENS = 64_000  # Hermes refuses a smaller window, and Codex's own prompt is about 10,000 tokens
 START_TIMEOUT_SECONDS = 120.0
 STOP_TIMEOUT_SECONDS = 10.0
 POLL_SECONDS = 0.2
@@ -245,6 +251,8 @@ def render_config(
     for model in catalog:
         if model.provider != TOOL:
             continue
+        if model.id == ROTATING_MODEL:
+            raise GatewayError(f"model {model.id!r}: this id is the gateway's own; rename the entry in models.json")
         if model.tier in CLAUDE_TIERS:
             raise GatewayError(f"model {model.id!r}: Claude tiers never go through the gateway (subscription OAuth)")
         upstream = model.upstream or model.id
@@ -260,8 +268,53 @@ def render_config(
         else:
             skipped.append(f"{model.id}: secret {model.secret!r} is not stored (notostack secret set {model.secret})")
             continue
+        # Codex CLI speaks only the Responses API. LiteLLM answers it from Chat Completions, which every upstream has.
+        params["use_chat_completions_api"] = True
         entries.append({"model_name": model.id, "litellm_params": params})
     return GatewayConfig({"model_list": entries}, tuple(dict.fromkeys(needed)), tuple(skipped))
+
+
+def is_agent_sized(model: Model) -> bool:
+    return model.context_tokens is None or model.context_tokens >= AGENT_CONTEXT_TOKENS
+
+
+def rotating_model(catalog: Sequence[Model]) -> Model | None:
+    """The model that stands for every free one with room for an agent, or None when there is none."""
+    free = [m for m in catalog if m.provider == TOOL and m.tier == FREE_TIER and is_agent_sized(m)]
+    if not free:
+        return None
+    windows = [model.context_tokens for model in free if model.context_tokens]
+    return Model(id=ROTATING_MODEL, tier=FREE_TIER, provider=TOOL, limits=None,
+                 context_tokens=min(windows) if windows else None)
+
+
+@dataclass(frozen=True)
+class Health:
+    """How a model behaved since the gateway started."""
+
+    served: int
+    retry_at: float
+    error: str | None
+
+
+def model_health(home: Path) -> dict[str, Health]:
+    """Empty when the gateway does not run, or has not been asked anything yet."""
+    try:
+        data = json.loads((gateway_dir(home) / ROTATION_FILENAME).read_text(encoding="utf-8"))
+        return {name: Health(int(entry["served"]), float(entry["retry_at"]), entry["error"])
+                for name, entry in data["models"].items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def served_models(catalog: Sequence[Model], rendered: GatewayConfig) -> list[dict]:
+    """What the launcher needs to list the models and to keep the local key to the local ones."""
+    names = {entry["model_name"] for entry in rendered.config["model_list"]}
+    rotating = rotating_model([model for model in catalog if model.id in names])
+    return [
+        {"id": model.id, "local": model.tier == LOCAL_TIER, "context_tokens": model.context_tokens}
+        for model in (*catalog, *([rotating] if rotating else [])) if model.id in names or model is rotating
+    ]
 
 
 def scrubbed_env(home: Path, master_key: str, secret_values: Mapping[str, str]) -> dict[str, str]:
@@ -351,7 +404,7 @@ def _healthy(port: int) -> bool:
 
 
 def _clear_run_files(home: Path) -> None:
-    for name in (KEY_FILENAME, PID_FILENAME):
+    for name in (KEY_FILENAME, LOCAL_KEY_FILENAME, PID_FILENAME, ROTATION_FILENAME):
         (gateway_dir(home) / name).unlink(missing_ok=True)
 
 
@@ -374,8 +427,10 @@ def status(home: Path, healthy: Callable[[int], bool] = _healthy) -> Status:
     return Status(running=True, healthy=ok, pid=record.pid, port=record.port)
 
 
-def key_for(home: Path, host: str, port: int | None) -> tuple[str, Callable[[], bool]]:
-    """The master key for a request to host:port, and the check to run after connecting and before
+def key_for(
+    home: Path, host: str, port: int | None, filename: str = KEY_FILENAME
+) -> tuple[str, Callable[[], bool]]:
+    """The master key (or the other key file named) for a request to host:port, and the check to run after connecting and before
     sending anything. The proxy holds the port for its whole life, so if it is still alive after the
     connect, the connection reached it."""
     _require_posix()
@@ -387,7 +442,7 @@ def key_for(home: Path, host: str, port: int | None) -> tuple[str, Callable[[], 
     if (host, port) != (HOST, record.port):
         raise GatewayError(f"refusing to send the gateway key to {host}:{port}; the gateway is {HOST}:{record.port}")
     try:
-        key = (gateway_dir(home) / KEY_FILENAME).read_text(encoding="utf-8").strip()
+        key = (gateway_dir(home) / filename).read_text(encoding="utf-8").strip()
     except OSError:
         raise GatewayError("no gateway key (is the gateway running?)") from None
     return key, lambda: _read_record(home) == record and _proxy_alive(home, record)
@@ -485,14 +540,22 @@ def start(
             values[secret_env_name(name)] = value
         atomic_write_text(base / CONFIG_FILENAME, json.dumps(rendered.config, indent=2) + "\n")
         key = "sk-" + secrets.token_hex(32)
-        process = _spawn(home, listener, scrubbed_env(home, key, values))
+        local_key = "sk-" + secrets.token_hex(32)
+        models = served_models(catalog, rendered)
+        served = {model["id"] for model in models}
+        guard = {
+            "local_key": local_key, "models": models, "rotating": ROTATING_MODEL, "state": str(base / ROTATION_FILENAME),
+            "rotate": [m.id for m in catalog if m.id in served and m.tier == FREE_TIER and is_agent_sized(m)],
+        }
+        process = _spawn(home, listener, {**scrubbed_env(home, key, values), GUARD_ENV: json.dumps(guard)})
     # Our copy of the socket is closed now: only the launcher holds the port.
     _CHILDREN[process.pid] = process
     record = _Record(process.pid, port, process_start(process.pid))
     with _open_private(base / PID_FILENAME) as handle:  # state before key: a key never exists without it
         json.dump({"pid": record.pid, "port": record.port, "started": record.started}, handle)
-    with _open_private(base / KEY_FILENAME) as handle:
-        handle.write(key)
+    for name, value in ((LOCAL_KEY_FILENAME, local_key), (KEY_FILENAME, key)):
+        with _open_private(base / name) as handle:
+            handle.write(value)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         # Health first, then liveness: an answer counts only if our process is still there after it.
@@ -515,7 +578,8 @@ def stop(home: Path, timeout: float = STOP_TIMEOUT_SECONDS) -> bool:
     if record is None or not _same_process(home, record):
         _clear_run_files(home)
         return False
-    (gateway_dir(home) / KEY_FILENAME).unlink(missing_ok=True)  # before signalling: no new requests
+    for name in (KEY_FILENAME, LOCAL_KEY_FILENAME):  # before signalling: no new requests
+        (gateway_dir(home) / name).unlink(missing_ok=True)
     pid = record.pid
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:

@@ -7,16 +7,260 @@ standard library and the venv's packages. Argument 1 is the descriptor of a list
 The LiteLLM internals it relies on are the three constants below. LiteLLM reads CONFIG_FILE_PATH
 and LITELLM_MASTER_KEY from the environment when the app starts. Upgrading LiteLLM means updating
 these and rerunning the live handoff check.
+
+Around the app sits ``Guard``. The gateway has two keys: the master key, and a local key that opens
+the local models only. An agent working in a project that is not listed for free models gets the
+local key, so its code cannot reach a free API. It also serves one model of its own, which stands for
+whichever free model works (``Rotation``).
 """
 
+import asyncio
+import hmac
+import json
+import os
 import socket
 import sys
+import time
 from importlib import import_module, metadata
 
 LITELLM_VERSION = "1.110.1"
 APP_MODULE = "litellm.proxy.proxy_server"
 APP_NAME = "app"
 LOOPBACK = "127.0.0.1"
+GUARD_ENV = "NOTOSTACK_GUARD"
+MODEL_PATHS = frozenset({"/v1/models", "/models"})
+CHAT_PATHS = frozenset({"/v1/chat/completions", "/chat/completions", "/v1/responses", "/responses"})
+BEARER = b"bearer "
+
+
+# What a failed model does before it is tried again, longer after each failure in a row.
+REST_SECONDS = (300, 1800, 7200, 21600)
+RATE_LIMIT_REST_SECONDS = 60
+RATE_LIMITED = 429
+# The request itself may be at fault (too long, a field this model does not know): try the next model, rest none.
+REQUEST_FAULTS = frozenset({400, 413, 422})
+CLIENT_GONE = 499  # LiteLLM's status when the agent closed the connection: no model is at fault
+ANSWER_SECONDS = 180  # a rotating model that has not begun to answer by then has failed
+
+
+class Rotation:
+    """Which free models work. The one that answered last stays in use until it fails."""
+
+    def __init__(self, ids, path, clock=time.time):
+        self._ids = ids
+        self._path = path
+        self._clock = clock
+        self._current = None
+        self._models = {}
+
+    def order(self):
+        """Every model, the working one first; those that rest come last, the first to wake up first."""
+        now = self._clock()
+
+        def place(model_id):
+            retry_at = self._models.get(model_id, {}).get("retry_at", 0)
+            return (retry_at if retry_at > now else 0, model_id != self._current)
+
+        return sorted(self._ids, key=place)
+
+    def note(self, model_id, status, retry_after=None):
+        """Remember how a model answered. ``status`` None: it did not answer in time."""
+        entry = self._models.setdefault(model_id, {"served": 0, "failures": 0, "retry_at": 0, "error": None})
+        if status is not None and status < 400:
+            entry.update(served=entry["served"] + 1, failures=0, retry_at=0, error=None)
+            if model_id in self._ids:
+                self._current = model_id
+        elif status in REQUEST_FAULTS or status == CLIENT_GONE:
+            return
+        else:
+            rest = REST_SECONDS[min(entry["failures"], len(REST_SECONDS) - 1)]
+            if status == RATE_LIMITED:
+                rest = min(retry_after or RATE_LIMIT_REST_SECONDS, REST_SECONDS[-1])
+            entry.update(failures=entry["failures"] + 1, retry_at=self._clock() + rest,
+                         error=f"HTTP {status}" if status else "no answer in time")
+        self._save()
+
+    def _save(self):
+        temporary = f"{self._path}.tmp"
+        try:
+            with open(temporary, "w", encoding="utf-8") as handle:
+                json.dump({"current": self._current, "models": self._models}, handle)
+            os.replace(temporary, self._path)
+        except OSError as exc:
+            print(f"cannot save which free models work: {type(exc).__name__}", file=sys.stderr)
+
+
+class Guard:
+    """ASGI wrapper: lists the models with their context windows, holds the local key to the local models, and
+    passes a request for the rotating model on to the first free model that answers."""
+
+    def __init__(self, app, master_key, local_key, models, rotating, rotation, answer_seconds=ANSWER_SECONDS):
+        self._app = app
+        self._master = master_key.encode()
+        self._local = local_key.encode()
+        self._models = models
+        self._ids = {model["id"] for model in models}
+        self._local_ids = {model["id"] for model in models if model["local"]}
+        self._rotating = rotating
+        self._rotation = rotation
+        self._answer_seconds = answer_seconds
+
+    async def __call__(self, scope, receive, send):
+        key = self._key(scope)
+        is_local = hmac.compare_digest(key, self._local)
+        is_master = hmac.compare_digest(key, self._master)
+        if not (is_local or is_master):
+            return await self._app(scope, receive, send)
+        if scope["type"] == "http" and scope["method"] == "GET" and scope["path"] in MODEL_PATHS:
+            return await _reply(send, 200, self._listing(is_local))
+        is_chat = scope["type"] == "http" and scope["method"] == "POST" and scope["path"] in CHAT_PATHS
+        if not is_chat:
+            if is_master:
+                return await self._app(scope, receive, send)
+            if scope["type"] != "http":
+                return await send({"type": "websocket.close", "code": 1008})
+            return await _refuse(send, "this key opens only the chat and responses endpoints")
+        body = await _body(receive)
+        try:
+            data = json.loads(body)
+        except ValueError:
+            data = None
+        refusal = self._refusal(data) if is_local else None
+        if refusal:
+            return await _refuse(send, refusal)
+        headers = [pair for pair in scope["headers"] if pair[0].lower() != b"authorization"]
+        scope = {**scope, "headers": [*headers, (b"authorization", b"Bearer " + self._master)]}
+        model = data.get("model") if isinstance(data, dict) else None
+        if model == self._rotating:
+            return await self._rotate(scope, receive, send, data)
+        attempt = Attempt(self._app, scope, receive, send, body, None)
+        await attempt.run()
+        if isinstance(model, str) and model in self._ids and attempt.status is not None:
+            self._rotation.note(model, attempt.status, attempt.retry_after())
+
+    async def _rotate(self, scope, receive, send, data):
+        first = None
+        headers = [pair for pair in scope["headers"] if pair[0].lower() != b"content-length"]
+        for model_id in self._rotation.order():
+            body = json.dumps({**data, "model": model_id}).encode()
+            sized = {**scope, "headers": [*headers, (b"content-length", str(len(body)).encode())]}
+            attempt = Attempt(self._app, sized, receive, send, body, self._answer_seconds)
+            await attempt.run()
+            self._rotation.note(model_id, attempt.status, attempt.retry_after())
+            if attempt.is_passed:
+                return
+            if attempt.status == CLIENT_GONE:
+                first = attempt
+                break
+            print(f"{model_id} failed (HTTP {attempt.status}); trying the next free model", file=sys.stderr)
+            first = first or attempt
+        for message in first.held if first and first.held else ():
+            await send(message)
+        if not first or not first.held:
+            await _reply(send, 503, {"error": {"message": "no free model answered", "type": "notostack", "code": "503"}})
+
+    @staticmethod
+    def _key(scope):
+        values = [value for name, value in scope.get("headers", ()) if name.lower() == b"authorization"]
+        if len(values) != 1 or values[0][:len(BEARER)].lower() != BEARER:
+            return b""
+        return values[0][len(BEARER):].strip()
+
+    def _listing(self, is_local):
+        # "models": Codex CLI looks for a list of its own there, and logs an error without it.
+        return {"object": "list", "models": [], "data": [
+            {"id": model["id"], "object": "model", "created": 0, "owned_by": "notostack",
+             **({"context_length": model["context_tokens"]} if model["context_tokens"] else {})}
+            for model in self._models if model["local"] or not is_local
+        ]}
+
+    def _refusal(self, data):
+        """Why the local key may not send this request, or None."""
+        if not isinstance(data, dict):
+            return "the request is not a JSON object"
+        model = data.get("model")
+        if not isinstance(model, str) or model not in self._local_ids:
+            return (f"{model!r} is not a local model, and this project is not listed for free models; "
+                    "add it to free_tier.json (`notostack keys` offers to) or use a local model")
+        if any(name.endswith("fallbacks") for name in data):
+            return "fallback models are not allowed with this key"
+        return None
+
+
+class Attempt:
+    """One request to the app. With ``seconds`` a failure is held back, so that another model can be tried."""
+
+    def __init__(self, app, scope, receive, send, body, seconds):
+        self._app, self._scope, self._receive, self._send = app, scope, receive, send
+        self._body = body
+        self._seconds = seconds
+        self._began = asyncio.Event()
+        self._headers = []
+        self.status = None
+        self.is_passed = False
+        self.held = []
+
+    async def _replay(self):
+        if self._body is None:
+            return await self._receive()
+        body, self._body = self._body, None
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    async def _relay(self, message):
+        if message["type"] == "http.response.start":
+            self.status = message["status"]
+            self._headers = message.get("headers", [])
+            self.is_passed = self._seconds is None or self.status < 400
+            self._began.set()
+        if self.is_passed:
+            await self._send(message)
+        else:
+            self.held.append(message)
+
+    def retry_after(self):
+        value = next((value for name, value in self._headers if name.lower() == b"retry-after"), b"")
+        return int(value) if value.isdigit() else None
+
+    async def run(self):
+        if self._seconds is None:
+            return await self._app(self._scope, self._replay, self._relay)
+        task = asyncio.ensure_future(self._app(self._scope, self._replay, self._relay))
+        began = asyncio.ensure_future(self._began.wait())
+        try:
+            await asyncio.wait({task, began}, timeout=self._seconds, return_when=asyncio.FIRST_COMPLETED)
+            if self._began.is_set() or task.done():
+                await task
+        except Exception as exc:
+            if self.is_passed:
+                raise
+            print(f"a free model failed: {type(exc).__name__}", file=sys.stderr)
+            self.status = self.status or 500
+        finally:
+            for pending in (task, began):
+                pending.cancel()
+            await asyncio.gather(task, began, return_exceptions=True)
+
+
+async def _body(receive):
+    parts = []
+    while True:
+        message = await receive()
+        if message["type"] != "http.request":
+            return b""
+        parts.append(message.get("body", b""))
+        if not message.get("more_body"):
+            return b"".join(parts)
+
+
+async def _refuse(send, why):
+    await _reply(send, 403, {"error": {"message": why, "type": "notostack", "code": "403"}})
+
+
+async def _reply(send, status, data):
+    body = json.dumps(data).encode()
+    await send({"type": "http.response.start", "status": status, "headers": [
+        (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+    await send({"type": "http.response.body", "body": body})
 
 
 def _fail(message: str) -> None:
@@ -40,6 +284,9 @@ def main(descriptor: int) -> None:
         config, server = uvicorn.Config, uvicorn.Server
     except (ImportError, AttributeError) as exc:
         _fail(f"LiteLLM {LITELLM_VERSION} internals are missing ({exc}); reinstall the gateway")
+    guard = json.loads(os.environ.pop(GUARD_ENV))
+    rotation = Rotation(guard["rotate"], guard["state"])
+    app = Guard(app, os.environ["LITELLM_MASTER_KEY"], guard["local_key"], guard["models"], guard["rotating"], rotation)
     try:
         server(config(app)).run(sockets=[listener])
     finally:

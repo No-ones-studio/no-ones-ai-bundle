@@ -1,0 +1,378 @@
+"""`notostack delegate`: one agent hands one task to the other, Claude Code or Hermes.
+
+The other agent works in a throwaway git worktree that holds the project's tracked files as they are now, uncommitted
+changes included. The caller gets its report and, with ``--write``, a patch file. Nothing in the project
+changes: applying the patch is the caller's step. An agent that was itself started here cannot hand work on.
+"""
+
+import argparse
+import json
+import os
+import secrets
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from notostack import gateway
+from notostack.adapters import AdapterError, Completion
+from notostack.agent_models import BLOCK_ID as GATEWAY_MODELS_BLOCK
+from notostack.agent_models import HERMES_PLUGIN, PROVIDER, gateway_models
+from notostack.agents import AGENTS, CLAUDE_CODE, HERMES
+from notostack.catalog import LOCAL_TIER, CatalogError, Model, load_models
+from notostack.claude_adapter import child_environment, parse_result
+from notostack.fileio import make_private_dir
+from notostack.free_tier import current_project, is_allowed
+from notostack.gateway import GatewayError
+from notostack.gateway_key import PROJECT_ENV
+from notostack.ledger import LEDGER_FILENAME, LedgerTooNew, load_ledger, record, remaining, warn_stderr
+from notostack.manifest import ManifestError, read_manifest
+
+DIRNAME = "delegate"
+RUNNING_ENV = "NOTOSTACK_DELEGATED"
+DEFAULT_TIMEOUT_SECONDS = 540  # Claude Code stops a command after 10 minutes at most
+MAX_TASK_CHARS = 100_000  # Hermes takes the task as one argument, and Linux allows 128 KiB for one
+MAX_REPORT_CHARS = 12_000  # the report goes into the caller's context, which is what this should save
+CLAUDE_MODEL = "sonnet"
+PEERS = (CLAUDE_CODE, HERMES)
+READ_TOOLS = "Read,Grep,Glob"
+FAILURE_EXIT_CODE = 1
+USAGE_EXIT_CODE = 2
+STOP_WAIT_SECONDS = 5
+REPORT_REQUEST = (
+    "\n\nYou work alone in a temporary copy of the repository, and another agent reads your answer. {rule} "
+    "Finish with a report of at most 40 lines: what you found or changed, with file paths and line numbers, and "
+    "what you could not check."
+)
+READ_RULE = "Do not change any file."
+WRITE_RULE = (
+    "Make the change yourself, in the files of the working directory, with your file editing tool: describing it "
+    "changes nothing. Do not commit. Everything left there becomes part of the patch, so leave no notes or helper "
+    "scripts behind."
+)
+NO_SHELL_RULE = " You have no shell, so write no script to check your work."
+NO_CHANGE = "no files were changed: the report may only describe the work, so do not take it as done"
+
+
+class DelegateError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    root: Path  # the project's repository
+    commit: str
+    untracked: int
+
+
+@dataclass(frozen=True)
+class Report:
+    text: str
+    model: str
+    tokens: int
+    cost_usd: float
+    patch: Path | None
+    files: tuple[str, ...]
+
+
+def _git(cwd: Path, *args: str) -> bytes:
+    # No hooks: a checkout in the temporary copy must not start the project's own scripts.
+    call = ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "user.name=notostack", "-c",
+            "user.email=notostack@localhost", "-C", str(cwd), *args]
+    try:
+        done = subprocess.run(call, capture_output=True, stdin=subprocess.DEVNULL)
+    except OSError as exc:
+        raise DelegateError(f"cannot run git: {type(exc).__name__}") from None
+    if done.returncode != 0:
+        raise DelegateError(f"git {args[0]} failed: {done.stderr.decode('utf-8', 'replace').strip()[-300:]}")
+    return done.stdout
+
+
+def take_snapshot(project: Path) -> Snapshot:
+    """The tracked files as they are now, as a commit no branch points to. The project is not touched."""
+    try:
+        root = Path(os.fsdecode(_git(project, "rev-parse", "--show-toplevel").rstrip(b"\n")))
+        head = _git(root, "rev-parse", "--verify", "HEAD").decode().strip()
+    except DelegateError as exc:
+        raise DelegateError(f"this needs a git repository with at least one commit ({exc})") from None
+    commit = _git(root, "stash", "create").decode().strip() or head
+    untracked = [name for name in _git(root, "ls-files", "--others", "--exclude-standard", "-z").split(b"\0") if name]
+    return Snapshot(root, commit, len(untracked))
+
+
+def _kill(process: subprocess.Popen) -> None:
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True)
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    try:
+        process.communicate(timeout=STOP_WAIT_SECONDS)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _run(command: Sequence[str], cwd: Path, env: Mapping[str, str], timeout: float, stdin: str = "") -> tuple[int, str, str]:
+    """Run the agent and wait. On a timeout or an interrupt, everything it started is stopped too."""
+    executable = shutil.which(command[0])
+    if executable is None:
+        raise AdapterError(f"{command[0]} not found on PATH")
+    process = subprocess.Popen(
+        [executable, *command[1:]], cwd=cwd, env=dict(env), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", start_new_session=os.name != "nt",
+    )
+    try:
+        out, err = process.communicate(stdin, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill(process)
+        raise AdapterError(f"{command[0]} was stopped after {timeout:g} s") from None
+    except BaseException:
+        _kill(process)
+        raise
+    return process.returncode, out, err
+
+
+def _snippet(text: str) -> str:
+    return " ".join(text.split())[-300:]
+
+
+def ask_claude(task: str, cwd: Path, write: bool, model: str | None, timeout: float) -> tuple[str, Completion]:
+    model = model or CLAUDE_MODEL
+    # --restricted keeps the file tools inside the working directory and loads no hooks or project settings.
+    command = [
+        "claude", "-p", "--model", model, "--output-format", "json", "--no-session-persistence", "--restricted",
+        "--strict-mcp-config", "--disable-slash-commands", "--tools", f"{READ_TOOLS},Edit,Write" if write else READ_TOOLS,
+        *(["--permission-mode", "acceptEdits"] if write else []),
+    ]
+    env = {**child_environment(os.environ), RUNNING_ENV: "1"}
+    code, out, err = _run(command, cwd, env, timeout, stdin=task)
+    failure = f"claude exit {code}: {_snippet(err or out)}" if code else None
+    try:
+        said = json.loads(out).get("result") if code else None
+        failure = f"claude: {_snippet(said)}" if isinstance(said, str) and said.strip() else failure
+    except (ValueError, AttributeError):
+        pass
+    return model, parse_result(out, model, warn_stderr, failure)
+
+
+def pick_gateway_model(home: Path, project: Path, now: float, wanted: str | None = None) -> Model | None:
+    """The first local gateway model with budget left, else the rotating free one where allowed; or the one ``wanted``.
+    None: Hermes uses its own providers."""
+    recorded = {block.path for block in read_manifest(home).blocks if block.block_id == GATEWAY_MODELS_BLOCK}
+    plugin = AGENTS[HERMES].root() / HERMES_PLUGIN / "__init__.py"
+    if str(plugin) not in recorded or not gateway.is_supported() or not gateway.status(home).healthy:
+        return None
+    if wanted:  # the gateway itself refuses a free model in a project that is not listed
+        return next((model for model in gateway_models(load_models(home)) if model.id == wanted), None)
+    ledger = load_ledger(home / LEDGER_FILENAME)
+    is_free_allowed = is_allowed(home, project, warn_stderr)
+    return next((
+        model for model in gateway_models(load_models(home))
+        if (model.tier == LOCAL_TIER or is_free_allowed) and remaining(ledger, model, now).usable
+    ), None)
+
+
+def _hermes_usage(path: Path) -> tuple[str, int, int, bool]:
+    """The model that ran, tokens, requests and whether the run failed, from Hermes's usage file."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return (str(data.get("model") or "unknown"), int(data.get("total_tokens") or 0),
+                int(data.get("api_calls") or 0), data.get("failed") is True)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return "unknown", 0, 0, False
+
+
+def ask_hermes(
+    task: str, cwd: Path, project: Path, usage: Path, tools: str, model: str | None, routed: Model | None,
+    timeout: float,
+) -> str:
+    chosen = ["--provider", PROVIDER, "-m", routed.id] if routed else ["-m", model] if model else []
+    # HERMES_WRITE_SAFE_ROOT: Hermes's own switch that keeps its file tools from writing anywhere else.
+    env = {**os.environ, RUNNING_ENV: "1", PROJECT_ENV: str(project), "HERMES_WRITE_SAFE_ROOT": str(cwd)}
+    if "terminal" not in tools:  # else Hermes keeps asking for a check script that it cannot run
+        env["HERMES_VERIFY_ON_STOP"] = "0"
+    code, out, err = _run(["hermes", *chosen, "-t", tools, "--usage-file", str(usage), "-z", task], cwd, env, timeout)
+    if code or not out.strip() or _hermes_usage(usage)[3]:  # Hermes exits 0 even when its model never answered
+        raise AdapterError(f"hermes exit {code}: {_snippet(err or out)}")
+    return out.strip()
+
+
+def _count_rotated(home: Path, catalog: Sequence[Model], before: Mapping[str, gateway.Health], tokens: int,
+                   clock: Callable[[], float]) -> str | None:
+    """Count a run on the rotating model for the models that answered it, and return the one that did most.
+
+    ponytail: other sessions that use the gateway meanwhile are counted here too, and all tokens go to that one."""
+    served = {name: health.served - (before[name].served if name in before else 0)
+              for name, health in gateway.model_health(home).items()}
+    ranked = sorted((name for name, count in served.items() if count > 0), key=lambda name: -served[name])
+    for name in ranked:
+        _count(home, catalog, name, served[name], Completion("", name, tokens if name == ranked[0] else 0), clock)
+    return ranked[0] if ranked else None
+
+
+def _count(home: Path, catalog: Sequence[Model], model_id: str, requests: int, answer: Completion,
+           clock: Callable[[], float]) -> None:
+    """Add the run to the ledger. It is already paid for, so a problem here only warns."""
+    if not any(model.id == model_id for model in catalog):
+        return
+    try:
+        record(home / LEDGER_FILENAME, catalog, model_id, requests, answer.tokens, clock, cost_usd=answer.cost_usd,
+               actual_model=answer.model)
+    except (OSError, LedgerTooNew) as exc:
+        warn_stderr(f"{model_id}: usage was not recorded ({exc})")
+
+
+def _is_safe_for_git(worktree: Path, pointer: bytes) -> bool:
+    """False when the agent changed the copy's ``.git`` or made another: git runs programs named in a repository's
+    config, so that would let an agent with file tools alone start one."""
+    top = worktree / ".git"
+    try:
+        if top.is_symlink() or top.read_bytes() != pointer:
+            return False
+    except OSError:
+        return False
+    return not any(
+        name.lower() == ".git" and Path(directory, name) != top
+        for directory, folders, names in os.walk(worktree) for name in (*folders, *names)
+    )
+
+
+def _collect(worktree: Path, pointer: bytes, snapshot: Snapshot, patch: Path) -> tuple[Path | None, tuple[str, ...]]:
+    """Save what the agent changed as a patch against the snapshot."""
+    if not _is_safe_for_git(worktree, pointer):
+        raise DelegateError("the agent touched git's own files in its copy, so its changes were thrown away")
+    _git(worktree, "add", "--all")
+    names = _git(worktree, "diff", "--cached", "--name-only", "--no-renames", "-z", snapshot.commit).split(b"\0")
+    files = tuple(os.fsdecode(name) for name in names if name)
+    if not files:
+        return None, ()
+    diff = _git(worktree, "diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", snapshot.commit)
+    patch.write_bytes(diff)
+    return patch, files
+
+
+def delegate(
+    home: Path, project: Path, peer: str, task: str, *, write: bool, shell: bool, model: str | None, timeout: float,
+    clock: Callable[[], float],
+) -> Report:
+    snapshot = take_snapshot(project)
+    if snapshot.untracked:
+        warn_stderr(f"{snapshot.untracked} untracked files are not in the copy the other agent sees (git add them)")
+    catalog = load_models(home)
+    name = f"{int(clock())}-{secrets.token_hex(3)}"
+    base = home / DIRNAME
+    make_private_dir(home)
+    make_private_dir(base)
+    worktree, usage = base / name, base / f"{name}.usage.json"
+    asked = task + REPORT_REQUEST.format(rule=(WRITE_RULE if write else READ_RULE) + ("" if shell else NO_SHELL_RULE))
+    try:
+        _git(snapshot.root, "worktree", "add", "--detach", "--quiet", str(worktree), snapshot.commit)
+        pointer = (worktree / ".git").read_bytes()
+        cwd = worktree / project.resolve().relative_to(snapshot.root.resolve())
+        cwd = cwd if cwd.is_dir() else worktree
+        if peer == CLAUDE_CODE:
+            try:
+                model_id, answer = ask_claude(asked, cwd, write, model, timeout)
+            except AdapterError as exc:
+                if exc.completion:
+                    _count(home, catalog, model or CLAUDE_MODEL, 1, exc.completion, clock)
+                raise
+            _count(home, catalog, model_id, 1, answer, clock)
+        else:
+            routed = pick_gateway_model(home, project, clock(), model)
+            tools = "file,terminal" if shell else "file"
+            before, answered = gateway.model_health(home), routed.id if routed else None
+            try:
+                text = ask_hermes(asked, cwd, project, usage, tools, model, routed, timeout)
+            finally:
+                ran, tokens, requests, _ = _hermes_usage(usage)
+                if routed and routed.id == gateway.ROTATING_MODEL:
+                    answered = _count_rotated(home, catalog, before, tokens, clock) or answered
+                elif routed and requests:
+                    _count(home, catalog, routed.id, requests, Completion("", ran, tokens), clock)
+            answer = Completion(text, answered or ran, tokens)
+        patch, files = _collect(worktree, pointer, snapshot, base / f"{name}.patch") if write else (None, ())
+        return Report(answer.text, answer.model, answer.tokens, answer.cost_usd, patch, files)
+    except AdapterError as exc:
+        patch = _collect(worktree, pointer, snapshot, base / f"{name}.patch")[0] if write else None
+        if patch:
+            raise DelegateError(f"{exc}; it may not have finished, but its changes so far are in {patch}") from exc
+        raise
+    finally:
+        usage.unlink(missing_ok=True)
+        remove = ("worktree", "remove", "--force", "--force", str(worktree))
+        try:
+            _git(snapshot.root, *remove)
+        except DelegateError:
+            try:  # git refuses when the agent changed the copy's .git file, but not when the copy is gone
+                shutil.rmtree(worktree, ignore_errors=True)
+                _git(snapshot.root, *remove)
+            except DelegateError as exc:
+                if worktree.exists():
+                    warn_stderr(f"the temporary copy {worktree} was not removed: {exc}")
+
+
+def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = subcommands.add_parser("delegate", help="hand one task to the other agent, Claude Code or Hermes")
+    parser.add_argument("--to", required=True, choices=PEERS, help="the agent that does the work")
+    parser.add_argument("--write", action="store_true", help="let it edit its copy, and save the changes as a patch")
+    parser.add_argument(
+        "--shell", action="store_true",
+        help="Hermes only: let it also run any command, unattended and with your user's rights",
+    )
+    parser.add_argument("--model", help=f"the model to use (default: {CLAUDE_MODEL}; for Hermes, a gateway model "
+                                        "with budget left, else Hermes's own default)")
+    parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS, metavar="SECONDS")
+    parser.add_argument("--json", action="store_true", help="print machine-readable output")
+    parser.add_argument("task", help="the task text, or - to read it from stdin")
+
+
+def run(args: argparse.Namespace, home: Path, clock: Callable[[], float]) -> int:
+    task = sys.stdin.read() if args.task == "-" else args.task
+    problem = (
+        "this agent was itself started by notostack delegate, so it cannot hand work on" if os.environ.get(RUNNING_ENV)
+        else "the task is empty" if not task.strip()
+        else f"the task is longer than {MAX_TASK_CHARS} characters; name files instead" if len(task) > MAX_TASK_CHARS
+        else "--shell is for Hermes only" if args.shell and args.to != HERMES
+        else "--timeout must be more than 0" if not args.timeout > 0
+        else None
+    )
+    if problem:
+        print(f"error: {problem}", file=sys.stderr)
+        return USAGE_EXIT_CODE
+    project = current_project()
+    try:
+        if project is None:
+            raise DelegateError("the working directory no longer exists")
+        report = delegate(home, project, args.to, task, write=args.write, shell=args.shell, model=args.model,
+                          timeout=args.timeout, clock=clock)
+    except (DelegateError, AdapterError, CatalogError, GatewayError, LedgerTooNew, ManifestError, OSError) as exc:
+        if args.json:
+            print(json.dumps({"error": str(exc)}))
+        print(f"error: {exc}", file=sys.stderr)
+        return FAILURE_EXIT_CODE
+    text = report.text
+    if len(text) > MAX_REPORT_CHARS:
+        text = text[:MAX_REPORT_CHARS] + f"\n[report cut at {MAX_REPORT_CHARS} characters]"
+    if args.json:
+        print(json.dumps({
+            "agent": args.to, "model": report.model, "tokens": report.tokens, "cost_usd": report.cost_usd,
+            "report": text, "patch": str(report.patch) if report.patch else None, "files": report.files,
+            "warning": NO_CHANGE if args.write and not report.patch else None,
+        }, ensure_ascii=False))
+        return 0
+    print(text)
+    if report.patch:
+        print(f"\nchanged {len(report.files)} files: {', '.join(report.files[:20])}\nnot applied. Read it, then from the "
+              f"repository's top directory: git apply {shlex.quote(str(report.patch))}")
+    elif args.write:
+        print(f"\n{NO_CHANGE}")
+    print(f"{args.to}: {report.model}, {report.tokens} tokens"
+          + (f", ${report.cost_usd:.4f} (list-price estimate)" if report.cost_usd > 0 else ""), file=sys.stderr)
+    return 0

@@ -1,6 +1,6 @@
 {
   "name": "handoff-move",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "After auto-handoff writes its idle handoff, clears to a new session and gives the next prompt the handoff to read.",
   "userConfig": {
     "context_tokens": {

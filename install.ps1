@@ -14,7 +14,7 @@ $UvInstallerUrl = 'https://astral.sh/uv/0.11.23/install.ps1'
 $UvInstallerSha256 = '3f0d49a6eb9953866012065b6f119e2431d9e93d51455f7a55543002207d0183'
 $LocalBin = Join-Path $env:USERPROFILE '.local\bin'
 $LocalUv = Join-Path $LocalBin 'uv.exe'
-$ReleaseTag = 'v0.10.1'
+$ReleaseTag = 'v0.11.0'
 $ReleaseUrl = "https://github.com/No-ones-studio/no-ones-ai-bundle/archive/refs/tags/$ReleaseTag.tar.gz"
 
 # Piped into Invoke-Expression, 'exit' would close the caller's window and there is no file to tell the source from.

@@ -73,7 +73,12 @@ def _rank(model: Model, budget: Remaining) -> tuple[int, float]:
     return (RANK_UNLIMITED, 0.0)
 
 
-def _pick(models: Sequence[Model], size_tokens: int, ledger: Ledger, now: float) -> tuple[Model | None, str]:
+def _last_used(ledger: Ledger, model: Model) -> float:
+    usage = ledger.models.get(model.id)
+    return usage.updated_at or 0.0 if usage else 0.0
+
+
+def pick(models: Sequence[Model], size_tokens: int, ledger: Ledger, now: float) -> tuple[Model | None, str]:
     if not models:
         return None, SKIP_NO_MODELS
     fitting = [m for m in models if m.context_tokens is None or size_tokens <= m.context_tokens]
@@ -83,7 +88,9 @@ def _pick(models: Sequence[Model], size_tokens: int, ledger: Ledger, now: float)
     usable = [(m, budget) for m, budget in budgets if budget.usable]
     if not usable:
         return None, SKIP_NO_BUDGET
-    best = max(usable, key=lambda pair: _rank(*pair))
+    # Free models with equal budgets take turns. Local ones do not: each switch would load another model into memory.
+    best = max(usable, key=lambda pair: (
+        _rank(*pair), -_last_used(ledger, pair[0]) if pair[0].tier == FREE_TIER else 0.0))
     return best[0], ""
 
 
@@ -124,7 +131,7 @@ def route(
             skipped.append((tier, SKIP_NOT_ALLOWED))
             continue
         needed = max(size_tokens, prompt_tokens) if tier == LOCAL_TIER else size_tokens
-        chosen, why = _pick(models, needed, ledger, now)
+        chosen, why = pick(models, needed, ledger, now)
         if chosen is not None:
             return Decision(tier, chosen.id, _describe(rule, skipped), tuple(skipped))
         skipped.append((tier, why))

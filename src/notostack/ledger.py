@@ -206,7 +206,9 @@ def apply_record(
     *,
     cost_usd: float = 0.0,
     actual_model: str | None = None,
+    rest_seconds: float | None = None,
 ) -> Ledger:
+    """``rest_seconds`` keeps a failing model out of routing that long, unless its provider said when to come back."""
     requests = _check_count(requests, "requests")
     tokens = _check_count(tokens, "tokens")
     cost_usd = _check_cost(cost_usd)
@@ -221,6 +223,8 @@ def apply_record(
     )
     if headers:
         usage = _apply_headers(usage, parse_headers(headers), now)
+    if rest_seconds is not None and (usage.blocked_until is None or usage.blocked_until <= now):
+        usage = replace(usage, blocked_until=now + rest_seconds)
     return Ledger(models={**ledger.models, model_id: usage})
 
 
@@ -365,6 +369,7 @@ def record(
     *,
     cost_usd: float = 0.0,
     actual_model: str | None = None,
+    rest_seconds: float | None = None,
 ) -> Ledger:
     """Add usage under the ledger lock. Pass a clock as ``now`` when other processes may record too: it is read
     under the lock, so a writer that waited cannot bring an older time and reset the window."""
@@ -386,7 +391,7 @@ def record(
         current = _load_for_write(path, moment, warn)
         updated = apply_record(
             current, model_id, requests, tokens, moment, headers, window_seconds,
-            cost_usd=cost_usd, actual_model=actual_model,
+            cost_usd=cost_usd, actual_model=actual_model, rest_seconds=rest_seconds,
         )
         atomic_write_text(path, dumps_ledger(updated))
     return updated

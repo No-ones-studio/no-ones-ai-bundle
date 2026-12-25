@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from notostack.fileio import atomic_write_text, make_private_dir
 from notostack.ledger import Warn
 
 FREE_TIER_FILENAME = "free_tier.json"
@@ -46,3 +47,13 @@ def current_project() -> Path | None:
         return Path.cwd()
     except OSError:
         return None
+
+
+def allow_project(home: Path, project: Path) -> None:
+    """Add a project to the list, making the file when there is none. Raises ValueError for a broken one."""
+    path = home / FREE_TIER_FILENAME
+    data = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {PROJECTS_FIELD: []}
+    _projects(data)
+    make_private_dir(home)
+    updated = {PROJECTS_FIELD: [*data[PROJECTS_FIELD], str(project.resolve())]}
+    atomic_write_text(path.resolve(), json.dumps(updated, indent=2, ensure_ascii=False) + "\n")

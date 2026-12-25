@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.11.0 - 2026-12-25, minor
+
+- New command `notostack keys`: a guided setup for free API keys (Z.ai, NVIDIA, OpenRouter, Google Gemini, Groq). It shows limits and what each provider does with prompts, stores the key, adds the model, and offers to allow the project and to send one test request.
+- Free models rotate: the gateway serves `notostack-free`, which passes each request to a free model that works and tries the next one when it fails. Failed models rest and are tried again later. `notostack keys --test` tries them all, and `notostack gateway status` shows how each did.
+- New install item `agent-models`: the gateway's local and free models as an extra choice in Codex CLI (`codex --profile notostack`) and Hermes (`--provider notostack`), in files of their own. Never part of a plain `--yes`.
+- New command `notostack delegate` and install item `cooperate`: Claude Code and Hermes hand each other tasks. The other agent works in a throwaway copy of the repository; its changes come back as a patch that nothing applies by itself. Never part of a plain `--yes`.
+- The gateway makes a second key at each start, which opens only local models. Codex CLI and Hermes get it in projects that are not listed in `free_tier.json`.
+- The gateway answers the Responses API, which Codex CLI needs, for every model.
+- Run with the real Codex CLI 0.180.0, Hermes 0.19.0 and Claude Code 2.1.357 on Linux with a stand-in model server; Codex CLI and a task handed to Hermes also with the free Z.ai GLM-4.7-Flash.
+- New check `tests/live/handoff_live.py`: drives the real Claude Code 2.1.357 terminal app through an idle handoff without a login. It passed on Linux, Windows and macOS (GitHub runners).
+- The gateway's model list no longer makes Codex CLI log an error, and a delegated agent is told to leave no helper files in its patch.
+- Fixed: after an idle handoff, the new session was not told to read the note when Claude Code had been stopped in between. The desktop app does that to every idle session after about an hour. `handoff-move` 0.2.1 keeps the note's path on disk until your next message.
+- Fixed: on Windows, `notostack doctor` warned "version probe failed" for a Claude Code installed with npm.
+- Free models take turns, and one that fails is kept: `run` tries your other free models before a paid tier, rests the failed one for 30 minutes and then tries it again. Before, one failure went straight to the next tier, and the same free model was always asked first.
+
 ## v0.10.1 - 2026-12-24, patch
 
 Commit 101f8c2 on `main`, tagged `v0.10.1`. GitHub Release: https://github.com/No-ones-studio/no-ones-ai-bundle/releases/tag/v0.10.1. CI: all 14 jobs green on `main` (https://github.com/No-ones-studio/no-ones-ai-bundle/actions/runs/51547843174); the macOS install script and Python 3.10 jobs needed reruns, because GitHub had no runner for them at first.

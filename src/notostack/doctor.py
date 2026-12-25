@@ -17,7 +17,7 @@ from notostack.adapters import OLLAMA_PROVIDER, ProviderConfigError, load_provid
 from notostack.catalog import LOCAL_TIER, CatalogError, Model, load_models
 from notostack.claude_adapter import CLAUDE_COMMAND, REQUIRED_FLAGS
 from notostack.claude_hooks import HooksError, remove_group
-from notostack.markers import HTML_STYLE, remove_block
+from notostack.markers import block_style, remove_block
 from notostack.jsonkey import JsonKeyError, parse_object
 from notostack.manifest import HookEntry, ManifestError, read_manifest
 from notostack.ollama import (
@@ -201,7 +201,7 @@ def check_rules(home: Path) -> list[Check]:
         path = Path(block.path)
         try:
             text = path.read_bytes().decode("utf-8") if path.exists() else ""
-            present = remove_block(text, block.block_id, HTML_STYLE) != text
+            present = remove_block(text, block.block_id, block_style(path)) != text
         except (OSError, ValueError) as exc:
             checks.append(Check(RULES_NAME, WARN, f"cannot read {path}: {exc}"))
             continue
@@ -328,8 +328,10 @@ def render_json(checks: tuple[Check, ...]) -> str:
 
 
 def _run_probe(argv: list[str]) -> str:
+    # The full path: on Windows, npm installs `claude` as claude.cmd, which a bare name does not start.
+    call = [shutil.which(argv[0]) or argv[0], *argv[1:]]
     try:
-        result = subprocess.run(argv, capture_output=True, text=True, check=True, timeout=PROBE_TIMEOUT_SECONDS)
+        result = subprocess.run(call, capture_output=True, text=True, check=True, timeout=PROBE_TIMEOUT_SECONDS)
     except (OSError, subprocess.SubprocessError) as exc:
         raise ProbeError(str(exc)) from exc
     return result.stdout.strip()

@@ -16,13 +16,15 @@ from notostack.catalog import (
     TASK_TYPES, TIERS, Model, Rule, load_models, load_rules, load_subagents, read_data,
 )
 from notostack.manifest import Manifest, OwnedBlock, update_manifest
-from notostack.markers import HTML_STYLE, remove_block, upsert_block
+from notostack.markers import HTML_STYLE, block_style, remove_block, upsert_block
 from notostack.router import served_tier
 from notostack.textfile import apply_to_file, write_user_file
 
 TEMPLATE_FILENAME = "shared_rules.md"
 AGENT_TEMPLATE_FILENAME = "agent_rules.md"
 BLOCK_ID = "routing"
+COOPERATION_BLOCK_ID = "cooperation"  # how Claude Code and Hermes hand work to each other
+COOPERATION_TEMPLATES = {CLAUDE_CODE: "cooperation_claude.md", HERMES: "cooperation_hermes.md"}
 CHEAP_TIERS = ("local", "free")
 NO_MODEL = "no model"  # shown for a rule no tier at or above its minimum can serve; names no tier
 
@@ -115,8 +117,12 @@ def render(home: Path, agent: str = CLAUDE_CODE) -> str:
     })
 
 
-def _install_block(path: Path, block_id: str, body: str, previous: OwnedBlock | None) -> OwnedBlock:
-    created = not path.exists() or (previous is not None and previous.created_file)
+def _body(home: Path, agent: str, block_id: str) -> str:
+    return _fill(home, COOPERATION_TEMPLATES[agent], {}) if block_id == COOPERATION_BLOCK_ID else render(home, agent)
+
+
+def _install_block(path: Path, block_id: str, body: str, recorded: Sequence[OwnedBlock]) -> OwnedBlock:
+    created = not path.exists() or any(block.path == str(path) and block.created_file for block in recorded)
     apply_to_file(path, lambda text: upsert_block(text, block_id, body, HTML_STYLE))
     return OwnedBlock(path=str(path), block_id=block_id, created_file=created)
 
@@ -124,7 +130,7 @@ def _install_block(path: Path, block_id: str, body: str, previous: OwnedBlock | 
 def plan_removal(block: OwnedBlock) -> tuple[str, str | None]:
     """The file's text before and after uninstall (None: the file goes)."""
     original = Path(block.path).read_bytes().decode("utf-8")
-    updated = remove_block(original, block.block_id, HTML_STYLE)
+    updated = remove_block(original, block.block_id, block_style(Path(block.path)))
     return original, None if block.created_file and not updated else updated
 
 
@@ -143,7 +149,9 @@ def _same_file(path: Path, others: Sequence[Path]) -> Path | None:
     return next((other for other in others if other != path and other.resolve() == path.resolve()), None)
 
 
-def plan(home: Path, agent: Agent, root: Path, others: Sequence[Path] = ()) -> tuple[Path, str, str]:
+def plan(
+    home: Path, agent: Agent, root: Path, others: Sequence[Path] = (), block_id: str = BLOCK_ID,
+) -> tuple[Path, str, str]:
     """The agent's instructions file, with its text before and after install. Raises instead of doing harm.
 
     ``others`` are instructions files that hold (or will hold) a block for another agent.
@@ -156,28 +164,31 @@ def plan(home: Path, agent: Agent, root: Path, others: Sequence[Path] = ()) -> t
         raise SharedRulesError(f"{path} and {shared} are the same file, and it can hold the notes of one agent only; "
                                "name that agent with --agent, or uninstall first to change it")
     before = path.read_bytes().decode("utf-8") if path.exists() else ""
-    if agent.name == HERMES and not remove_block(before, BLOCK_ID, HTML_STYLE).strip():
+    own = before
+    for known in (BLOCK_ID, COOPERATION_BLOCK_ID):
+        own = remove_block(own, known, HTML_STYLE)
+    if agent.name == HERMES and not own.strip():
         raise SharedRulesError(f"{path} is missing or empty. It holds Hermes's identity, which notostack's notes would "
                                f"replace; start `{agent.command}` once to create it, then run `notostack install` again")
-    return path, before, upsert_block(before, BLOCK_ID, render(home, agent.name), HTML_STYLE)
+    return path, before, upsert_block(before, block_id, _body(home, agent.name, block_id), HTML_STYLE)
 
 
-def recorded_paths(manifest: Manifest) -> tuple[Path, ...]:
-    return tuple(Path(block.path) for block in manifest.blocks)
+def recorded_paths(manifest: Manifest, block_id: str = BLOCK_ID) -> tuple[Path, ...]:
+    return tuple(Path(block.path) for block in manifest.blocks if block.block_id == block_id)
 
 
-def install(home: Path, roots: Mapping[str, Path]) -> None:
+def install(home: Path, roots: Mapping[str, Path], block_id: str = BLOCK_ID) -> None:
     """Write (or refresh) the rendered copy for every named agent. Idempotent."""
 
     def change(manifest: Manifest) -> Manifest:
         planned: dict[str, Path] = {}
         for name, root in roots.items():  # validate every file before writing any
-            planned[name], _, _ = plan(home, AGENTS[name], root, (*recorded_paths(manifest), *planned.values()))
+            planned[name], _, _ = plan(
+                home, AGENTS[name], root, (*recorded_paths(manifest, block_id), *planned.values()), block_id)
         blocks = list(manifest.blocks)
         for name, path in planned.items():
-            previous = next((b for b in blocks if (b.path, b.block_id) == (str(path), BLOCK_ID)), None)
-            blocks = [b for b in blocks if b is not previous]
-            blocks.append(_install_block(path, BLOCK_ID, render(home, name), previous))
+            block = _install_block(path, block_id, _body(home, name, block_id), blocks)
+            blocks = [b for b in blocks if (b.path, b.block_id) != (str(path), block_id)] + [block]
         return replace(manifest, blocks=tuple(blocks))
 
     update_manifest(home, change)

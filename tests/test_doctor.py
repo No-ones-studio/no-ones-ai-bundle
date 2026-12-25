@@ -431,5 +431,15 @@ class RunChecksWithHomeTests(unittest.TestCase):
         self.assertEqual(exit_code(checks), 0)
 
 
+class ProbeTests(unittest.TestCase):
+    def test_the_program_is_started_by_its_full_path(self):
+        from unittest import mock
+
+        from notostack import doctor
+
+        with mock.patch("notostack.doctor.shutil.which", return_value=sys.executable):
+            self.assertTrue(doctor._run_probe(["claude", "--version"]).startswith("Python"))
+
+
 if __name__ == "__main__":
     unittest.main()

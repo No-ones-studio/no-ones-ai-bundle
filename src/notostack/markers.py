@@ -22,6 +22,11 @@ HASH_STYLE = MarkerStyle("# ")
 HTML_STYLE = MarkerStyle("<!-- ", " -->")
 
 
+def block_style(path: Path) -> MarkerStyle:
+    """The marker style of a file notostack puts a block in: HTML comments in Markdown, # lines elsewhere."""
+    return HTML_STYLE if path.suffix == ".md" else HASH_STYLE
+
+
 def is_valid_block_id(block_id: str) -> bool:
     return BLOCK_ID_PATTERN.fullmatch(block_id) is not None
 
