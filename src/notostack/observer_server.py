@@ -36,13 +36,11 @@ if TYPE_CHECKING:
     from notostack.cli import Context
 
 WEB = files("notostack").joinpath("data", "observer", "web")
-PAGES = {
-    "/": ("index.html", "text/html; charset=utf-8"),
-    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
-    "/server.js": ("server.js", "text/javascript; charset=utf-8"),
-    "/style.css": ("style.css", "text/css; charset=utf-8"),
-    "/hanken-grotesk.woff2": ("hanken-grotesk.woff2", "font/woff2"),
-}
+MEDIA_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".woff2": "font/woff2"}
+PAGES = {"/" if name == "index.html" else f"/{name}": (name, MEDIA_TYPES[Path(name).suffix]) for name in (
+    "index.html", "style.css", "app.js", "demo.js", "dom.js", "scene.js", "server.js", "settings.js", "three.module.min.js",
+    "inter.woff2", "jetbrains-mono.woff2",
+)}
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; "
                                "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",

@@ -14,6 +14,8 @@ The first call brings the last 24 hours: every agent, and up to 5,000 events. Af
 
 `GET /api/live?since=NUMBER` gives the same as lines of JSON: `{"number", "agents", "gone", "events"}`. `agents` holds those that changed, whole. `gone` holds ids to remove. A file of such lines can feed a demo.
 
+`app.js` holds the views, the panels and the timeline, `scene.js` the 3D view, `demo.js` the made-up run, `settings.js` the settings. The page loads nothing from other servers: Three.js and the fonts are beside it.
+
 ## Agent
 
 | Field | Meaning |

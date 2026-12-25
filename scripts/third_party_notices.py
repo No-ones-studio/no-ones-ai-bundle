@@ -96,8 +96,9 @@ def render(found: dict[tuple[str, str], list[str]], licences: dict[str, str]) ->
 notostack itself is MIT and has no required dependencies. The packages below are installed only for the
 optional parts: the `secrets` extra, the gateway ({len(gateway)} packages in its two locks), the observer and the tools the
 install scripts use. They are installed **unmodified** from PyPI (uv itself from Astral's installer) on your
-machine. This repository and the notostack package **never redistribute** them. (One file is included: the font Hanken
-Grotesk in the observer's page, under the SIL Open Font License 1.1, whose text is beside it.) Each package's own licence
+machine. This repository and the notostack package **never redistribute** them. (Three files are included in the
+observer's page, with their licence texts beside them: Three.js 0.160.1 under MIT, and the fonts Inter and JetBrains Mono
+under the SIL Open Font License 1.1.) Each package's own licence
 file arrives with it and is the text that applies; the names below are what its publisher states.
 
 `litellm-enterprise` (proprietary) is deliberately **not** installed.

@@ -3,32 +3,73 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
-<title>notostack settings</title>
+<meta name="color-scheme" content="dark">
+<title>notostack observer</title>
 <link rel="icon" href="data:,">
+<link rel="preload" href="inter.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
-  <div class="top">
-    <b>notostack</b>
-    <span id="version"></span>
+<header id="top">
+  <div class="brand">
+    <svg viewBox="0 0 324 254" aria-hidden="true"><path fill="currentColor" d="M0 254V0h60l115 163V0h55v254h-59L55 91v163z"/><rect class="bar-one" x="254" width="70" height="254" rx="9"/></svg>
+    <b>notostack observer</b>
   </div>
-  <h1>Who does the work</h1>
+  <nav aria-label="Views">
+    <button type="button" id="open-tree" aria-expanded="false" aria-controls="tree">Agents</button>
+    <a href="#live">Live</a><a href="#demo">Demo</a><a href="#settings">Settings</a>
+  </nav>
+</header>
+
+<main id="stage">
+  <canvas id="scene" aria-hidden="true"></canvas>
+  <div id="labels"></div>
+  <p id="flat" hidden>This browser has no WebGL, so the 3D picture is missing. The rest works.</p>
+  <p id="problem" role="status"></p>
+  <section id="empty" hidden>
+    <h1>No agent worked in the last 24 hours</h1>
+    <p>Start Claude Code or Hermes, and it shows up here by itself.</p>
+    <a class="button" href="#demo">Play the demo</a>
+  </section>
+  <section class="panel" id="tree" aria-label="Agents">
+    <h2>Agents</h2>
+    <div id="rows"></div>
+    <div class="paid">
+      <strong id="share"></strong>
+      <p>of the tokens stayed off the Claude plan</p>
+      <div id="bars"></div>
+    </div>
+  </section>
+  <section class="panel" id="info" aria-label="The selected agent" hidden></section>
+  <section class="panel" id="time" aria-label="Timeline">
+    <button type="button" id="play"></button>
+    <div id="track">
+      <canvas id="lanes" aria-hidden="true"></canvas>
+      <div id="head"></div>
+      <input id="scrub" type="range" min="0" max="1000" step="1" value="1000" aria-label="Point in time">
+    </div>
+    <div id="caption">
+      <p><b id="clock"></b> <span id="now" dir="auto"></span></p>
+      <div id="tools">
+        <button type="button" id="to-live">Back to now</button>
+        <label id="span-label">Show <select id="span">
+          <option value="900">15 minutes</option><option value="3600">1 hour</option><option value="21600">6 hours</option><option value="86400">24 hours</option>
+        </select></label>
+        <button type="button" id="clean">Hide panels</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<main id="settings-view" hidden>
+  <h1>Settings</h1>
   <p id="route-text"></p>
   <svg id="route" aria-hidden="true"></svg>
-</header>
-<nav id="groups" aria-label="Groups of settings"></nav>
-<main>
+  <div id="groups" role="group" aria-label="Groups of settings"></div>
   <div id="notice" role="alert" hidden></div>
   <div id="result" role="status" tabindex="-1" hidden></div>
-  <section id="live">
-    <h2>What the agents do now</h2>
-    <p class="error" id="live-problem" role="status"></p>
-    <p class="help" id="no-agents">Nothing in the last 24 hours. Start Claude Code or Hermes, and it shows up here.</p>
-    <ul id="agents"></ul>
-  </section>
   <form id="settings" novalidate></form>
-  <p class="file" id="file"></p>
+  <p class="file"><span id="file"></span> <span id="version"></span></p>
 </main>
 <footer id="bar" hidden>
   <p id="count" role="status"></p>

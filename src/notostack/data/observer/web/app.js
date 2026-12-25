@@ -1,320 +1,457 @@
-// The settings page of `notostack observe`. Values from the server are only ever set as text, never as markup.
+// The page of `notostack observe`: which view is open, and the live view with its panels and timeline.
+// Text from the agents is only ever set as text, never as markup.
 
-import { api, follow, signIn } from "./server.js";
+import { DEMO_SECONDS, demoRun } from "./demo.js";
+import { $, el } from "./dom.js";
+import { createScene } from "./scene.js";
+import { follow, signIn } from "./server.js";
+import { openSettings } from "./settings.js";
 
-const $ = (id) => document.getElementById(id);
-const draft = new Map(); // setting name -> new value, only where it differs from the saved one
-const errors = new Map();
-let state, localModels = [];
+const PROGRAMS = { "claude-code": "Claude", hermes: "Hermes" };
+const STATES = { working: "Working", waiting: "Waiting for a helper", idle: "Your turn", done: "Done", failed: "Failed" };
+const PAYERS = { claude: "Claude plan", free: "Free models", local: "Local model", mixed: "Free or local", other: "Other" };
+const WELLS = { claude: ["claude"], free: ["free"], local: ["local"], mixed: ["free", "local"], other: ["other"] };
+const QUIET = 900; // seconds without a sign after which an agent does not count as working
+const REPLAY_SECONDS = 60; // how long the replay of any window takes
+const MAX_KIDS = 8, MAX_LANES = 22, MAX_EVENTS = 20_000;
 
-// Same as the setting's own default: null tells the server to forget the choice.
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const current = (name) => draft.has(name) ? draft.get(name) : setting(name).value;
-const setting = (name) => state.settings.find((s) => s.name === name);
-const sentence = (text) => text[0].toUpperCase() + text.slice(1);
-const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const color = (kind) => css(`--${kind}`);
+const amount = (n) => n < 1000 ? String(Math.round(n)) : n < 999_950 ? `${(n / 1000).toFixed(1)}k` : `${(n / 1e6).toFixed(1)}M`;
+const cut = (text, length) => text.length <= length ? text : `${text.slice(0, length - 1).trimEnd()}…`;
+const sum = (numbers) => numbers.reduce((a, b) => a + b, 0);
+const seconds = () => Date.now() / 1000;
 
-function el(tag, props = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [name, value] of Object.entries(props)) {
-    if (name in node) node[name] = value;
-    else node.setAttribute(name, value);
+// ---- what is known: one book for the real agents, one for the demo ----
+
+class Book {
+  agents = new Map();
+  steps = new Map(); // agent id -> its events, oldest first
+  handoffs = [];
+  count = 0;
+
+  add(agents, events) {
+    this.agents = agents;
+    for (const event of events) {
+      if (event.to) this.handoffs.push(event);
+      if (event.type === "handoff") continue; // it says something about the other agent
+      const list = this.steps.get(event.agent) ?? [];
+      if (!list.length) this.steps.set(event.agent, list);
+      let i = list.length;
+      while (i && list[i - 1].time > event.time) i--;
+      list.splice(i, 0, event);
+      this.count++;
+    }
+    for (const id of this.steps.keys()) if (!agents.has(id)) { this.count -= this.steps.get(id).length; this.steps.delete(id); }
+    if (this.count > MAX_EVENTS) for (const [id, list] of this.steps) { this.steps.set(id, list.slice(-Math.ceil(list.length / 2))); }
+    if (this.count > MAX_EVENTS) this.count = sum([...this.steps.values()].map((list) => list.length));
+    this.handoffs = this.handoffs.sort((a, b) => a.time - b.time).slice(-1000);
   }
-  node.append(...children);
-  return node;
-}
 
-/** Text in which `backticks` mark code. */
-const prose = (text) => text.split("`").map((part, i) => i % 2 ? el("code", {}, part) : part);
+  /** The place of the last event at or before `at`; -1 for none. */
+  last(id, at) {
+    const list = this.steps.get(id) ?? [];
+    let low = 0, high = list.length;
+    while (low < high) { const mid = (low + high) >> 1; if (list[mid].time <= at) low = mid + 1; else high = mid; }
+    return low - 1;
+  }
 
-// Shorter than the labels of the terminal, which do not fit in a menu.
-const ORDERS = { "free-first": "Free first, then local", "local-first": "Local first, then free", "free-only": "Only free models", "local-only": "Only local models" };
-const choices = (s) => s.type === "order" ? s.choices.map((c) => ({ ...c, label: ORDERS[c.value] ?? c.label })) : s.choices;
+  /** How an agent was at a moment; null when it had not started. The present is what the server says. */
+  at(agent, at, isNow) {
+    if (agent.started > at) return null;
+    const total = sum(Object.values(agent.tokens)), list = this.steps.get(agent.id) ?? [], i = this.last(agent.id, at);
+    if (isNow) return { state: agent.state, isBusy: agent.state === "working", tokens: total, seen: agent.updated, i };
+    const step = list[i], next = list[i + 1], isOver = agent.ended !== null && at >= agent.ended;
+    const isBusy = !isOver && (next ? next.type !== "prompt" && next.time - (step?.time ?? agent.started) < QUIET
+      : ["working", "waiting"].includes(agent.state) && at - (step?.time ?? agent.started) < QUIET);
+    return { state: isOver ? agent.state : isBusy ? "working" : "idle", isBusy, tokens: step?.tokens ?? 0, seen: step?.time ?? agent.started, i };
+  }
 
-// ---- one control per type of setting ----
-
-function select(s, options) {
-  const node = el("select");
-  const known = options.flatMap((o) => o.items ?? [o]).some((o) => o.value === current(s.name));
-  const all = known ? options : [...options, { value: current(s.name), label: `${current(s.name)} (not found)` }];
-  const option = (o) => el("option", { value: o.value, selected: o.value === current(s.name) }, sentence(o.label));
-  node.append(...all.map((o) => o.items ? el("optgroup", { label: o.label }, ...o.items.map((i) => el("option", { value: i.value, selected: i.value === current(s.name) }, i.label))) : option(o)));
-  node.addEventListener("change", () => set(s.name, node.value));
-  return node;
-}
-
-const controls = {
-  choice: (s) => select(s, choices(s)),
-  order: (s) => {
-    const able = state.models.filter((m) => m.can_lead).map((m) => ({ value: m.id, label: `${m.id} (${m.local ? "local" : "free"})` }));
-    return select(s, able.length ? [...choices(s), { label: "One model first", items: able }] : choices(s));
-  },
-  switch: (s) => {
-    const box = el("input", { type: "checkbox", role: "switch", checked: current(s.name) });
-    const word = el("span", {}, box.checked ? "On" : "Off");
-    box.addEventListener("change", () => { word.textContent = box.checked ? "On" : "Off"; set(s.name, box.checked); });
-    return el("label", { className: "switch" }, box, word);
-  },
-  number: (s) => {
-    const node = el("input", { type: "number", min: s.minimum, max: s.maximum, step: 1, value: current(s.name), inputMode: "numeric" });
-    node.addEventListener("input", () => {
-      const value = node.value === "" ? NaN : Number(node.value);
-      const fits = Number.isInteger(value) && value >= s.minimum && value <= s.maximum;
-      set(s.name, fits ? value : node.value, fits ? "" : `A whole number from ${s.minimum.toLocaleString("en")} to ${s.maximum.toLocaleString("en")}`);
+  /** The stretches in which an agent worked, as [from, to]. */
+  works(agent, now) {
+    const list = this.steps.get(agent.id) ?? [], found = [];
+    const add = (from, to) => { if (found.length && found.at(-1)[1] >= from) found.at(-1)[1] = to; else found.push([from, to]); };
+    list.forEach((step, i) => {
+      const next = list[i + 1];
+      if (next ? next.type !== "prompt" && next.time - step.time < QUIET : agent.state === "working") add(step.time, next?.time ?? Math.max(step.time, now));
     });
+    return found.length ? found : [[agent.started, agent.updated]];
+  }
+}
+
+const real = new Book(), demo = new Book();
+let book = real, isDemo = false, hasNews = false;
+
+// ---- time ----
+
+let at = seconds(), isLive = true, isPlaying = true, span = 3600;
+let frame = null; // [from, to] while the past is on the page; null in the present
+let demoStart = 0;
+
+const range = () => frame ?? [seconds() - span, seconds()];
+const speed = () => isDemo ? 8 : Math.max(1, span / REPLAY_SECONDS);
+
+function leaveLive() { if (isLive) { frame = [seconds() - span, seconds()]; at = frame[1]; isLive = false; } }
+function goLive() { isLive = true; isPlaying = true; frame = null; at = seconds(); }
+
+/** Move the clock. Gives back the handoffs that it passed. */
+function tick(passed) {
+  if (isLive) { at = seconds(); return []; }
+  if (!isPlaying) return [];
+  const before = at;
+  at += passed * speed();
+  const found = book.handoffs.filter((event) => event.time > before && event.time <= at);
+  if (at < frame[1]) return found;
+  if (isDemo) at = frame[0]; else goLive();
+  return found;
+}
+
+// ---- which agents are on the page ----
+
+let chosen = null, isFollowed = false;
+
+const parentOf = (agent) => book.agents.get(agent.parent);
+const isLead = (agent) => agent.kind !== "subagent" || !parentOf(agent);
+
+/** Everyone who did something in the window, with how they are now, each under the agent that started it. */
+function look() {
+  const [from, to] = range(), here = new Map();
+  for (const agent of book.agents.values()) {
+    if (agent.updated < from || agent.started > to) continue;
+    const now = book.at(agent, at, isLive), before = book.at(agent, from, false);
+    here.set(agent.id, { agent, now, used: Math.max(0, (now?.tokens ?? 0) - (agent.started < from ? before?.tokens ?? 0 : 0)) });
+  }
+  if (!isLive) for (const { agent, now } of here.values()) {
+    const parent = now?.isBusy && here.get(agent.parent);
+    if (!parent?.now || ["done", "failed"].includes(parent.now.state)) continue;
+    const step = book.steps.get(parent.agent.id)?.[parent.now.i];
+    if (!parent.now.isBusy || step?.type === "tool") Object.assign(parent.now, { state: "waiting", isBusy: false });
+  }
+  const kids = new Map(), roots = [];
+  for (const entry of here.values()) {
+    if (here.has(entry.agent.parent)) kids.set(entry.agent.parent, [...(kids.get(entry.agent.parent) ?? []), entry]);
+    else roots.push(entry);
+  }
+  const newest = (entry) => Math.max(entry.agent.updated, ...(kids.get(entry.agent.id) ?? []).map(newest));
+  const byStart = (a, b) => a.agent.started - b.agent.started;
+  const ordered = [], walk = (entry, depth) => { ordered.push({ ...entry, depth }); (kids.get(entry.agent.id) ?? []).sort(byStart).forEach((kid) => walk(kid, depth + 1)); };
+  roots.sort((a, b) => newest(b) - newest(a)).forEach((root) => walk(root, 0));
+  return ordered;
+}
+
+/** Who stands in the 3D view: the leads at work or lately so, and their helpers while they work. */
+function cast(entries) {
+  const linger = isLive ? 600 : span / 6, kidLinger = isLive ? 6 : speed() * 2;
+  const isOver = ({ state }) => state === "done" || state === "failed";
+  const leads = entries.filter(({ agent, now }) => now && isLead(agent));
+  const weight = ({ agent, now }) => (agent.id === chosen?.id ? 3e12 : now.isBusy ? 2e12 : now.state === "waiting" ? 1e12 : 0) + now.seen;
+  const recent = leads.filter(({ agent, now }) => now.isBusy || now.state === "waiting" || agent.id === chosen?.id || at - now.seen < (isOver(now) ? linger / 5 : linger));
+  const most = stage?.isTall ? 3 : 6;
+  const picked = (recent.length ? recent : [...leads].sort((a, b) => b.now.seen - a.now.seen).slice(0, 1))
+    .sort((a, b) => weight(b) - weight(a)).slice(0, most).sort((a, b) => a.agent.started - b.agent.started);
+  const there = new Map(picked.map((entry) => [entry.agent.id, entry])), count = new Map();
+  for (const entry of entries) { // parents come before their helpers
+    const { agent, now } = entry;
+    if (!now || isLead(agent) || !there.has(agent.parent) || (isOver(now) && at - agent.ended > kidLinger)) continue;
+    const n = count.get(agent.parent) ?? 0;
+    if (n < MAX_KIDS) { count.set(agent.parent, n + 1); there.set(agent.id, entry); }
+  }
+  return [...there.values()].map(({ agent, now }) => {
+    const lead = isLead(agent), title = agent.title || "Untitled", word = ["idle", "failed"].includes(now.state) ? STATES[now.state] : "";
+    return {
+      id: agent.id, parent: agent.parent ?? "", tool: agent.tool, isLead: lead, sources: WELLS[agent.source.kind] ?? WELLS.other,
+      state: now.state, isBusy: now.isBusy, name: lead ? PROGRAMS[agent.tool] ?? agent.tool : cut(title, 24),
+      small: lead ? [word, cut(title, 30)].filter(Boolean).join(" · ") : word,
+    };
+  });
+}
+
+// ---- the panels ----
+
+const rows = new Map();
+
+function drawRows(entries) {
+  const nodes = entries.map(({ agent, now, used, depth }) => {
+    let node = rows.get(agent.id);
+    if (!node) {
+      node = el("button", { type: "button", className: "row" }, el("i"), el("b", { dir: "auto" }), el("span"));
+      node.addEventListener("click", () => pick(agent.id));
+      rows.set(agent.id, node);
+    }
+    const [dot, name, tokens] = node.children, title = agent.title || "Untitled";
+    dot.dataset.source = agent.source.kind;
+    if (name.textContent !== title) name.textContent = title;
+    const word = now ? amount(used) : "";
+    if (tokens.textContent !== word) tokens.textContent = word;
+    node.dataset.depth = Math.min(depth, 3);
+    node.dataset.state = now?.state ?? "none";
+    node.title = `${PROGRAMS[agent.tool] ?? agent.tool}: ${title}`;
+    node.setAttribute("aria-current", agent.id === chosen?.id);
     return node;
-  },
-  text: (s) => {
-    const node = el("input", { type: "text", value: current(s.name), autocomplete: "off", spellcheck: false, placeholder: "None" });
-    node.addEventListener("input", () => set(s.name, node.value.trim()));
-    if (s.name !== "local-model" || !localModels.length) return node;
-    const pick = (name) => el("button", { type: "button", onclick: () => { node.value = name; set(s.name, name); } }, name);
-    return el("div", {}, node, el("div", { className: "found" }, ...localModels.map(pick)));
-  },
-  names: (s) => {
-    const names = [...new Set([...state.models.map((m) => m.id), ...s.value])].sort();
-    if (!names.length) return el("p", { className: "help" }, ...prose("There are no models yet. `notostack keys` adds free ones."));
-    return el("div", { className: "checks", role: "group" }, ...names.map((name) => {
-      const box = el("input", { type: "checkbox", checked: current(s.name).includes(name) });
-      box.addEventListener("change", () => {
-        const others = current(s.name).filter((n) => n !== name);
-        const next = box.checked ? [...others, name] : others;
-        set(s.name, same([...next].sort(), [...s.value].sort()) ? s.value : next);
-      });
-      return el("label", {}, box, name);
-    }));
-  },
+  });
+  const box = $("rows");
+  if (nodes.length !== box.children.length || nodes.some((node, i) => box.children[i] !== node)) box.replaceChildren(...nodes);
+  for (const id of rows.keys()) if (!book.agents.has(id)) rows.delete(id);
+}
+
+const bars = new Map();
+
+/** What each source paid for in the window. */
+function drawShare(entries) {
+  const paid = { claude: 0, free: 0, local: 0, mixed: 0, other: 0 };
+  for (const { agent, used } of entries) paid[agent.source.kind] = (paid[agent.source.kind] ?? 0) + used;
+  const all = sum(Object.values(paid));
+  $("share").textContent = all ? `${Math.floor((all - paid.claude) / all * 100)}%` : "–";
+  for (const [kind, tokens] of Object.entries(paid)) {
+    let bar = bars.get(kind);
+    if (!bar) {
+      bar = el("div", { className: "bar" }, el("span", {}, PAYERS[kind] ?? kind), el("u", {}, el("b")), el("em"));
+      bar.dataset.source = kind;
+      bars.set(kind, bar);
+      $("bars").append(bar);
+    }
+    bar.hidden = !tokens && ["mixed", "other"].includes(kind);
+    bar.children[1].firstChild.style.width = `${all ? tokens / all * 100 : 0}%`;
+    bar.children[2].textContent = amount(tokens);
+  }
+  return paid;
+}
+
+const time = (moment, isExact = true) => {
+  if (!isDemo) return new Date(moment * 1000).toLocaleTimeString([], { hourCycle: "h23", hour: "2-digit", minute: "2-digit", ...(isExact && { second: "2-digit" }) });
+  const passed = Math.max(0, Math.round(moment - demoStart));
+  return `${Math.floor(passed / 60)}:${String(passed % 60).padStart(2, "0")}`;
 };
+const tell = (step) => step.type === "tool" ? `${step.name} ${step.text}`.trim()
+  : step.type === "result" ? `${step.name || "Tool"} ${step.ok ? "answered" : "failed"}: ${step.text}`
+  : step.type === "prompt" ? `Task: ${step.text}` : step.text || (step.ok ? "Done" : "Failed");
 
-const shell = (words) => words.map((w) => /^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replaceAll("'", "'\\''")}'`).join(" ");
-const readable = (s, value) => s.type === "switch" ? (value ? "on" : "off")
-  : s.type === "number" ? value.toLocaleString("en")
-  : Array.isArray(value) ? value.join(", ") || "none"
-  : value || "none";
+let written = "";
 
-function row(s) {
-  const id = `s-${s.name}`;
-  const label = el("div", {}, el("label", { className: "name", id: `${id}-name`, htmlFor: id }, ...prose(s.label)));
-  if (s.help) label.append(el("p", { className: "help", id: `${id}-help` }, ...prose(s.type === "names" ? s.help.replace(", separated by spaces", "") : s.help)));
-  const side = el("div");
-  const node = el("div", { className: "row", id: `row-${s.name}` }, label, side);
-  if (s.runs_a_command) {
-    side.append(el("p", { className: "help" }, s.value.length ? el("code", {}, shell(s.value)) : "None"),
-      el("div", { className: "under" }, el("span", {}, ...prose(`Holds a command, so it is changed in the terminal: \`notostack settings ${s.name}\``))));
-    return node;
+function drawInfo(entries) {
+  const entry = entries.find(({ agent }) => agent.id === chosen?.id), box = $("info");
+  box.hidden = !entry;
+  if (!entry) { written = ""; return; }
+  const { agent, now } = entry, { source } = agent;
+  const steps = (book.steps.get(agent.id) ?? []).slice(Math.max(0, (now?.i ?? -1) - 29), (now?.i ?? -1) + 1).filter((step) => step.type !== "return").reverse();
+  const key = JSON.stringify([agent.id, agent.title, now?.state, now?.tokens, source, steps.length, steps[0]?.time, steps[0]?.text, isFollowed]);
+  if (key === written) return;
+  written = key;
+  const model = source.model || agent.model, scroll = box.querySelector("ol")?.scrollTop ?? 0;
+  const facts = [["State", now ? STATES[now.state] : "Not started"], ["Paid by", PAYERS[source.kind] ?? source.kind], ["Model", model || "not known yet"],
+    ["Tokens", amount(now?.tokens ?? 0)], ["Folder", agent.folder.split(/[\\/]/).filter(Boolean).pop() ?? ""]].filter(([, value]) => value);
+  const camera = el("button", { type: "button", className: "small", onclick: () => { isFollowed = !isFollowed; stage?.follow(isFollowed ? agent.id : null); written = ""; draw(); } },
+    isFollowed ? "Show everyone" : "Move closer");
+  const hadFocus = box.contains(document.activeElement);
+  box.replaceChildren(
+    el("h2", {}, PROGRAMS[agent.tool] ?? agent.tool, ...(stage ? [camera] : [])), el("p", { dir: "auto" }, agent.title || "Untitled"),
+    el("dl", {}, ...facts.flatMap(([name, value]) => {
+      const node = el("dd", { title: value }, value);
+      if (name === "Paid by") node.dataset.source = source.kind;
+      return [el("dt", {}, name), node];
+    })),
+    el("ol", { tabIndex: 0, ariaLabel: "What it did, newest first" }, ...(steps.length ? steps.map((step) =>
+      el("li", { className: step.ok ? "" : "bad" }, el("time", {}, time(step.time)), el("span", { dir: "auto" }, tell(step)))) : [el("li", {}, el("time"), el("span", {}, "Nothing yet"))])));
+  box.querySelector("ol").scrollTop = scroll;
+  if (hadFocus) camera.focus();
+}
+
+// ---- the timeline ----
+
+function drawTime(entries) {
+  const canvas = $("lanes"), [from, to] = range(), ratio = Math.min(devicePixelRatio, 2);
+  const width = canvas.clientWidth, height = canvas.clientHeight, x = (moment) => (moment - from) / (to - from) * width;
+  if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) [canvas.width, canvas.height] = [Math.round(width * ratio), Math.round(height * ratio)];
+  const pen = canvas.getContext("2d");
+  pen.setTransform(ratio, 0, 0, ratio, 0, 0);
+  pen.clearRect(0, 0, width, height);
+  const lanes = entries.slice(0, MAX_LANES), pitch = Math.max(3, Math.min(10, height / Math.max(1, lanes.length))), thick = pitch * .6;
+  const bar = (left, right, top) => { left = Math.max(0, left); right = Math.min(width, right); if (right > 0 && left < width) { pen.beginPath(); pen.roundRect(left, top, Math.max(thick, right - left), thick, thick / 2); pen.fill(); } };
+  lanes.forEach(({ agent }, i) => {
+    const fill = color(agent.source.kind);
+    pen.fillStyle = agent.source.kind === "mixed" ? stripes ??= makeStripes(pen) : fill;
+    pen.globalAlpha = .28;
+    bar(x(agent.started), x(agent.ended ?? agent.updated), i * pitch);
+    pen.globalAlpha = 1;
+    for (const [start, end] of book.works(agent, isLive ? to : agent.updated)) bar(x(start), x(end), i * pitch);
+  });
+  pen.strokeStyle = color("mut");
+  pen.setLineDash([3, 3]);
+  for (const event of book.handoffs) {
+    const [one, two] = [book.agents.get(event.agent), book.agents.get(event.to)];
+    if (!one || !two || !isLead(one) || !isLead(two) || event.time < from || event.time > to) continue;
+    pen.beginPath(); pen.moveTo(x(event.time), 0); pen.lineTo(x(event.time), height); pen.stroke();
   }
-  const control = controls[s.type](s);
-  const input = control.matches("input, select") ? control : control.querySelector("input:not(.checks input)");
-  if (input) input.id = id;
-  const target = input ?? control;
-  target.setAttribute("aria-labelledby", `${id}-name`);
-  target.setAttribute("aria-describedby", `${s.help ? `${id}-help ` : ""}${id}-under`);
-  side.append(control, el("div", { className: "under", id: `${id}-under` }));
-  return node;
-}
-
-/** What stands under a control: what is wrong, the range, and the way back to the default. */
-function mark(name) {
-  const s = setting(name), node = $(`row-${name}`), under = $(`s-${name}-under`);
-  if (!under) return;
-  node.classList.toggle("changed", draft.has(name));
-  $(`s-${name}`)?.setAttribute("aria-invalid", errors.has(name));
-  const parts = [];
-  if (errors.has(name)) parts.push(el("span", { className: "error" }, errors.get(name)));
-  if (!same(current(name), s.default)) {
-    const label = s.choices.length ? choices(s).find((c) => c.value === s.default)?.label ?? s.default : readable(s, s.default);
-    parts.push(el("button", { type: "button", className: "link", onclick: () => reset(name) }, `Back to the default: ${label}`));
+  const share = Math.min(1, Math.max(0, (at - from) / (to - from)));
+  $("head").style.left = `${share * 100}%`;
+  if (document.activeElement !== $("scrub") || isLive || isPlaying) $("scrub").value = share * 1000;
+  $("scrub").setAttribute("aria-valuetext", isLive ? "Now" : time(at));
+  $("clock").textContent = isLive ? "Now" : time(at);
+  let newest = null;
+  for (const { agent, now } of entries) {
+    const step = book.steps.get(agent.id)?.[now?.i ?? -1];
+    if (step && step.type !== "return" && (!newest || step.time > newest.step.time)) newest = { agent, step };
   }
-  under.replaceChildren(...parts);
+  $("now").textContent = newest ? `${PROGRAMS[newest.agent.tool] ?? newest.agent.tool}: ${tell(newest.step)}` : "";
 }
 
-function set(name, value, error = "") {
-  if (error) errors.set(name, error); else errors.delete(name);
-  if (!error && same(value, setting(name).value)) draft.delete(name); else draft.set(name, value);
-  mark(name);
-  bar();
-  if (name === "lead" || name === "helpers") drawRoute();
+let stripes = null;
+/** Pink and blue in turns: a blend would look like the Claude plan. */
+function makeStripes(pen) {
+  const tile = document.createElement("canvas");
+  [tile.width, tile.height] = [12, 4];
+  const brush = tile.getContext("2d");
+  for (const [i, kind] of ["free", "local"].entries()) { brush.fillStyle = color(kind); brush.fillRect(i * 6, 0, 6, 4); }
+  return pen.createPattern(tile, "repeat");
 }
 
-function reset(name) {
-  const s = setting(name);
-  set(name, s.default);
-  const fresh = row(s);
-  $(`row-${name}`).replaceWith(fresh);
-  mark(name);
-  $(`s-${name}`)?.focus();
-}
-
-function bar() {
-  $("bar").hidden = !draft.size;
-  $("count").textContent = errors.size ? `${plural(errors.size, "value")} to correct first` : `${plural(draft.size, "change")} not saved yet`;
-  $("save").disabled = errors.size > 0;
-}
-
-function render() {
-  const open = new Set([...document.querySelectorAll("details[open]")].map((d) => d.id));
-  const groups = [...new Set(state.settings.map((s) => s.group))];
-  const anchor = (group) => `group-${groups.indexOf(group)}`;
-  $("groups").replaceChildren(...groups.map((g) => el("a", { href: `#${anchor(g)}` }, sentence(g))));
-  $("settings").replaceChildren(...groups.map((group) => {
-    const all = state.settings.filter((s) => s.group === group);
-    const [usual, more] = [all.filter((s) => !s.advanced), all.filter((s) => s.advanced)];
-    const node = el("section", { id: anchor(group) }, el("h2", {}, sentence(group)), ...usual.map(row));
-    if (!more.length) return node;
-    if (!usual.length) node.append(...more.map(row));
-    else node.append(el("details", { id: `more-${anchor(group)}`, open: open.has(`more-${anchor(group)}`) || more.some((s) => draft.has(s.name)) },
-      el("summary", {}, `${plural(more.length, "more setting")}`), ...more.map(row)));
-    return node;
-  }));
-  state.settings.forEach((s) => mark(s.name));
-  $("version").textContent = state.version;
-  $("file").textContent = `Your choices are kept in ${state.file}`;
-  notice(state.warnings);
-  bar();
-  drawRoute();
-}
-
-function notice(lines) {
-  $("notice").hidden = !lines.length;
-  $("notice").replaceChildren(...lines.map((line) => el("p", {}, ...prose(line))));
-}
-
-function report(answer) {
-  const list = (lines) => el("ul", {}, ...lines.map((line) => el("li", {}, ...prose(line))));
-  const saved = answer.changed.length > 0;
-  $("result").replaceChildren(el("h2", {}, answer.problem ? (saved ? "Saved, but not everything took effect" : "Not saved") : saved ? "Saved and applied" : "Nothing changed"));
-  if (answer.problem) $("result").append(el("p", { className: "error" }, ...prose(answer.problem)));
-  if (saved || answer.done.length) $("result").append(list([...answer.changed, ...answer.done]));
-  $("result").hidden = false;
-  $("result").focus();
-}
-
-async function save(event) {
-  event.preventDefault();
-  if (!draft.size || errors.size) return;
-  const changes = Object.fromEntries([...draft].map(([name, value]) => [name, same(value, setting(name).default) ? null : value]));
-  $("settings").inert = true;
-  $("save").disabled = $("discard").disabled = true;
-  $("count").textContent = "Applying. A restart of the gateway can take two minutes.";
-  try {
-    const answer = await api("PATCH", "/api/settings", changes);
-    state = answer;
-    if (!answer.problem || answer.changed.length) draft.clear();
-    render();
-    report(answer);
-  } catch (error) {
-    notice([error.message]);
-    bar();
-    $("notice").scrollIntoView({ block: "center" });
-  } finally {
-    $("settings").inert = false;
-    $("discard").disabled = false;
-    $("save").disabled = errors.size > 0;
+const ICONS = { pause: "M2 1h4v14H2zM10 1h4v14h-4z", play: "M3 1l12 7-12 7z" };
+function drawControls() {
+  const kind = isPlaying ? "pause" : "play", button = $("play");
+  if (button.dataset.kind !== kind) {
+    button.dataset.kind = kind;
+    button.setAttribute("aria-label", isPlaying ? "Pause" : "Play");
+    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg"), path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    icon.setAttribute("viewBox", "0 0 16 16");
+    path.setAttribute("d", ICONS[kind]);
+    icon.append(path);
+    button.replaceChildren(icon);
   }
+  $("to-live").hidden = isLive || isDemo;
+  $("span-label").hidden = isDemo;
 }
 
-// ---- the picture: where the work goes with the values on the page ----
+// ---- all of it ----
 
-const NS = "http://www.w3.org/2000/svg";
-function svg(tag, attributes, ...children) {
-  const node = document.createElementNS(NS, tag);
-  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
-  node.append(...children);
-  return node;
+let stage = null;
+
+function pick(id) {
+  chosen = id ? { id } : null;
+  isFollowed = isFollowed && Boolean(id);
+  stage?.follow(isFollowed ? id : null);
+  document.body.classList.remove("with-tree");
+  $("open-tree").setAttribute("aria-expanded", "false");
+  draw();
 }
 
-/** The kinds of models in the order they are tried: "free", "local". */
-function order(name) {
-  const value = current(name);
-  const fixed = { "free-first": ["free", "local"], "local-first": ["local", "free"], "free-only": ["free"], "local-only": ["local"] }[value];
-  if (fixed) return { kinds: fixed };
-  const model = state.models.find((m) => m.id === value);
-  if (!model) return { kinds: [], model: value };
-  return { kinds: model.local ? ["local", "free"] : ["free", "local"], model: value };
+/** The pixels that the panels take from each side of the 3D view. */
+function covered() {
+  const { clientWidth: width, clientHeight: height } = $("stage");
+  if (document.body.classList.contains("clean")) return { top: 0, bottom: 0, left: 0, right: 0 };
+  if (width > 1000) return { top: 0, bottom: 60, left: $("tree").offsetWidth, right: $("tree").offsetWidth };
+  return { top: $("top").offsetHeight, bottom: height - ($("info").hidden ? $("time") : $("info")).offsetTop, left: 0, right: 0 };
 }
 
-function describeRoute(who, { kinds, model }) {
-  const names = { free: "free models", local: "the local model" };
-  if (model) return `${who} on ${model} first, then on the others.`;
-  return `${who} on ${names[kinds[0]]}${kinds[1] ? `, and on ${names[kinds[1]]} if that fails` : " only"}.`;
+function draw() {
+  const entries = look();
+  const items = cast(entries);
+  drawRows(entries);
+  const paid = drawShare(entries);
+  drawInfo(entries);
+  drawTime(entries);
+  drawControls();
+  stage?.cover(covered());
+  const kinds = ["claude", "free", "local", ...(items.some((item) => item.sources[0] === "other") ? ["other"] : [])];
+  stage?.show(items, kinds.map((kind) => ({ kind, name: PAYERS[kind], small: `${amount(paid[kind] ?? 0)} tokens` })), chosen?.id);
+  $("empty").hidden = isDemo || !hasNews || book.agents.size > 0;
+  return items.some((item) => item.isBusy);
 }
 
-function drawRoute() {
-  const box = $("route"), width = box.clientWidth, height = 290;
-  if (!state || !width) return;
-  const small = width < 560, still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const routes = { lead: order("lead"), helpers: order("helpers") };
-  $("route-text").textContent = `${describeRoute("The lead agent works", routes.lead)} ${describeRoute("Its helpers work", routes.helpers)}`;
-  const from = { lead: [small ? 34 : 70, 88], helpers: [small ? 34 : 70, 214] };
-  const to = { free: [width - (small ? 62 : 130), 84, small ? 50 : 66], local: [width - (small ? 62 : 250), 218, small ? 42 : 50] };
-  const color = { free: "var(--free)", local: "var(--local)" };
-  const glow = (id, light, base) => svg("radialGradient", { id, cx: ".35", cy: ".3", r: ".8" },
-    svg("stop", { offset: "0", "stop-color": light }), svg("stop", { offset: "1", "stop-color": base }));
-  const nodes = [svg("defs", {}, glow("g-free", "#ffd0bf", "#ff7350"), glow("g-local", "#e3fffa", "#5cc9b9"), glow("g-agent", "#ffffff", "#b9cfd0"))];
-  const count = { free: state.models.filter((m) => !m.local).length, local: state.models.filter((m) => m.local).length };
-  for (const [who, { kinds }] of Object.entries(routes)) {
-    kinds.forEach((kind, turn) => {
-      const [x1, y1] = from[who], [x2, y2, r] = to[kind], bend = (x2 - x1) * .5;
-      const d = `M${x1 + 24} ${y1} C${x1 + bend} ${y1} ${x2 - bend} ${y2} ${x2 - r} ${y2}`;
-      nodes.push(svg("path", { d, stroke: color[kind], class: turn ? "later" : "" }));
-      if (turn || still) return;
-      for (let i = 0; i < 9; i++) {
-        const seconds = 3.4 + (i % 3) * .7;
-        nodes.push(svg("circle", { r: 1.6 + (i % 3), fill: color[kind], opacity: .9 },
-          svg("animateMotion", { path: d, dur: `${seconds}s`, begin: `${-i * .53}s`, repeatCount: "indefinite" })));
-      }
-    });
+let then = performance.now(), drawn = 0, shown = 0, isBusy = false;
+function loop(now) {
+  requestAnimationFrame(loop);
+  if ($("stage").hidden) { then = now; return; }
+  const passed = Math.min(.1, (now - then) / 1000);
+  if (!isBusy && isLive && now - shown < 30) return; // nobody works: half the pictures are enough
+  then = now;
+  const passedBy = tick(passed);
+  if (now - drawn > 120 || passedBy.length) { drawn = now; isBusy = draw(); }
+  for (const event of passedBy) stage?.send(event.agent, event.to);
+  shown = now;
+  stage?.draw(passed);
+}
+
+function open() {
+  const name = location.hash.slice(1), isSettings = name === "settings", wasDemo = isDemo;
+  isDemo = name === "demo";
+  $("stage").hidden = isSettings;
+  $("settings-view").hidden = !isSettings;
+  document.body.classList.toggle("on-settings", isSettings);
+  document.body.classList.remove("clean", "with-tree");
+  for (const link of document.querySelectorAll("nav a")) {
+    if (link.hash.slice(1) === (isSettings ? "settings" : isDemo ? "demo" : "live")) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   }
-  const used = new Set(Object.values(routes).flatMap((r) => r.kinds));
-  for (const kind of ["free", "local"]) {
-    const [x, y, r] = to[kind];
-    nodes.push(svg("g", { opacity: used.has(kind) ? 1 : .35 },
-      svg("circle", { cx: x, cy: y, r: r + 12, fill: color[kind], opacity: .13 }),
-      svg("circle", { cx: x, cy: y, r, fill: `url(#g-${kind})` }),
-      svg("text", { x, y: y - 1, "text-anchor": "middle", class: "on-body" }, kind === "free" ? "Free" : "Local"),
-      svg("text", { x, y: y + 17, "text-anchor": "middle", class: "on-body sub" }, plural(count[kind], "model"))));
+  if (isSettings) { openSettings().catch((error) => { $("notice").hidden = false; $("notice").textContent = error.message; }); return; }
+  if (isDemo !== wasDemo) {
+    book = isDemo ? demo : real;
+    chosen = null;
+    isFollowed = false;
+    stage?.follow(null);
+    rows.clear();
+    if (isDemo) {
+      demoStart = seconds() - DEMO_SECONDS;
+      Object.assign(demo, new Book());
+      const run = demoRun(demoStart);
+      demo.add(run.agents, run.events);
+      [isLive, isPlaying, frame, at] = [false, true, [demoStart, demoStart + DEMO_SECONDS], demoStart];
+      chosen = { id: "hermes" };
+    } else goLive();
   }
-  for (const [who, name] of [["lead", "Lead"], ["helpers", "Helpers"]]) {
-    const [x, y] = from[who];
-    const dots = who === "lead" ? [[0, 0, 20]] : [[-9, 7, 11], [10, 8, 11], [0, -9, 11]];
-    nodes.push(...dots.map(([dx, dy, r]) => svg("circle", { cx: x + dx, cy: y + dy, r, fill: "url(#g-agent)" })),
-      svg("text", { x, y: y + 42, "text-anchor": "middle" }, name));
-  }
-  box.replaceChildren(...nodes);
+  draw();
 }
 
-// ---- what the agents do now ----
+$("play").addEventListener("click", () => {
+  if (isLive) { leaveLive(); isPlaying = false; } else {
+    isPlaying = !isPlaying;
+    if (isPlaying && at >= frame[1] - 1) at = frame[0];
+  }
+  draw();
+});
+$("scrub").addEventListener("input", () => {
+  leaveLive();
+  isPlaying = false;
+  at = frame[0] + $("scrub").value / 1000 * (frame[1] - frame[0]);
+  draw();
+});
+$("to-live").addEventListener("click", () => { goLive(); draw(); });
+$("span").addEventListener("change", () => { span = Number($("span").value); goLive(); draw(); });
+$("open-tree").addEventListener("click", () => {
+  $("open-tree").setAttribute("aria-expanded", document.body.classList.toggle("with-tree"));
+});
+const clean = (isClean) => document.body.classList.toggle("clean", isClean);
+$("clean").addEventListener("click", () => clean(true));
+addEventListener("keydown", (event) => {
+  if (event.target.closest?.("input:not([type=range]), select") || event.ctrlKey || event.metaKey || event.altKey || $("stage").hidden) return;
+  if (event.key === "h") clean(!document.body.classList.contains("clean"));
+  if (event.key === "Escape") clean(false);
+});
+$("scene").addEventListener("pointerup", () => { if (document.body.classList.contains("clean")) clean(false); });
+addEventListener("hashchange", open);
 
-const TOOLS = { "claude-code": "Claude Code", hermes: "Hermes" };
-const KINDS = { session: "", subagent: "helper", handover: "handed-over task" };
-
-function drawAgents(agents) {
-  const shown = [...agents.values()].sort((a, b) => (b.state === "working") - (a.state === "working") || b.updated - a.updated).slice(0, 8);
-  $("agents").replaceChildren(...shown.map((a) => el("li", {},
-    el("b", {}, a.title || "Untitled"),
-    el("span", { className: `state ${a.state}` }, a.state),
-    el("p", { className: "help" }, [TOOLS[a.tool] ?? a.tool, KINDS[a.kind], a.model, a.folder.split(/[\\/]/).pop(),
-      `${Object.values(a.tokens).reduce((x, y) => x + y, 0).toLocaleString("en")} tokens`].filter(Boolean).join(" · ")),
-    el("p", { className: "now" }, a.now))));
-  $("no-agents").hidden = shown.length > 0;
+const trouble = (text) => { $("problem").textContent = text; };
+try {
+  stage = createScene($("scene"), $("labels"), pick);
+} catch {
+  $("flat").hidden = false;
 }
-
-$("settings").addEventListener("submit", save);
-$("discard").addEventListener("click", () => { draft.clear(); errors.clear(); render(); });
-addEventListener("beforeunload", (event) => { if (draft.size) event.preventDefault(); });
-const resized = new ResizeObserver(() => drawRoute());
-resized.observe($("route"));
 
 try {
   await signIn();
-  state = await api("GET", "/api/settings");
-  render();
-  follow(({ agents }) => drawAgents(agents), (problem) => { $("live-problem").textContent = problem; });
-  localModels = await api("GET", "/api/local-models").catch(() => []);
-  if (localModels.length && !draft.has("local-model")) {
-    $("row-local-model").replaceWith(row(setting("local-model")));
-    mark("local-model");
-  }
+  follow(({ agents, events }) => {
+    const isFirst = !hasNews;
+    hasNews = true;
+    real.add(agents, events);
+    if (isFirst) { // the smallest window with something in it
+      const newest = Math.max(0, ...[...agents.values()].map((agent) => agent.updated));
+      span = [3600, 21600, 86400].find((length) => seconds() - newest < length) ?? 3600;
+      $("span").value = span;
+    } else if (book === real && isLive && !$("stage").hidden) {
+      draw();
+      for (const event of events) if (event.to && seconds() - event.time < 30) stage?.send(event.agent, event.to);
+    }
+  }, trouble);
 } catch (error) {
-  notice([error.message]);
+  trouble(error.message);
 }
+open();
+requestAnimationFrame(loop);
