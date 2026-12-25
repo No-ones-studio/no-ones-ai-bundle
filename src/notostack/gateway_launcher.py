@@ -62,6 +62,10 @@ PATIENCE_SECONDS = 45
 WHOLE_ANSWER_SECONDS = 300  # some free models never stop writing
 TALK_SECONDS = 120  # a conversation without a request for that long does not count as running
 MAX_TALKS = 500
+# The questions of the check do not tell a good helper from a good leader. In our test projects, models of about 30
+# billion parameters answered all of them and lost the thread as leaders; one with 120 billion did not.
+LEADER_BILLIONS = 70
+MIDDLE_SIZE_MALUS = 2
 ANSWER_SECONDS = 180  # a rotating model that has not begun to answer by then has failed
 
 
@@ -87,25 +91,35 @@ class Rotation:
     def _provider(self, model_id):
         return self._facts.get(model_id, {}).get("provider") or model_id
 
-    def _score(self, model_id):
-        return self._facts.get(model_id, {}).get("score", 0)
+    def _score(self, model_id, is_lead=False):
+        facts = self._facts.get(model_id, {})
+        is_middle = is_lead and (facts.get("billions") or LEADER_BILLIONS) < LEADER_BILLIONS
+        return facts.get("score", 0) - (MIDDLE_SIZE_MALUS if is_middle else 0)
 
-    def order(self, talk=None):
-        """Every model in the order to try; those that rest come last, the first to wake up first."""
+    def _good(self, is_lead):
+        return max((self._score(i, is_lead) for i in self._ids if not self.rests(i)), default=0) - 1
+
+    def is_as_good(self, model_id, is_lead):
+        """Ready now, and no clearly worse than the best one that is."""
+        return model_id in self._ids and not self.rests(model_id) and self._score(model_id, is_lead) >= self._good(is_lead)
+
+    def order(self, talk=None, is_lead=False):
+        """Every model in the order to try; those that rest come last, the first to wake up first. ``is_lead``: for a
+        whole piece of work, not for one task of it."""
         now = self._clock()
         used = [model_id for other, (model_id, last) in self._talks.items()
                 if self._is_spread and other != talk and now - last < TALK_SECONDS]
         busy, taken = Counter(map(self._provider, used)), Counter(used)
         mine = self._talks.get(talk, (None, 0))[0]
-        good = max((self._score(i) for i in self._ids if not self.rests(i)), default=0) - 1
-        if self._score(mine) < good:
+        good = self._good(is_lead)
+        if self._score(mine, is_lead) < good:
             mine = None  # it got a weak model while the good ones rested
 
         def place(model_id):
             facts = self._facts.get(model_id, {})
             return (self._retry_at(model_id) if self.rests(model_id) else 0, model_id != mine,
-                    self._score(model_id) < good, busy[self._provider(model_id)], taken[model_id],
-                    -self._score(model_id), facts.get("seconds", 0), model_id != self._current)
+                    self._score(model_id, is_lead) < good, busy[self._provider(model_id)], taken[model_id],
+                    -self._score(model_id, is_lead), facts.get("seconds", 0), model_id != self._current)
 
         return sorted(self._ids, key=place)
 
@@ -253,18 +267,18 @@ class Guard:
         model = data.get("model") if isinstance(data, dict) else None
         talk = _conversation(data)
         if model == self._rotating:
-            return await self._rotate(scope, receive, send, data, self._rotation.order(talk), talk)
+            return await self._rotate(scope, receive, send, data, self._rotation.order(talk, True), talk, True)
         wanted = self._wanted(model)
         if model is not None and (wanted or model in (self._auto, self._helper)):
             rule = self._rules[model if model in self._rules else self._helper]
-            free = [] if is_local or rule == LOCAL_ONLY else self._rotation.order(talk)
+            free = [] if is_local or rule == LOCAL_ONLY else self._rotation.order(talk, model == self._auto)
             local = self._auto_local if rule != FREE_ONLY and await self._may_use_local() else []
             if not (free or local):
                 why = [NO_FREE] if is_local and rule != LOCAL_ONLY else []
                 why += [PAUSED] if rule != FREE_ONLY and self._auto_local else []
                 return await _refuse(send, "; ".join(why) or "no model fits the settings `lead` and `helpers`", 503)
             order = self._order(rule, wanted, free, local, talk, is_lead=model == self._auto)
-            return await self._rotate(scope, receive, send, data, order, talk)
+            return await self._rotate(scope, receive, send, data, order, talk, model == self._auto)
         if isinstance(model, str) and model in self._local_ids and not await self._may_use_local():
             return await _refuse(send, PAUSED, 503)
         attempt = Attempt(self._app, scope, receive, send, body, None)
@@ -294,11 +308,13 @@ class Guard:
         name = model[len(prefix):] if self._helper and isinstance(model, str) and model.startswith(prefix) else None
         return name if name in self._ids else None
 
-    async def _rotate(self, scope, receive, send, data, order, talk):
+    async def _rotate(self, scope, receive, send, data, order, talk, is_lead):
         first = None
         headers = [pair for pair in scope["headers"] if pair[0].lower() != b"content-length"]
         for place, model_id in enumerate(order):
-            is_other_ready = any(not self._rotation.rests(other) for other in order[place + 1:])
+            # A leader waits for a good model instead of changing to a weaker one.
+            is_other_ready = any(self._rotation.is_as_good(other, True) if is_lead and model_id not in self._local_ids
+                                 else not self._rotation.rests(other) for other in order[place + 1:])
             seconds = min(self._patience, self._answer_seconds) if data.get("stream") and is_other_ready else self._answer_seconds
             body = json.dumps({**data, "model": model_id}).encode()
             sized = {**scope, "headers": [*headers, (b"content-length", str(len(body)).encode())]}

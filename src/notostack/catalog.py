@@ -257,10 +257,16 @@ def _local_model(settings: Mapping[str, Any]) -> tuple[Model, ...]:
                   upstream=name),) if name else ()
 
 
+def billions(name: str) -> float | None:
+    """How many billion parameters the model has, if its name says so (`70b`; the largest of several)."""
+    sizes = [float(size) for size in re.findall(r"(?<![\w.])e?(\d+(?:\.\d+)?)b(?![a-z0-9])", name.lower())]
+    return max(sizes, default=None)
+
+
 def is_small(name: str) -> bool:
     """Under 8 billion parameters, as far as the name says so. Such a model can pass a short test and still not lead."""
-    sizes = [float(size) for size in re.findall(r"(?<![\w.])e?(\d+(?:\.\d+)?)b(?![a-z0-9])", name.lower())]
-    return bool(sizes) and max(sizes) < 8
+    size = billions(name)
+    return size is not None and size < 8
 
 
 def _found_models(home: Path) -> tuple[Model, ...]:
