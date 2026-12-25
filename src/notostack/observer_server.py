@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 WEB = files("notostack").joinpath("data", "observer", "web")
 MEDIA_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".woff2": "font/woff2"}
 PAGES = {"/" if name == "index.html" else f"/{name}": (name, MEDIA_TYPES[Path(name).suffix]) for name in (
-    "index.html", "style.css", "app.js", "demo.js", "dom.js", "scene.js", "server.js", "settings.js", "three.module.min.js",
+    "index.html", "style.css", "app.js", "demo.js", "dom.js", "scene.js", "server.js", "settings.js", "steps.js", "three.module.min.js",
     "inter.woff2", "jetbrains-mono.woff2",
 )}
 HEADERS = {
@@ -161,6 +161,14 @@ def create_app(ctx: "Context", keys: Keys, port: int, is_stopping: Callable[[], 
     def live(since: int = 0) -> Response:
         """One line of JSON for each moment in which something happened, as long as the page listens. See docs/OBSERVER.md."""
         return StreamingResponse(follow(since), media_type="application/x-ndjson")
+
+    @app.get("/api/step/{number}")
+    def step(number: int) -> Response:
+        """All of one event, which the stream tells in one line."""
+        try:
+            return JSONResponse({"full": feed.step(number)})
+        except LookupError:
+            return JSONResponse({"detail": "the details of this step are not kept any more"}, 404)
 
     def page(name: str, media_type: str) -> Callable[[], Response]:
         return lambda: Response(WEB.joinpath(name).read_bytes(), media_type=media_type)

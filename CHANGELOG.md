@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- **`notostack observe`** opens a web app for the settings, on this computer only. The new install item `observer` adds it (FastAPI, hash-pinned, about 12 MB). It changes the same `settings.json` as the terminal and applies a change the same way. Its first view shows in 3D what Claude Code, Hermes and handed-over tasks do and what pays for them, with a timeline to replay the last 24 hours and a demo (docs/OBSERVER.md).
-- **`notostack delegate`** keeps a short log of each run in `<home>/runs` for 7 days, so that the observer can show it.
+- **`notostack observe`** opens a web app for the settings, on this computer only. The new install item `observer` adds it (FastAPI, hash-pinned, about 12 MB). It changes the same `settings.json` as the terminal and applies a change the same way. Its first view shows in 3D what Claude Code, Hermes and handed-over tasks do and what pays for them, with every message, command, edit and result of an agent on a click, a timeline to replay the last 24 hours, and a demo (docs/OBSERVER.md).
+- **`notostack delegate`** keeps a log of each run in `<home>/runs` for 7 days (each text and result up to 20,000 characters), so that the observer can show it.
 - **Settings.** Everything that was fixed in the code is now yours to choose, in a screen of `notostack install` and with `notostack settings`: which model leads and which one helps (free first, local first, only one kind, or one model by name), the local model and its context window, when Claude Code compacts and hands off, time limits and ports. `notostack install --set NAME=VALUE` does it in a script. The choices are in `<home>/settings.json`.
 - With a local model that can lead, `notostack settings lead local-first` puts it in charge. The screen offers a short test of the model first.
 - `install` finds the models that Ollama or llama-swap serves on this computer and offers them when you have none set up yet.

@@ -95,6 +95,20 @@ class ClaudeTests(FeedSandbox):
         self.assertEqual(events, [("result", "Read", "no such file"), ("text", "", "Done.")])
         self.assertEqual((agents["claude-code:s1"]["state"], agents["claude-code:s1"]["tokens"]["output"]), ("idle", 10))
 
+    def test_a_step_can_be_opened_in_full(self):
+        long = "line\n" * 10_000
+        self.write(self.main, heard(0, "fix\nthe bug"), said(1, use("Edit", file_path="/w/a.py", old_string="a\n", new_string=long)),
+                   heard(2, [result("one\ntwo")]))
+        prompt, call, answer = self.feed.since(0)["events"]
+        self.assertNotIn("full", call)
+        self.assertEqual((call["call"], answer["call"], prompt["call"]), ("t1", "t1", ""))
+        self.assertEqual((self.feed.step(prompt["id"]), self.feed.step(answer["id"])), ("fix\nthe bug", "one\ntwo"))
+        arguments = self.feed.step(call["id"])
+        self.assertEqual((arguments["file_path"], arguments["old_string"]), ("/w/a.py", "a\n"))
+        self.assertEqual(arguments["new_string"], long[:activity.MAX_FULL] + "…\n[30,000 more characters]")
+        with self.assertRaises(LookupError):
+            self.feed.step(999)
+
     def test_a_line_that_is_half_written_waits_for_its_end(self):
         line = json.dumps(heard(0, "hé"), ensure_ascii=False).encode()
         self.main.parent.mkdir(parents=True)
@@ -197,6 +211,8 @@ class HermesTests(FeedSandbox):
         self.add("messages", session_id="b", role="tool", tool_name="read_file", content='{"error": "gone"}', timestamp=START + 3)
         self.add("messages", session_id="b", role="assistant", content="Nothing.", finish_reason="stop", timestamp=START + 4)
         self.run_sql("UPDATE sessions SET ended_at = ? WHERE id = 'b'", START + 5)
+        self.assertEqual([self.feed.step(event["id"]) for event in self.feed.since(0)["events"] if not event["to"]][1:3],
+                         [{"goal": "look"}, "CONTEXT:\nx\n\nTASK:\nlook"])
         failed = self.feed.since(self.number)["events"][0]
         self.assertEqual((failed["type"], failed["ok"]), ("result", False))
         self.assertEqual(self.news()[0]["hermes:b"]["state"], "done")
@@ -260,6 +276,7 @@ class RunTests(FeedSandbox):
         log.end(True, "All fine")
         agents, events = self.news()
         self.assertEqual(events, [("tool", "Read", "a"), ("end", "", "All fine")])
+        self.assertEqual([self.feed.step(event["id"]) for event in self.feed.since(0)["events"] if event["type"] == "tool"], [{"path": "a"}])
         agent = agents["handover:1-a"]
         self.assertEqual((agent["state"], agent["parent"], agent["title"], agent["tokens"]["output"]), ("done", "hermes:s", "do it", 9))
 

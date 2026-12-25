@@ -11,6 +11,7 @@ import os
 import sqlite3
 import threading
 import time
+import zlib
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import closing
@@ -35,6 +36,7 @@ POLL_SECONDS = 0.5
 MAX_EVENTS = 5000
 MAX_TEXT = 300
 MAX_TITLE = 120
+MAX_FULL = 20_000  # characters of one text that the page can open
 
 SESSION, SUBAGENT, HANDOVER = "session", "subagent", "handover"
 # WAITING: for an agent it started. IDLE: it finished its turn, and the next one is the person's.
@@ -88,11 +90,22 @@ class Event:
     ok: bool = True
     to: str | None = None  # HANDOFF and RETURN: the other agent
     tokens: int = 0  # what the agent had used by then, all kinds together
+    call: str = ""  # TOOL and RESULT: what ties the two together
+    full: Any = None  # the whole text, or the arguments of a tool call
 
 
 def short(text: Any, limit: int = MAX_TEXT) -> str:
     words = " ".join(str(text or "")[: limit * 4].split())
     return words if len(words) <= limit else words[: limit - 1] + "…"
+
+
+def clip(value: Any) -> Any:
+    """The same value, with each long text in it cut."""
+    if isinstance(value, str) and len(value) > MAX_FULL:
+        return f"{value[:MAX_FULL]}…\n[{len(value) - MAX_FULL:,} more characters]"
+    if isinstance(value, dict):
+        return {name: clip(part) for name, part in value.items()}
+    return [clip(part) for part in value] if isinstance(value, list) else value
 
 
 def about(arguments: Any) -> str:
@@ -157,16 +170,17 @@ class ClaudeReader:
         return self._assistant(record, message, blocks, moment)
 
     def _user(self, content: Any, blocks: list[dict[str, Any]], moment: float, is_summary: bool) -> list[Event]:
-        found = [
-            _note(self.agent, Event(moment, self.agent.id, RESULT, self._tools.pop(str(block.get("tool_use_id")), ""),
-                                    short(_plain(block.get("content"))), block.get("is_error") is not True))
-            for block in blocks if block.get("type") == "tool_result"
-        ]
+        found = []
+        for block in blocks:
+            if block.get("type") == "tool_result":
+                call, text = str(block.get("tool_use_id")), _plain(block.get("content"))
+                found.append(_note(self.agent, Event(moment, self.agent.id, RESULT, self._tools.pop(call, ""), short(text),
+                                                     block.get("is_error") is not True, call=call, full=clip(text))))
         text = _plain(content).strip()
         if text.startswith(INTERRUPTED):
             self.agent.state = IDLE
         elif text and not found and not is_summary and not text.startswith("<"):  # < starts what Claude Code itself adds
-            found.append(_note(self.agent, Event(moment, self.agent.id, PROMPT, text=short(text))))
+            found.append(_note(self.agent, Event(moment, self.agent.id, PROMPT, text=short(text), full=clip(text))))
         return found
 
     def _assistant(self, record: Mapping[str, Any], message: dict[str, Any], blocks: list[dict[str, Any]],
@@ -187,13 +201,13 @@ class ClaudeReader:
         found = []
         for block in blocks:
             if block.get("type") == "text" and str(block.get("text") or "").strip():
-                found.append(Event(moment, self.agent.id, TEXT, text=short(block["text"]), ok=not is_error))
+                found.append(Event(moment, self.agent.id, TEXT, text=short(block["text"]), ok=not is_error, full=clip(block["text"])))
             elif block.get("type") == "tool_use":
                 name, call = str(block.get("name") or ""), str(block.get("id"))
                 self._tools[call] = name
                 if name in SPAWN_TOOLS:
                     self.spawned.add(call)
-                found.append(Event(moment, self.agent.id, TOOL, name, about(block.get("input"))))
+                found.append(Event(moment, self.agent.id, TOOL, name, about(block.get("input")), call=call, full=clip(block.get("input"))))
         found = [_note(self.agent, event) for event in found]
         if is_error:
             self.agent.state = FAILED
@@ -275,17 +289,20 @@ class HermesReader:
         found = []
         if row["role"] == "user":
             text = str(row["content"] or "")
-            found.append(Event(moment, agent.id, PROMPT, text=short(text.rpartition("TASK:\n")[2] if agent.kind == SUBAGENT else text)))
+            found.append(Event(moment, agent.id, PROMPT, text=short(text.rpartition("TASK:\n")[2] if agent.kind == SUBAGENT else text),
+                               full=clip(text)))
         elif row["role"] == "tool":
-            found.append(Event(moment, agent.id, RESULT, row["tool_name"] or "", short(row["content"]), not _is_error(row["content"])))
+            found.append(Event(moment, agent.id, RESULT, row["tool_name"] or "", short(row["content"]), not _is_error(row["content"]),
+                               call=row["tool_call_id"] or "", full=clip(str(row["content"] or ""))))
         elif row["role"] == "assistant":
             if str(row["content"] or "").strip():
-                found.append(Event(moment, agent.id, TEXT, text=short(row["content"])))
+                found.append(Event(moment, agent.id, TEXT, text=short(row["content"]), full=clip(str(row["content"]))))
             for call in _loads(row["tool_calls"], list):
                 function = call.get("function") if isinstance(call, dict) else None
                 if isinstance(function, dict):
-                    found.append(Event(moment, agent.id, TOOL, str(function.get("name") or ""),
-                                       about(_loads(function.get("arguments"), dict))))
+                    arguments = _loads(function.get("arguments"), dict)
+                    found.append(Event(moment, agent.id, TOOL, str(function.get("name") or ""), about(arguments),
+                                       call=str(call.get("id") or ""), full=clip(arguments)))
         return [_note(agent, event) for event in found]
 
     def _state(self, row: sqlite3.Row) -> None:
@@ -340,7 +357,7 @@ class RunLog:
                 pass
 
     def note(self, type_: str, text: str = "", ok: bool = True) -> None:
-        self.add(_note(self.agent, Event(self._clock(), self.agent.id, type_, text=short(text), ok=ok)))
+        self.add(_note(self.agent, Event(self._clock(), self.agent.id, type_, text=short(text), ok=ok, full=clip(text))))
 
     def claude_line(self) -> Callable[[str], None]:
         """What to call with each line of Claude's stream."""
@@ -375,7 +392,7 @@ class RunLog:
         return poll
 
     def end(self, ok: bool, text: str = "") -> None:
-        event = _note(self.agent, Event(self._clock(), self.agent.id, END, text=short(text), ok=ok))
+        event = _note(self.agent, Event(self._clock(), self.agent.id, END, text=short(text), ok=ok, full=clip(text)))
         self.agent.state = DONE if ok else FAILED
         self.add(event)
 
@@ -410,7 +427,7 @@ class Feed:
         self._home, self._claude, self._hermes, self._clock = home, claude, hermes, clock
         self._lock = threading.Lock()
         self._number = 0
-        self._events: deque[tuple[int, Event]] = deque(maxlen=MAX_EVENTS)
+        self._events: deque[tuple[int, dict[str, Any], bytes]] = deque(maxlen=MAX_EVENTS)  # number, what the page gets, the whole step
         self._sent: dict[str, tuple[int, dict[str, Any]]] = {}  # agent id -> the number of its last change, and how it was
         self._gone: dict[str, int] = {}
         self._claudes: dict[Path, tuple[_Tail, ClaudeReader]] = {}
@@ -430,8 +447,16 @@ class Feed:
                 "number": self._number,
                 "agents": [agent for changed, agent in self._sent.values() if changed > number],
                 "gone": [name for name, changed in self._gone.items() if changed > number],
-                "events": sorted((asdict(event) for added, event in self._events if added > number), key=lambda event: event["time"]),
+                "events": sorted((event for added, event, _ in self._events if added > number), key=lambda event: event["time"]),
             }
+
+    def step(self, number: int) -> Any:
+        """The whole text or the arguments of an event. Raises LookupError when it is not kept any more."""
+        with self._lock:
+            packed = next((packed for added, _, packed in self._events if added == number), None)
+        if packed is None:
+            raise LookupError(number)
+        return json.loads(zlib.decompress(packed))
 
     def _poll(self) -> None:
         now = self._clock()
@@ -447,7 +472,9 @@ class Feed:
         events += self._handoffs(agents, states)
         for event in sorted((event for event in events if event.agent in agents or event.to in agents), key=lambda event: event.time):
             self._number += 1
-            self._events.append((self._number, event))
+            about_it = {item.name: getattr(event, item.name) for item in fields(Event) if item.name != "full"}
+            full = event.text if event.full is None else event.full
+            self._events.append((self._number, {"id": self._number, **about_it}, zlib.compress(json.dumps(full).encode(), 1)))
         for name, agent in agents.items():
             state = asdict(agent)
             del state["provider"], state["last"]

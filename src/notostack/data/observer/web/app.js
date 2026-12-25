@@ -6,6 +6,7 @@ import { $, el } from "./dom.js";
 import { createScene } from "./scene.js";
 import { follow, signIn } from "./server.js";
 import { openSettings } from "./settings.js";
+import { stepNode, stepsOf } from "./steps.js";
 
 const PROGRAMS = { "claude-code": "Claude", hermes: "Hermes" };
 const STATES = { working: "Working", waiting: "Waiting for a helper", idle: "Your turn", done: "Done", failed: "Failed" };
@@ -144,17 +145,19 @@ function cast(entries) {
   const linger = isLive ? 600 : span / 6, kidLinger = isLive ? 6 : speed() * 2;
   const isOver = ({ state }) => state === "done" || state === "failed";
   const leads = entries.filter(({ agent, now }) => now && isLead(agent));
-  const weight = ({ agent, now }) => (agent.id === chosen?.id ? 3e12 : now.isBusy ? 2e12 : now.state === "waiting" ? 1e12 : 0) + now.seen;
-  const recent = leads.filter(({ agent, now }) => now.isBusy || now.state === "waiting" || agent.id === chosen?.id || at - now.seen < (isOver(now) ? linger / 5 : linger));
+  const kept = new Set(); // the chosen one, and those that started it, stay in view
+  for (let agent = book.agents.get(chosen?.id); agent && !kept.has(agent.id); agent = parentOf(agent)) kept.add(agent.id);
+  const weight = ({ agent, now }) => (kept.has(agent.id) ? 3e12 : now.isBusy ? 2e12 : now.state === "waiting" ? 1e12 : 0) + now.seen;
+  const recent = leads.filter(({ agent, now }) => now.isBusy || now.state === "waiting" || kept.has(agent.id) || at - now.seen < (isOver(now) ? linger / 5 : linger));
   const most = stage?.isTall ? 3 : 6;
   const picked = (recent.length ? recent : [...leads].sort((a, b) => b.now.seen - a.now.seen).slice(0, 1))
     .sort((a, b) => weight(b) - weight(a)).slice(0, most).sort((a, b) => a.agent.started - b.agent.started);
   const there = new Map(picked.map((entry) => [entry.agent.id, entry])), count = new Map();
   for (const entry of entries) { // parents come before their helpers
     const { agent, now } = entry;
-    if (!now || isLead(agent) || !there.has(agent.parent) || (isOver(now) && at - agent.ended > kidLinger)) continue;
+    if (!now || isLead(agent) || !there.has(agent.parent) || (isOver(now) && !kept.has(agent.id) && at - agent.ended > kidLinger)) continue;
     const n = count.get(agent.parent) ?? 0;
-    if (n < MAX_KIDS) { count.set(agent.parent, n + 1); there.set(agent.id, entry); }
+    if (n < MAX_KIDS || kept.has(agent.id)) { count.set(agent.parent, n + 1); there.set(agent.id, entry); }
   }
   return [...there.values()].map(({ agent, now }) => {
     const lead = isLead(agent), title = agent.title || "Untitled", word = ["idle", "failed"].includes(now.state) ? STATES[now.state] : "";
@@ -189,8 +192,7 @@ function drawRows(entries) {
     node.setAttribute("aria-current", agent.id === chosen?.id);
     return node;
   });
-  const box = $("rows");
-  if (nodes.length !== box.children.length || nodes.some((node, i) => box.children[i] !== node)) box.replaceChildren(...nodes);
+  fill($("rows"), nodes);
   for (const id of rows.keys()) if (!book.agents.has(id)) rows.delete(id);
 }
 
@@ -226,34 +228,54 @@ const tell = (step) => step.type === "tool" ? `${step.name} ${step.text}`.trim()
   : step.type === "result" ? `${step.name || "Tool"} ${step.ok ? "answered" : "failed"}: ${step.text}`
   : step.type === "prompt" ? `Task: ${step.text}` : step.text || (step.ok ? "Done" : "Failed");
 
-let written = "";
+/** Put `nodes` into `box` without touching those that are in place, so that focus and scrolling stay. */
+function fill(box, nodes) {
+  const wanted = new Set(nodes);
+  for (const node of [...box.children]) if (!wanted.has(node)) node.remove();
+  nodes.forEach((node, i) => { if (box.children[i] !== node) box.insertBefore(node, box.children[i] ?? null); });
+}
+
+let isOpen = false; // the panel shows all the work of the agent
+let most = 0;
+
+function openWork(open) {
+  isOpen = open;
+  most = 0;
+  document.body.classList.toggle("with-work", open);
+  stage?.follow(chosen && (open || isFollowed) ? chosen.id : null);
+  draw();
+}
 
 function drawInfo(entries) {
   const entry = entries.find(({ agent }) => agent.id === chosen?.id), box = $("info");
   box.hidden = !entry;
-  if (!entry) { written = ""; return; }
+  if (!entry) return;
   const { agent, now } = entry, { source } = agent;
-  const steps = (book.steps.get(agent.id) ?? []).slice(Math.max(0, (now?.i ?? -1) - 29), (now?.i ?? -1) + 1).filter((step) => step.type !== "return").reverse();
-  const key = JSON.stringify([agent.id, agent.title, now?.state, now?.tokens, source, steps.length, steps[0]?.time, steps[0]?.text, isFollowed]);
-  if (key === written) return;
-  written = key;
-  const model = source.model || agent.model, scroll = box.querySelector("ol")?.scrollTop ?? 0;
-  const facts = [["State", now ? STATES[now.state] : "Not started"], ["Paid by", PAYERS[source.kind] ?? source.kind], ["Model", model || "not known yet"],
-    ["Tokens", amount(now?.tokens ?? 0)], ["Folder", agent.folder.split(/[\\/]/).filter(Boolean).pop() ?? ""]].filter(([, value]) => value);
-  const camera = el("button", { type: "button", className: "small", onclick: () => { isFollowed = !isFollowed; stage?.follow(isFollowed ? agent.id : null); written = ""; draw(); } },
-    isFollowed ? "Show everyone" : "Move closer");
-  const hadFocus = box.contains(document.activeElement);
-  box.replaceChildren(
-    el("h2", {}, PROGRAMS[agent.tool] ?? agent.tool, ...(stage ? [camera] : [])), el("p", { dir: "auto" }, agent.title || "Untitled"),
-    el("dl", {}, ...facts.flatMap(([name, value]) => {
+  $("who").textContent = PROGRAMS[agent.tool] ?? agent.tool;
+  $("what").textContent = agent.title || "Untitled";
+  $("closer").hidden = !stage || isOpen;
+  $("closer").textContent = isFollowed ? "Show everyone" : "Move closer";
+  $("work").textContent = isOpen ? "Close" : "Details";
+  $("work").setAttribute("aria-expanded", isOpen);
+  const facts = [["State", now ? STATES[now.state] : "Not started"], ["Paid by", PAYERS[source.kind] ?? source.kind], ["Model", source.model || agent.model || "not known yet"],
+    ["Tokens", amount(now?.tokens ?? 0)], ["Folder", isOpen ? agent.folder : agent.folder.split(/[\\/]/).filter(Boolean).pop() ?? ""]].filter(([, value]) => value);
+  const key = JSON.stringify(facts);
+  if ($("facts").dataset.key !== key) {
+    $("facts").dataset.key = key;
+    $("facts").replaceChildren(...facts.map(([name, value]) => {
       const node = el("dd", { title: value }, value);
       if (name === "Paid by") node.dataset.source = source.kind;
-      return [el("dt", {}, name), node];
-    })),
-    el("ol", { tabIndex: 0, ariaLabel: "What it did, newest first" }, ...(steps.length ? steps.map((step) =>
-      el("li", { className: step.ok ? "" : "bad" }, el("time", {}, time(step.time)), el("span", { dir: "auto" }, tell(step)))) : [el("li", {}, el("time"), el("span", {}, "Nothing yet"))])));
-  box.querySelector("ol").scrollTop = scroll;
-  if (hadFocus) camera.focus();
+      return el("div", {}, el("dt", {}, name), node);
+    }));
+  }
+  const steps = stepsOf(book.steps.get(agent.id) ?? [], now?.i ?? -1), count = isOpen ? 100 + most : 30;
+  fill($("steps"), steps.slice(-count).reverse().map((step) => stepNode(step, time, (node) => {
+    if (isOpen) return;
+    openWork(true);
+    node.scrollIntoView({ block: "nearest" });
+  })));
+  $("no-steps").hidden = steps.length > 0;
+  $("earlier").hidden = !isOpen || steps.length <= count;
 }
 
 // ---- the timeline ----
@@ -326,20 +348,21 @@ function drawControls() {
 let stage = null;
 
 function pick(id) {
+  if (id !== chosen?.id) for (const node of $("steps").children) node.setOpen(false);
   chosen = id ? { id } : null;
   isFollowed = isFollowed && Boolean(id);
-  stage?.follow(isFollowed ? id : null);
   document.body.classList.remove("with-tree");
   $("open-tree").setAttribute("aria-expanded", "false");
-  draw();
+  $("steps").scrollTop = 0;
+  openWork(Boolean(id));
 }
 
 /** The pixels that the panels take from each side of the 3D view. */
 function covered() {
   const { clientWidth: width, clientHeight: height } = $("stage");
   if (document.body.classList.contains("clean")) return { top: 0, bottom: 0, left: 0, right: 0 };
-  if (width > 1000) return { top: 0, bottom: 60, left: $("tree").offsetWidth, right: $("tree").offsetWidth };
-  return { top: $("top").offsetHeight, bottom: height - ($("info").hidden ? $("time") : $("info")).offsetTop, left: 0, right: 0 };
+  if (width > 1000) return { top: 0, bottom: 60, left: $("tree").offsetWidth, right: isOpen ? $("info").offsetWidth : $("tree").offsetWidth };
+  return { top: $("top").offsetHeight, bottom: height - (isOpen || $("info").hidden ? $("time") : $("info")).offsetTop, left: 0, right: 0 };
 }
 
 function draw() {
@@ -385,7 +408,8 @@ function open() {
   if (isDemo !== wasDemo) {
     book = isDemo ? demo : real;
     chosen = null;
-    isFollowed = false;
+    isFollowed = isOpen = false;
+    document.body.classList.remove("with-work");
     stage?.follow(null);
     rows.clear();
     if (isDemo) {
@@ -415,6 +439,9 @@ $("scrub").addEventListener("input", () => {
 });
 $("to-live").addEventListener("click", () => { goLive(); draw(); });
 $("span").addEventListener("change", () => { span = Number($("span").value); goLive(); draw(); });
+$("closer").addEventListener("click", () => { isFollowed = !isFollowed; stage?.follow(isFollowed ? chosen.id : null); draw(); });
+$("work").addEventListener("click", () => openWork(!isOpen));
+$("earlier").addEventListener("click", () => { most += 100; draw(); });
 $("open-tree").addEventListener("click", () => {
   $("open-tree").setAttribute("aria-expanded", document.body.classList.toggle("with-tree"));
 });
@@ -423,7 +450,10 @@ $("clean").addEventListener("click", () => clean(true));
 addEventListener("keydown", (event) => {
   if (event.target.closest?.("input:not([type=range]), select") || event.ctrlKey || event.metaKey || event.altKey || $("stage").hidden) return;
   if (event.key === "h") clean(!document.body.classList.contains("clean"));
-  if (event.key === "Escape") clean(false);
+  if (event.key === "Escape") {
+    if (document.body.classList.contains("clean")) clean(false);
+    else if (isOpen) { openWork(false); $("work").focus(); }
+  }
 });
 $("scene").addEventListener("pointerup", () => { if (document.body.classList.contains("clean")) clean(false); });
 addEventListener("hashchange", open);

@@ -14,7 +14,7 @@ The first call brings the last 24 hours: every agent, and up to 5,000 events. Af
 
 `GET /api/live?since=NUMBER` gives the same as lines of JSON: `{"number", "agents", "gone", "events"}`. `agents` holds those that changed, whole. `gone` holds ids to remove. A file of such lines can feed a demo.
 
-`app.js` holds the views, the panels and the timeline, `scene.js` the 3D view, `demo.js` the made-up run, `settings.js` the settings. The page loads nothing from other servers: Three.js and the fonts are beside it.
+`app.js` holds the views, the panels and the timeline, `scene.js` the 3D view, `demo.js` the made-up run, `steps.js` the details of a step, `settings.js` the settings. The page loads nothing from other servers: Three.js and the fonts are beside it.
 
 ## Agent
 
@@ -35,7 +35,9 @@ The first call brings the last 24 hours: every agent, and up to 5,000 events. Af
 
 ## Event
 
-`{"time", "agent", "type", "name", "text", "ok", "to", "tokens"}`. `text` is cut at 300 characters. `tokens` is the agent's total at that moment.
+`{"id", "time", "agent", "type", "name", "text", "ok", "to", "tokens", "call"}`. `text` is one line of at most 300 characters. `tokens` is the agent's total at that moment. A `tool` and its `result` have the same `call`.
+
+`GET /api/step/ID` gives the whole step: `{"full"}` is a text, or for `tool` the arguments of the call. Each text in it is cut at 20,000 characters. The last 5,000 events are kept.
 
 | `type` | Meaning |
 | --- | --- |
@@ -51,7 +53,7 @@ The first call brings the last 24 hours: every agent, and up to 5,000 events. Af
 
 - **Claude Code:** its transcripts in `~/.claude/projects`.
 - **Hermes:** its database `state.db`, opened read-only, also those of its profiles.
-- **`notostack delegate`:** logs in `<home>/runs`, since neither agent keeps one of these runs. They hold the start of each text and tool call, are readable by you only, and are removed by the next `delegate` after 7 days.
+- **`notostack delegate`:** logs in `<home>/runs`, since neither agent keeps one of these runs. They hold each text, tool call and result up to 20,000 characters, are readable by you only, and are removed by the next `delegate` after 7 days.
 
 ## What cannot be seen
 

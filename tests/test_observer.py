@@ -141,7 +141,7 @@ class ServerTests(ObserverSandbox):
             status, headers, _ = self.call("GET", path, key="")
             self.assertEqual(status, 200, path)
             self.assertIn("default-src 'none'", headers["content-security-policy"])
-        for method, path in (("GET", "/api/settings"), ("GET", "/api/local-models"), ("PATCH", "/api/settings")):
+        for method, path in (("GET", "/api/settings"), ("GET", "/api/local-models"), ("GET", "/api/step/1"), ("PATCH", "/api/settings")):
             self.assertEqual(self.call(method, path, {"idle-minutes": 40}, key="wrong")[0], 401)
         self.assertIsNone(self.stored())
 
@@ -175,6 +175,10 @@ class ServerTests(ObserverSandbox):
 
         asyncio.run(listen())
         self.assertEqual(json.loads(lines[0]).keys(), {"number", "agents", "gone", "events"})
+
+    def test_a_step_that_is_not_kept_is_said(self):
+        status, _, body = self.call("GET", "/api/step/12345")
+        self.assertEqual((status, body["detail"]), (404, "the details of this step are not kept any more"))
 
     def test_another_name_for_this_computer_is_refused(self):
         for host in ("evil.example:4600", "127.0.0.1:80", "evil.example"):

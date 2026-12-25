@@ -302,7 +302,8 @@ export function createScene(canvas, labels, onPick) {
       const x = (v.x + 1) / 2 * width, y = (1 - v.y) / 2 * height + 6;
       const w = node.offsetWidth, h = node.offsetHeight, box = [x - w / 2, y, x + w / 2, y + h];
       const isFree = !boxes.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1]);
-      const isOn = isShown && v.z < 1 && isFree;
+      const isClear = y > (isTall ? 0 : 64) && x > covered.left && x < width - covered.right; // not under the panels
+      const isOn = isShown && v.z < 1 && isFree && isClear;
       if (isOn) boxes.push(box);
       node.classList.toggle("off", !isOn);
       node.style.transform = `translate(${(x - w / 2).toFixed(1)}px, ${y.toFixed(1)}px)`;

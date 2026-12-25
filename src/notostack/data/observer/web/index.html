@@ -40,7 +40,16 @@
       <div id="bars"></div>
     </div>
   </section>
-  <section class="panel" id="info" aria-label="The selected agent" hidden></section>
+  <section class="panel" id="info" aria-label="The selected agent" hidden>
+    <h2><span id="who"></span> <button type="button" class="small" id="closer"></button> <button type="button" class="small" id="work" aria-controls="steps"></button></h2>
+    <p id="what" dir="auto"></p>
+    <dl id="facts"></dl>
+    <div id="log">
+      <ol id="steps" aria-label="What it did, newest first"></ol>
+      <p id="no-steps">Nothing yet</p>
+      <button type="button" class="small" id="earlier">Show earlier steps</button>
+    </div>
+  </section>
   <section class="panel" id="time" aria-label="Timeline">
     <button type="button" id="play"></button>
     <div id="track">
