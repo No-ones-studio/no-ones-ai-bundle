@@ -1,0 +1,4 @@
+# Linux: the container uses the network of this computer, so it reaches a local model on 127.0.0.1 and listens only there.
+services:
+  gateway:
+    network_mode: host

@@ -8,7 +8,7 @@ free_tier.json, and one short test request per model through the gateway. `model
 import argparse
 import json
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -93,22 +93,30 @@ def _add_keys(ctx: "Context", home: Path, picked: Sequence[FreeProvider], stored
     return ready
 
 
-def _test(ctx: "Context", home: Path, ids: Sequence[str]) -> set[str]:
-    """One request per model, recorded in the ledger. Returns the models that failed."""
+def test_models(ctx: "Context", home: Path, ids: Sequence[str]) -> Iterator[tuple[str, str | None, int]]:
+    """One request per model, recorded in the ledger. Yields the model, what went wrong or None, and the tokens."""
     catalog = load_models(home)
     ask = ctx.adapters(home)[gateway.TOOL]
-    failed = set()
     for model_id in ids:
+        problem = None
         try:
             answer = ask(model_id, TEST_PROMPT)
             headers, tokens = answer.headers, answer.tokens
-            print(f"{model_id}: works ({tokens} tokens)")
         except AdapterError as exc:
-            failed.add(model_id)
+            problem = str(exc)
             headers, tokens = exc.headers, exc.completion.tokens if exc.completion else 0
-            print(f"{model_id}: failed: {exc}")
         if headers is not None:
             record(home / LEDGER_FILENAME, catalog, model_id, 1, tokens, ctx.epoch, headers=headers)
+        yield model_id, problem, tokens
+
+
+def _test(ctx: "Context", home: Path, ids: Sequence[str]) -> set[str]:
+    """Print how each model did. Returns the ones that failed."""
+    failed = set()
+    for model_id, problem, tokens in test_models(ctx, home, ids):
+        print(f"{model_id}: failed: {problem}" if problem is not None else f"{model_id}: works ({tokens} tokens)")
+        if problem is not None:
+            failed.add(model_id)
     if failed:
         print(f"the provider's reason is near the end of {gateway.gateway_dir(home) / gateway.LOG_FILENAME}; "
               "to replace a wrong key, run this again")
@@ -116,7 +124,7 @@ def _test(ctx: "Context", home: Path, ids: Sequence[str]) -> set[str]:
 
 
 def _offer_test(ctx: "Context", args: argparse.Namespace, home: Path, ready: Sequence[FreeProvider]) -> bool:
-    if not gateway.is_supported() or not gateway.is_installed(home):
+    if not gateway.is_usable(home):
         print("\nThe models need the gateway: notostack install --only gateway (Linux and macOS)")
         return True
     profile, local_port = choose_options(home, args.profile, args.local_port)

@@ -8,14 +8,17 @@ the user's yes: menus, one plan and one question (licenses apart), `--yes`, or n
 import argparse
 import difflib
 import os
+import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from notostack import addons, addons_cli, agent_models, ccusage, claude_hooks, gateway, handoff, observer, reviews, shared_rules, skills, sorting
-from notostack import project
+from notostack import (
+    addons, addons_cli, agent_models, ccusage, claude_hooks, docker_setup, gateway, handoff, observer, observer_app, project,
+    reviews, shared_rules, skills, sorting,
+)
 from notostack.agents import AGENTS, CLAUDE_CODE, CODEX, CODEX_OVERRIDE, HERMES, Agent, agent_root, found_agents, missing_message
 from notostack.catalog import Model, load_models
 from notostack.consent import has_consent, is_accepted_answer, license_lines
@@ -44,7 +47,7 @@ if TYPE_CHECKING:
 FAILURE_EXIT_CODE = 1
 USAGE_EXIT_CODE = 2
 GATEWAY_TOOL = "litellm"
-# The gateway runs on Linux and macOS only (DECISIONS O12). A module constant so a test can flip it.
+# Without Docker, the gateway runs on Linux and macOS only (DECISIONS O12). A module constant so a test can flip it.
 GATEWAY_SUPPORTED = os.name != "nt"
 APPLY_PROMPT = "Apply all of the above? [y/N] "
 HOOK_ITEM = "hook"
@@ -64,7 +67,7 @@ COMPONENTS = {  # every item, in the order of the menu, with what the menu says 
     GATEWAY_ITEM: "gateway to local and free models (third party: LiteLLM; about 700 MB)",
     HANDOFF_ITEM: "idle handoff: two Claude Code plugins (one is third party)",
     CCUSAGE_ITEM: "ccusage: Codex CLI and Hermes usage in `notostack report` (third party)",
-    OBSERVER_ITEM: "observer: a web app on this computer for the settings, `notostack observe` (third party: FastAPI)",
+    OBSERVER_ITEM: "observer: a page in the browser for the settings and to watch the agents (third party: FastAPI)",
     MODELS_ITEM: "gateway models for Codex CLI (`--profile notostack`) and Hermes (its default, if it has no provider yet)",
     COOPERATE_ITEM: "cooperation: Claude Code and Hermes hand tasks to each other, and Claude reviews what Hermes built",
     PONYTAIL_ITEM: "Ponytail: the simplest solution that works, in Claude Code and Hermes (third party)",
@@ -77,6 +80,8 @@ DEFAULT_ITEMS = (  # Enter at the menu; a license is still asked
 LICENSED_ITEMS = {GATEWAY_ITEM: GATEWAY_TOOL, HANDOFF_ITEM: handoff.TOOL, CCUSAGE_ITEM: ccusage.TOOL,
                   OBSERVER_ITEM: observer.TOOL,
                   **{item: found.tool for item, found in skills.SETS.items()}}
+PAGE_PROMPT = ("Do you want a page in the browser for the settings, so that you need no terminal for them? It also shows what your "
+               "agents do, and runs only on this computer (FastAPI, about 12 MB). [Y/n] ")
 OPT_IN_BLOCKS = {  # never part of a plain --yes; once chosen, later installs keep it up to date
     MODELS_ITEM: agent_models.BLOCK_ID, COOPERATE_ITEM: shared_rules.COOPERATION_BLOCK_ID,
 }
@@ -184,9 +189,14 @@ def _plan_cooperation(home: Path, claude: Path, manifest: Manifest) -> list[Item
     return planned
 
 
+def _has_gateway(home: Path) -> bool:
+    return GATEWAY_SUPPORTED or gateway.uses_docker(home)
+
+
 def _plan_agent_models(home: Path, claude: Path, agents: tuple[Agent, ...], manifest: Manifest) -> list[Item]:
-    if not GATEWAY_SUPPORTED:
-        raise agent_models.AgentModelsError("the gateway does not run on Windows, so there are no models to connect")
+    if not _has_gateway(home):
+        raise agent_models.AgentModelsError(
+            "on Windows the gateway runs only in Docker (`notostack settings gateway-docker on`), so there are no models to connect")
     found = [agent for agent in found_agents(claude) if agent.name in agent_models.SUPPORTED]
     recorded = shared_rules.recorded_paths(manifest, agent_models.BLOCK_ID)
     able = [agent for agent in found if agent in agents
@@ -253,7 +263,7 @@ def _plan_items(home: Path, claude: Path, wanted: frozenset[str], agents: tuple[
         planned += rules
     if COOPERATE_ITEM in wanted:
         planned += _plan_cooperation(home, claude, manifest)
-        if GATEWAY_SUPPORTED:  # it asks a model of the gateway
+        if _has_gateway(home):  # it asks a model of the gateway
             planned.append(_plan_hook(home, claude, manifest, f"{COOPERATE_ITEM} (sorts your messages)", PROMPT_EVENT))
     if MODELS_ITEM in wanted:
         planned += _plan_agent_models(home, claude, agents, manifest)
@@ -303,15 +313,15 @@ def _approved(ctx: "Context", prompt: str) -> bool:
 
 def _report_gateway(chosen: bool, home: Path) -> bool:
     """Print the gateway's status line. True when it is to be installed."""
-    if not GATEWAY_SUPPORTED:
-        print("gateway: not offered on this OS (Windows)")
+    if not _has_gateway(home):
+        print("gateway: on Windows only in Docker (`notostack settings gateway-docker on`)")
     elif gateway.is_installed(home):
         print(f"gateway: installed at {home / 'gateway'}")
     elif not chosen:
         print(f"gateway: not installed (pass --accept-license {GATEWAY_TOOL} to install it)")
     else:
-        print(f"gateway: not installed; will create {home / 'gateway'} with uv "
-              f"(hash-pinned {GATEWAY_TOOL}; uses the network)")
+        how = "build a Docker image" if gateway.uses_docker(home) else f"create {home / 'gateway'} with uv"
+        print(f"gateway: not installed; will {how} (hash-pinned {GATEWAY_TOOL}; uses the network)")
         return True
     return False
 
@@ -348,7 +358,7 @@ def _choose_items(ctx: "Context", args: argparse.Namespace, agents: tuple[Agent,
         return frozenset(args.only)
     has_claude = AGENTS[CLAUDE_CODE] in agents
     left_out = frozenset() if has_claude else CLAUDE_ONLY_ITEMS
-    if asks and GATEWAY_SUPPORTED and {agent.name for agent in agents} & set(agent_models.SUPPORTED):
+    if asks and _has_gateway(ctx.home()) and {agent.name for agent in agents} & set(agent_models.SUPPORTED):
         offer_local_model(ctx.home(), ctx.ask)
     if agents == (AGENTS[CLAUDE_CODE],) and ccusage.TOOL not in args.accept_license:
         left_out |= {CCUSAGE_ITEM}  # the report reads Claude Code itself
@@ -359,7 +369,7 @@ def _choose_items(ctx: "Context", args: argparse.Namespace, agents: tuple[Agent,
     if not {CLAUDE_CODE, HERMES} <= (found if COOPERATE_ITEM in chosen_before else names):
         left_out |= {COOPERATE_ITEM}
     connectable = (found if MODELS_ITEM in chosen_before else names) & set(agent_models.SUPPORTED)
-    if not GATEWAY_SUPPORTED or not connectable or not (
+    if not _has_gateway(ctx.home()) or not connectable or not (
             agent_models.gateway_models(load_models(ctx.home()))):
         left_out |= {MODELS_ITEM}
     if HERMES not in names:
@@ -369,7 +379,7 @@ def _choose_items(ctx: "Context", args: argparse.Namespace, agents: tuple[Agent,
     offered = [item for item in ONLY_CHOICES if item not in left_out]
     if not asks:
         return frozenset(item for item in offered if item not in OPT_IN_BLOCKS or item in chosen_before)
-    offered = [item for item in offered if item != GATEWAY_ITEM or GATEWAY_SUPPORTED]
+    offered = [item for item in offered if item != OBSERVER_ITEM and (item != GATEWAY_ITEM or _has_gateway(ctx.home()))]
     commands = {CLAUDE_CODE: handoff.has_claude_command(), HERMES: agent_models.has_hermes_command()}
     needs = {HANDOFF_ITEM: (CLAUDE_CODE,), **dict.fromkeys(skills.SETS, tuple(names & {CLAUDE_CODE, HERMES}))}
     usual = [item for item in DEFAULT_ITEMS if all(commands.get(name) for name in needs.get(item, ()))]
@@ -378,7 +388,8 @@ def _choose_items(ctx: "Context", args: argparse.Namespace, agents: tuple[Agent,
     default = [index for index, item in enumerate(offered)
                if item in usual or item in chosen_before or LICENSED_ITEMS.get(item) in args.accept_license]
     picked = choose(ctx.ask, "What to set up:", [COMPONENTS[item] for item in offered], default)
-    return frozenset(offered[index] for index in picked)
+    has_page = observer.is_installed(ctx.home()) or ctx.ask(PAGE_PROMPT).strip().lower() in ("", "y", "yes")
+    return frozenset([*(offered[index] for index in picked), *([OBSERVER_ITEM] if has_page else [])])
 
 
 def _asks_for_claude_only(args: argparse.Namespace) -> list[str]:
@@ -451,7 +462,7 @@ def _install_ccusage(ctx: "Context", accepted: frozenset[str], interactive: bool
 def _report_observer(chosen: bool, home: Path) -> bool:
     """Print the observer's status line. True when it is to be installed."""
     if observer.is_installed(home):
-        print(f"observer: installed at {home / observer.DIRNAME}; start it with `notostack observe`")
+        print(f"observer: installed at {home / observer.DIRNAME}; open it from the app menu or with `notostack observe`")
         return False
     print(observer.plan_line(home) if chosen
           else f"observer: not installed (pass --accept-license {observer.TOOL} to install it)")
@@ -464,7 +475,7 @@ def _install_observer(ctx: "Context", accepted: frozenset[str], interactive: boo
         clock=ctx.clock, run=ctx.gateway_run,
     )
     if done:
-        print("applied: observer (start it with `notostack observe`)")
+        print("applied: observer (open it from the app menu or with `notostack observe`)")
     return done
 
 
@@ -568,7 +579,7 @@ def _choose_settings(ctx: "Context", args: argparse.Namespace, wanted: frozenset
 
 
 def _starts_gateway(home: Path, wanted: frozenset[str], optional: list[str]) -> bool:
-    return gateway.is_supported() and bool(wanted & {GATEWAY_ITEM, MODELS_ITEM}) and (
+    return _has_gateway(home) and bool(wanted & {GATEWAY_ITEM, MODELS_ITEM}) and (
         GATEWAY_ITEM in optional or is_outdated(home))
 
 
@@ -593,6 +604,15 @@ def _apply_settings(ctx: "Context", before: Mapping[str, Any]) -> None:
 def _print_doctor(ctx: "Context") -> None:
     print("\nnotostack doctor:")
     print(render_text(run_checks(replace(ctx.environment(ctx.registry()), home=ctx.home()))), end="")
+
+
+def _open_page(ctx: "Context") -> None:
+    try:
+        ctx.open_page(ctx.home(), "settings")
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"warning: {exc}\nOpen the page with `notostack observe`", file=sys.stderr)
+    else:
+        print("The page with the settings is open in your browser.")
 
 
 def _ask_last(ctx: "Context", args: argparse.Namespace) -> None:
@@ -625,7 +645,11 @@ def run_install(args: argparse.Namespace, ctx: "Context") -> int:
             return USAGE_EXIT_CODE
         if not agents and (not args.only or set(args.only) & {HOOK_ITEM, RULES_ITEM}):
             raise claude_hooks.HooksError(_none_found_message(ctx.claude_dir()))
+        if asks and not args.only and not GATEWAY_SUPPORTED:
+            docker_setup.offer(home, ctx.ask, is_needed=True)
         wanted = _choose_items(ctx, args, agents, asks)
+        if asks and GATEWAY_SUPPORTED and GATEWAY_ITEM in wanted and not gateway.is_recorded(home):
+            docker_setup.offer(home, ctx.ask, is_needed=False)
         _choose_settings(ctx, args, wanted, asks)
         changed = differences(before, read(home))
         if not args.dry_run and MODELS_ITEM in wanted:
@@ -674,6 +698,8 @@ def run_install(args: argparse.Namespace, ctx: "Context") -> int:
     if asks:
         _ask_last(ctx, args)
     _print_doctor(ctx)
+    if asks and OBSERVER_ITEM in optional and observer.is_installed(home):
+        _open_page(ctx)
     return 0
 
 

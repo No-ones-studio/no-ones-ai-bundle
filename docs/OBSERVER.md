@@ -12,9 +12,9 @@ follow(({ agents, events }) => { /* agents: a Map of all by id; events: only the
 
 The first call brings the last 24 hours: every agent, and up to 5,000 events. After that there is one call about every half second in which something happened. `follow` connects again by itself. Sort events by `time` for a replay: something can become known late.
 
-`GET /api/live?since=NUMBER` gives the same as lines of JSON: `{"number", "agents", "gone", "events"}`. `agents` holds those that changed, whole. `gone` holds ids to remove. A file of such lines can feed a demo.
+`GET /api/live?since=NUMBER` gives the same as lines of JSON: `{"number", "agents", "gone", "events"}`. `agents` holds those that changed, whole. `gone` holds ids to remove.
 
-`app.js` holds the views, the panels and the timeline, `scene.js` the 3D view, `demo.js` the made-up run, `steps.js` the details of a step, `diff.js` changed files as git shows them, `settings.js` the settings. The page loads nothing from other servers: Three.js and the fonts are beside it.
+`app.js` holds the views, the panels and the timeline, `scene.js` the 3D view, `steps.js` the details of a step, `diff.js` changed files as git shows them, `settings.js` the settings, `setup.js` API keys, projects and add-ons. The page loads nothing from other servers: Three.js and the fonts are beside it.
 
 ## Agent
 

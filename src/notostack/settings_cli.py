@@ -188,7 +188,13 @@ def apply(ctx: "Context", before: Mapping[str, Any]) -> list[str]:
     done = handoff.apply_settings(home, ctx.claude_dir(), before, after, ctx.claude_run)
     if any(before[name] != after[name] for name in AGENT_SETTINGS):
         done += refresh_agent_models(ctx)
-    if gateway.is_supported() and gateway.is_installed(home):
+    if before[gateway.DOCKER_SETTING] != after[gateway.DOCKER_SETTING] and gateway.is_recorded(home):
+        try:
+            done += gateway.move(home, ctx.gateway_run)
+        except (gateway.GatewayError, OSError):
+            save(home, {gateway.DOCKER_SETTING: before[gateway.DOCKER_SETTING]})  # the old one still runs
+            raise
+    if gateway.is_usable(home):
         restarted = bring_up(home, ctx.secret_store)
         done += [restarted] if restarted else []
     return done

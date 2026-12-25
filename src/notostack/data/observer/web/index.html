@@ -17,7 +17,7 @@
   </div>
   <nav aria-label="Views">
     <button type="button" id="open-tree" aria-expanded="false" aria-controls="tree">Agents</button>
-    <a href="#live">Live</a><a href="#demo">Demo</a><a href="#settings">Settings</a>
+    <a href="#live">Live</a><a href="#settings">Settings</a>
   </nav>
 </header>
 
@@ -29,19 +29,18 @@
   <section id="empty" hidden>
     <h1>No agent worked in the last 24 hours</h1>
     <p>Start Claude Code or Hermes, and it shows up here by itself.</p>
-    <a class="button" href="#demo">Play the demo</a>
   </section>
   <section class="panel" id="tree" aria-label="Agents">
     <h2>Agents</h2>
     <div id="rows"></div>
     <div class="paid">
-      <h2>Not from Claude <button type="button" id="count"><span>All</span><span>Written</span></button></h2>
+      <h2>Not from Claude <button type="button" id="measure"><span>All</span><span>Written</span></button></h2>
       <strong id="share"></strong>
       <p id="share-of"></p>
       <div id="folders"></div>
       <h3 id="users"></h3>
       <div id="bars"></div>
-      <p id="origin"></p>
+      <p>Only agents on this computer.</p>
     </div>
   </section>
   <section class="panel" id="info" aria-label="The selected agent" hidden>
@@ -85,9 +84,16 @@
   <div id="groups" role="group" aria-label="Groups of settings"></div>
   <div id="notice" role="alert" hidden></div>
   <div id="result" role="status" tabindex="-1" hidden></div>
+  <div id="access"></div>
   <form id="settings" novalidate></form>
+  <div id="extras"></div>
   <p class="file"><span id="file"></span> <span id="version"></span></p>
 </main>
+<dialog id="ask" aria-labelledby="ask-title">
+  <h2 id="ask-title"></h2>
+  <div id="ask-text"></div>
+  <div id="ask-buttons"><button type="button" id="ask-no">Cancel</button><button type="button" id="ask-yes"></button></div>
+</dialog>
 <footer id="bar" hidden>
   <p id="count" role="status"></p>
   <button type="button" id="discard">Discard</button>

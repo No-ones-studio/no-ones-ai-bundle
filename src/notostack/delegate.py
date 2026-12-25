@@ -263,7 +263,7 @@ def pick_gateway_model(home: Path, project: Path, now: float, wanted: str | None
     None: Hermes uses its own providers."""
     recorded = {block.path for block in read_manifest(home).blocks if block.block_id == GATEWAY_MODELS_BLOCK}
     plugin = AGENTS[HERMES].root() / HERMES_PLUGIN / "__init__.py"
-    if str(plugin) not in recorded or not gateway.is_supported() or not resume(home).healthy:
+    if str(plugin) not in recorded or not gateway.can_run(home) or not resume(home).healthy:
         return None
     if wanted:  # the gateway itself refuses a free model in a project that is not listed
         return next((model for model in gateway_models(load_models(home), read(home)) if model.id == wanted), None)

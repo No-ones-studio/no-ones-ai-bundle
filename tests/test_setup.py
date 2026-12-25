@@ -74,6 +74,8 @@ def stub_environment(tools):
 class Sandbox(unittest.TestCase):
     uses_settings = False
     uses_addons = False
+    uses_page = False
+    uses_docker = False
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -84,10 +86,10 @@ class Sandbox(unittest.TestCase):
         self.claude.mkdir()
         patch = mock.patch.dict(os.environ, {
             "HOME": str(self.root), "USERPROFILE": str(self.root), "NOTOSTACK_HOME": str(self.home),
-            "LOCALAPPDATA": str(self.root / "AppData" / "Local"),
+            "LOCALAPPDATA": str(self.root / "AppData" / "Local"), "APPDATA": str(self.root / "AppData" / "Roaming"),
         })
         patch.start()
-        for name in ("CODEX_HOME", "HERMES_HOME"):
+        for name in ("CODEX_HOME", "HERMES_HOME", "XDG_DATA_HOME"):
             os.environ.pop(name, None)
         self.addCleanup(patch.stop)
         # The guard: a test that could reach the real home fails before it does anything.
@@ -133,6 +135,10 @@ class Sandbox(unittest.TestCase):
         def ask(prompt):
             if prompt.startswith("Number to change") and not self.uses_settings:
                 return ""  # the settings screen, which only test_settings.py is about
+            if prompt.startswith("Do you want a page") and not self.uses_page:
+                return "n"  # only test_observer.py is about it
+            if "gateway" in prompt and "Docker" in prompt and not self.uses_docker:
+                return "n"  # only test_gateway_docker.py is about it
             self.asked.append(prompt)
             return next(replies)
 
@@ -670,7 +676,7 @@ class GatewayStepTests(Sandbox):
     def test_windows_skips_the_gateway(self):
         with mock.patch("notostack.setup_cli.GATEWAY_SUPPORTED", False):
             out = self.install("--accept-license", "litellm")
-        self.assertIn("gateway: not offered on this OS", out)
+        self.assertIn("gateway: on Windows only in Docker", out)
         self.assertEqual(self.uv.calls, [])
 
 

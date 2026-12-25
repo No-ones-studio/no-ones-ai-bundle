@@ -252,7 +252,7 @@ def readiness(ctx: "Context", root: Path) -> list[str]:
         lines.append("yes: Claude Code and Hermes hand work to each other")
     if _git(root, "rev-parse", "--verify", "HEAD") is None:
         lines.append("no: `notostack delegate`; it needs a git repository with a commit")
-    if not gateway.is_supported() or not gateway.is_installed(home):
+    if not gateway.is_usable(home):
         return [*lines, "no: free and local models; the gateway is not installed (`notostack install --only gateway`)"]
     health = gateway.model_health(home)
     models = [model for model in load_models(home) if model.provider == gateway.TOOL and gateway.is_agent_sized(model)]

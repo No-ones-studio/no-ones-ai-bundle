@@ -43,7 +43,7 @@ def run(args: argparse.Namespace, home: Path, open_store: Callable[[Path], Secre
                     {"running": state.running, "healthy": state.healthy, "pid": state.pid, "port": state.port}
                 ))
             elif state.running:
-                print(f"running on 127.0.0.1:{state.port} (pid {state.pid}), healthy: {state.healthy}")
+                print(f"running on 127.0.0.1:{state.port} ({state.where}), healthy: {state.healthy}")
                 for name, health in model_health(home).items():
                     left = math.ceil((health.retry_at - time.time()) / 60)
                     print(f"  {name}: {health.served} answers" + (
@@ -64,7 +64,7 @@ def run(args: argparse.Namespace, home: Path, open_store: Callable[[Path], Secre
         mark_stopped(home, False)
         for reason in rendered.skipped:
             print(f"warning: skipped {reason}", file=sys.stderr)
-        print(f"gateway running on 127.0.0.1:{state.port} (pid {state.pid}), profile {profile}, "
+        print(f"gateway running on 127.0.0.1:{state.port} ({state.where}), profile {profile}, "
               f"{len(rendered.config['model_list'])} models")
         return 0
     except (GatewayError, CatalogError, SecretsError, ManifestError, SettingsError, OSError) as exc:
