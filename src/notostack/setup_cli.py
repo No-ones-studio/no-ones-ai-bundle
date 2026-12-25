@@ -479,6 +479,8 @@ def _apply(
     for item in items:
         item.apply()
         print(f"applied: {item.label}")
+    if any(item.label == f"{MODELS_ITEM} ({AGENTS[HERMES].label})" for item in items):
+        print("close every open Hermes window and start Hermes again: until then it runs the old plugin")
     installers = {GATEWAY_ITEM: _install_gateway, HANDOFF_ITEM: _install_handoff, CCUSAGE_ITEM: _install_ccusage, **{
         item: lambda ctx, accepted, interactive, item=item: _install_skills(ctx, item, agents, accepted, interactive)
         for item in skills.SETS}}

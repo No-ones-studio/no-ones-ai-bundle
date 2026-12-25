@@ -130,7 +130,7 @@ class AgentModelsItemTests(ItemSandbox):
 
     def test_the_round_trip_restores_every_file(self):
         before = self.snapshot()
-        self.install(*self.ONLY)
+        self.assertIn("close every open Hermes window", self.install(*self.ONLY))
         self.assertIn('model = "notostack-auto"', (self.codex / CODEX_PROFILE).read_text(encoding="utf-8"))
         self.assertIn('"big"', (self.hermes / HERMES_PLUGIN / "__init__.py").read_text(encoding="utf-8"))
         cache = self.hermes / HERMES_PLUGIN / "__pycache__"
