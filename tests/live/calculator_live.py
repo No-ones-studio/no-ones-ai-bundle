@@ -24,8 +24,8 @@ NOTOSTACK_HOME = Path(os.environ.get("NOTOSTACK_HOME") or Path.home() / ".notost
 HERMES_HOME = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
 RUN_SECONDS = 40 * 60
 CHECK_SECONDS = 60
-CLAUDE_TOOLS = ("Agent", "Skill", "Bash(python3:*)", "Bash(python:*)", "Bash(ls:*)", "Bash(cat:*)", "Bash(git diff:*)",
-                "Bash(git status:*)", "Bash(git apply:*)", "Bash(notostack delegate:*)")
+CLAUDE_TOOLS = ("Agent", "Skill", "Read", "Glob", "Grep", "Write", "Edit", "Bash(python3:*)", "Bash(python:*)",
+                "Bash(ls:*)", "Bash(cat:*)", "Bash(mkdir:*)", "Bash(git diff:*)", "Bash(git status:*)", "Bash(git apply:*)", "Bash(notostack delegate:*)")
 CLAUDE_TIERS = {"haiku", "sonnet", "opus"}
 TOKEN_KEYS = ("input", "output", "cache_read", "cache_write")
 

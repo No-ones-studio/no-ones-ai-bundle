@@ -4,6 +4,7 @@
 not depend on each other, hand them out in one call without asking the user: a module with its tests, a search, a
 summary, a document. Keep the plan, the interfaces between the parts and the last test run here.
 
-A small model needs exact instructions. For each part give the goal, the files it may write, the names and signatures
-others rely on, examples of input and output, and the command that has to pass. Never give two subagents the same file.
-Run the tests of the whole project afterwards. If a part is wrong, give one correction; if it still fails, do it here.
+A small model needs exact instructions. Every entry of `tasks` has a `goal` and a `context`, both full sentences, and
+no `output_schema`. Together they state the files the subagent may write, the names and signatures others rely on,
+examples of input and output, and the command that has to pass. Never give two subagents the same file. Run the tests
+of the whole project afterwards. If a part is wrong, give one correction; if it still fails, do it here.

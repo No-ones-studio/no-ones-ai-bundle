@@ -4,6 +4,7 @@ import asyncio
 import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -26,12 +27,12 @@ MODELS = [
 CHAT = "/v1/chat/completions"
 
 
-def guard(app, ids=("groq",), path=None, clock=lambda: 0, seconds=5):
+def guard(app, ids=("groq",), path=None, clock=lambda: 0, seconds=5, check=None):
     rotation = Rotation(list(ids), path or os.devnull + "/none", clock)
     models = [*MODELS, *({"id": i, "local": False, "context_tokens": None} for i in ids if i != "groq"),
               {"id": AUTO, "local": True, "context_tokens": 65536},
               {"id": HELPER, "local": True, "context_tokens": 65536}]
-    return Guard(app, MASTER, LOCAL, models, "notostack-free", rotation, seconds, AUTO, ["home"], HELPER)
+    return Guard(app, MASTER, LOCAL, models, "notostack-free", rotation, seconds, AUTO, ["home"], HELPER, check)
 
 
 class RotationTests(unittest.TestCase):
@@ -145,6 +146,45 @@ class RotationTests(unittest.TestCase):
             self.assertEqual((self.ask(AUTO), self.asked), ((200, b"home end"), ["a", "b", "c", "home"]))
         self.assertEqual(self.health()["home"].served, 1)
 
+    def pause(self, *command):
+        self.guard._may_use_local = gateway_launcher.LocalCheck([sys.executable, "-c", *command], dict(os.environ))
+
+    def test_while_the_check_says_no_the_local_models_are_left_alone(self):
+        self.pause("raise SystemExit(1)")
+        self.assertEqual((self.ask(HELPER), self.asked), ((200, b"a end"), ["a"]))
+        self.replies = dict.fromkeys("abc", 500)
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual((self.ask(AUTO)[0], self.asked), (500, ["a", "b", "c"]))
+        for model_id in (AUTO, HELPER):
+            status, body = self.ask(model_id, LOCAL)
+            self.assertEqual((status, self.asked), (503, []))
+            self.assertIn(b"paused", body)
+
+    def test_a_check_that_says_yes_changes_nothing(self):
+        self.pause("raise SystemExit(0)")
+        self.assertEqual((self.ask(HELPER), self.asked), ((200, b"home end"), ["home"]))
+
+    def test_a_check_that_cannot_run_or_hangs_means_no(self):
+        with redirect_stderr(io.StringIO()):
+            self.guard._may_use_local = gateway_launcher.LocalCheck(["/nowhere/at/all"], {})
+            self.assertEqual(self.ask(HELPER, LOCAL)[0], 503)
+            with mock.patch.object(gateway_launcher, "CHECK_SECONDS", 0.2):
+                self.pause("import time; time.sleep(30)")
+                self.assertEqual(self.ask(HELPER, LOCAL)[0], 503)
+
+    def test_the_check_runs_once_for_requests_in_a_row(self):
+        now, runs = [0.0], []
+        check = gateway_launcher.LocalCheck(["x"], {}, lambda: now[0])
+
+        async def run():
+            runs.append(now[0])
+            return False
+
+        check._run = run
+        for now[0] in (0.0, 1.0, 2.5):
+            self.assertFalse(asyncio.run(check()))
+        self.assertEqual(runs, [0.0, 2.5])
+
     def test_the_helper_model_tries_the_local_ones_and_then_the_free_ones(self):
         self.assertEqual((self.ask(HELPER), self.asked), ((200, b"home end"), ["home"]))
         self.replies = {"home": 500}
@@ -160,6 +200,39 @@ class RotationTests(unittest.TestCase):
 
 
 class GuardTests(unittest.TestCase):
+    def test_a_named_local_model_is_refused_while_the_check_says_no(self):
+        async def no():
+            return False
+
+        async def ask(model_id):
+            sent = []
+
+            async def send(message):
+                sent.append(message)
+
+            async def receive():
+                return {"type": "http.request", "body": json.dumps({"model": model_id}).encode(), "more_body": False}
+
+            async def app(scope, receive, send):
+                await send({"type": "http.response.start", "status": 200, "headers": []})
+
+            await guard(app, check=no)({"type": "http", "method": "POST", "path": CHAT, "headers": [
+                (b"authorization", b"Bearer " + MASTER.encode())]}, receive, send)
+            return sent[0]["status"]
+
+        self.assertEqual([asyncio.run(ask(model_id)) for model_id in ("qwen", "groq")], [503, 200])
+
+    def test_the_check_comes_from_the_users_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home, path = Path(directory), Path(directory, gateway.LOCAL_CHECK_FILENAME)
+            self.assertIsNone(gateway.local_check(home))
+            path.write_text('{"command": ["busy", "status"]}', encoding="utf-8")
+            self.assertEqual(gateway.local_check(home), ["busy", "status"])
+            for broken in ("", "[]", '{"command": "busy"}', '{"command": []}'):
+                path.write_text(broken, encoding="utf-8")
+                with self.assertRaises(GatewayError):
+                    gateway.local_check(home)
+
     def request(self, key, path=CHAT, method="POST", data=None, body=None, headers=None, kind="http"):
         """The status sent (None: the app got the request) and what the app or the client received."""
         passed, sent = [], []

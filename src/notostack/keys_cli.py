@@ -9,7 +9,6 @@ import argparse
 import json
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -19,10 +18,11 @@ from notostack.adapters import AdapterError
 from notostack.catalog import MODELS_FILENAME, CatalogError, load_models, parse_models, read_data
 from notostack.consent import is_accepted_answer
 from notostack.fileio import atomic_write_text, make_private_dir
-from notostack.free_tier import FREE_TIER_FILENAME, allow_project, current_project, is_allowed
+from notostack.free_cli import ask_once
+from notostack.free_providers import FreeProvider, load_free_providers
 from notostack.gateway import PROFILES, GatewayError
 from notostack.gateway_resume import choose_options, mark_stopped
-from notostack.ledger import LEDGER_FILENAME, LedgerTooNew, record, warn_stderr
+from notostack.ledger import LEDGER_FILENAME, LedgerTooNew, record
 from notostack.manifest import ManifestError, read_manifest
 from notostack.menu import choose
 from notostack.secretstore import SecretsError, get_secret, set_secret
@@ -30,35 +30,9 @@ from notostack.secretstore import SecretsError, get_secret, set_secret
 if TYPE_CHECKING:
     from notostack.cli import Context
 
-PROVIDERS_FILENAME = "free_providers.json"
 FAILURE_EXIT_CODE = 1
 TEST_PROMPT = "Reply with the word ok."
-FIELDS = frozenset({"secret", "label", "key_url", "limits_note", "data_note", "model"})
 HANDLED_ERRORS = (CatalogError, GatewayError, LedgerTooNew, ManifestError, SecretsError, OSError, ValueError)
-
-
-@dataclass(frozen=True)
-class FreeProvider:
-    secret: str
-    label: str
-    key_url: str
-    limits_note: str
-    data_note: str
-    model: dict[str, Any]
-
-
-def load_free_providers(home: Path) -> tuple[FreeProvider, ...]:
-    text, source = read_data(home, PROVIDERS_FILENAME)
-    try:
-        entries = json.loads(text)
-        providers = tuple(FreeProvider(**{name: entry[name] for name in FIELDS}) for entry in entries)
-    except (ValueError, KeyError, TypeError) as exc:
-        raise CatalogError(f"{source}: not a list of free providers: {exc!r}") from None
-    models = parse_models(json.dumps([provider.model for provider in providers]), source)
-    for provider, model in zip(providers, models):
-        if (model.tier, model.provider, model.secret) != ("free", gateway.TOOL, provider.secret):
-            raise CatalogError(f"{source}: {model.id!r} must be a free model of the gateway that uses its own secret")
-    return providers
 
 
 def add_model(home: Path, entry: dict[str, Any]) -> bool:
@@ -116,17 +90,6 @@ def _add_keys(ctx: "Context", home: Path, picked: Sequence[FreeProvider], stored
         print(f"{provider.model['id']}: {'added to' if added else 'already in'} {home / MODELS_FILENAME}")
         ready.append(provider)
     return ready
-
-
-def _offer_project(ctx: "Context", home: Path) -> None:
-    project = current_project()
-    if project is None or is_allowed(home, project, warn_stderr):
-        return
-    print(f"\nFree models get your prompts and code, so they are used only in projects listed in "
-          f"{home / FREE_TIER_FILENAME}.")
-    if _yes(ctx, f"Allow them in {project} and the folders below it?"):
-        allow_project(home, project)
-        print(f"allowed: {project}")
 
 
 def _test(ctx: "Context", home: Path, ids: Sequence[str]) -> bool:
@@ -202,7 +165,7 @@ def run(args: argparse.Namespace, ctx: "Context") -> int:
         if not ready:
             print("nothing was added")
             return 0
-        _offer_project(ctx, home)
+        ask_once(home, ctx.ask)
         is_working = _offer_test(ctx, args, home, ready)
         print("run `notostack install` again so that your agents' notes name the free models")
         return 0 if is_working else FAILURE_EXIT_CODE

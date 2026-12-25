@@ -157,7 +157,7 @@ Ties follow catalog order; in tier `free` the least recently used model (`update
 - `agent_models.py` writes files only notostack owns (a Codex profile, a Hermes provider plugin). The user's TOML and YAML are never opened by notostack; a Hermes without a provider gets `notostack` as its default through `hermes config`, and `uninstall` restores it (owner, 2026-12-25). No key is in them: both run `gateway_key.py` at each start (Hermes newer than 0.19: for each session, in its directory).
 - Two gateway keys: `master.key` opens every model, `local.key` only the local ones. An agent gets the master key only in a project listed in `free_tier.json`. `Guard` in `gateway_launcher.py` enforces it.
 - Rotation (owner, 2026-12-24: keep models that fail, and try them again): `notostack-free` is the gateway's own model id. There a failed free model rests 5 min to 6 h; `run` rotates by the ledger (5.2).
-- `notostack-auto` (not released): free models where the project is listed, then local; elsewhere local only. `notostack-helper` (not released; owner, 2026-12-25: Hermes must hand work to smaller models by itself, because some users have no Claude): local first, for Hermes's own subagents. `gateway_resume.py` (not released) starts the gateway at the end of an install and when an agent needs it, unless the user stopped it.
+- `notostack-auto` (not released): free models where the project is listed, then local; elsewhere local only. `notostack-helper` (not released; owner, 2026-12-25: Hermes must hand work to smaller models by itself, because some users have no Claude): local first, for Hermes's own subagents. `gateway_resume.py` (not released) starts the gateway at the end of an install and when an agent needs it, unless the user stopped it. `local_check.json` (not released; owner, 2026-12-25: no local model on the GPU during a game): a command decides per request whether local models may be used; a check that fails to run counts as no.
 - `skills.py` (not released; owner asked for these tools on Hermes, 2026-12-25): Ponytail, Caveman and the handoff skill for Claude Code and Hermes, each pinned to a commit, with its own license question.
 - `delegate.py`: the other agent works in a detached worktree; the result is a report and, with `--write`, a patch that is never applied. No nesting (`NOTOSTACK_DELEGATED`). Claude Code runs under the user's own login, never through the gateway. Hermes newer than 0.19 runs in a temporary home of its own, never on the user's background process, and is refused without the gateway.
 - Run with the real programs on Linux only: with a stand-in model server, and once or twice each with real models on one-line bugs (README, status).
@@ -180,7 +180,7 @@ Ties follow catalog order; in tier `free` the least recently used model (`update
 - User files are read as `utf-8-sig`.
 - A per-window request or token limit without `window_seconds` is a catalog error.
 - `rules.json` is `{"rules": [...], "subagents": {...}}`. `subagents` may be left out, and a bare list is still accepted; then the shipped `subagents` table applies.
-- `<home>/free_tier.json`, `{"allowed_projects": [...]}`: the only projects in which `run` and `route` may pick the `free` tier (DECISIONS fj). The working directory must be a listed directory or below one, symlinks followed. No file, a broken file or an unlisted project: the tier is skipped with the reason "not allowed for this project" and routing goes on upward. Never read from a repository.
+- `<home>/free_tier.json`, `{"allowed_projects": [...]}`: the only projects in which `run` and `route` may pick the `free` tier (DECISIONS fj). The working directory must be a listed directory or below one, symlinks followed. No file, a broken file or an unlisted project: the tier is skipped with the reason "not allowed for this project" and routing goes on upward. Never read from a repository. Since 2026-12-25 (not released; owner: ask everyone) also `denied_projects`; the nearest listed directory counts, and notostack asks once per project, on a terminal only.
 - Optional model field `timeout_seconds` (integer, at least 1): see 5.4a.
 - Optional model fields `upstream` (the gateway's upstream model name, default `id`) and `secret` (the secret holding a free API's key). Only the gateway reads them.
 
@@ -205,8 +205,9 @@ The CLI rejects unknown task type and negative size at argument parsing (exit 2)
 | `router.py` | `route`, `next_tier`, `Decision`, `NoRoute`, `RouteError`. Pure, no I/O. |
 | `adapters.py` | `Completion`, `AdapterError`, `openai_compatible`, `load_providers`, `build_adapters`, `is_loopback_url`. |
 | `claude_adapter.py` | `claude_cli`, `parse_result`, `child_environment`, `REQUIRED_FLAGS`. The Claude tier adapter. |
-| `free_tier.py` | The allow list for free models: `is_allowed`, `current_project`, `allow_project`. |
-| `keys_cli.py`, `delegate.py` | The `keys` and `delegate` commands. |
+| `free_tier.py` | The allow list for free models: `is_allowed`, `is_unanswered`, `answer`, `allow_project`, `current_project`, `project_root`. |
+| `keys_cli.py`, `delegate.py`, `free_cli.py` | The `keys`, `delegate` and `free` commands. `free_cli.ask_once` is the question about free models. |
+| `free_providers.py` | Reads `data/free_providers.json`. |
 | `agent_models.py`, `gateway_key.py` | Gateway models in Codex CLI and Hermes; the key they ask for. |
 | `gateway_resume.py` | Starting the gateway without being asked. |
 | `skills.py` | Ponytail, Caveman and the handoff skill. |

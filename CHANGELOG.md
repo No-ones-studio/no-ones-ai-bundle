@@ -5,6 +5,8 @@
 - `notostack install` now sets up Hermes completely. A Hermes without a provider gets the gateway's models as its default (`hermes config`; undone by `uninstall`), and a provider you chose stays.
 - New gateway model `notostack-auto`: the free models where the project is listed for them, then the local ones; elsewhere only the local ones.
 - New gateway model `notostack-helper`: the local models first, then the free ones. Hermes's own subagents use it, and a note in `SOUL.md` tells Hermes to hand them independent parts of a task. So Hermes splits work between a larger and a smaller model without Claude Code.
+- notostack asks once per project whether free models may be used there, names the providers, and remembers yes and no: in `install`, `keys`, `run`, `delegate` and at the start of Hermes, only in a terminal. `notostack free [yes|no]` shows or changes the answer. A script or an agent is never asked, and until you answer it is no.
+- `<home>/local_check.json` names a command that says whether the local models may be used now, for example not during a game. While it says no, the gateway uses only free models, and only where they are allowed.
 - New live test `tests/live/calculator_live.py`: Claude Code and Hermes build a small app on their own, together or alone, with hidden checks and token counts.
 - New install items `ponytail` and `caveman` for Claude Code and Hermes, and `handoff-skill` for Hermes. Each is pinned to a commit and asks for its license. A plugin that is installed but switched off is switched on.
 - The menu preselects these, `cooperate` and `agent-models` when the agents and the gateway are there. A plain `--yes` still adds none of them.

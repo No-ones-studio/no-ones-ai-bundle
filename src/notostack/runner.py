@@ -14,7 +14,7 @@ from typing import Any
 
 from notostack.adapters import Adapter, AdapterError, Completion, check_window
 from notostack.catalog import LOCAL_TIER, Model, load_models, load_rules
-from notostack.free_tier import FREE_TIER_FILENAME, current_project, is_allowed
+from notostack.free_tier import ANSWER_HINT, FREE_TIER_FILENAME, current_project, is_allowed, is_unanswered
 from notostack.ledger import LEDGER_FILENAME, LedgerTooNew, Warn, load_ledger, record, warn_stderr
 from notostack.router import FREE_TIER, SKIP_NONE_FIT, SKIP_NOT_ALLOWED, NoRoute, next_tier, route
 
@@ -123,13 +123,17 @@ def run_task(
     by_id = {model.id: model for model in catalog}
     ledger_path = home / LEDGER_FILENAME
     has_free = any(model.tier == FREE_TIER for model in catalog)
-    free_allowed = has_free and is_allowed(home, project or current_project(), warn)
+    here = project or current_project()
+    free_allowed = has_free and is_allowed(home, here, warn)
+    free_reason = f"free tier not used: this project is not allowed in {home / FREE_TIER_FILENAME}"
+    if not free_allowed and is_unanswered(home, here):
+        free_reason += f"; {ANSWER_HINT}"
     prompt_tokens = estimate_prompt_tokens(prompt)
     told: set[str] = set()
 
     def tell_skipped(skipped: Sequence[tuple[str, str]]) -> None:
         reasons = {
-            (FREE_TIER, SKIP_NOT_ALLOWED): f"free tier not used: this project is not in {home / FREE_TIER_FILENAME}",
+            (FREE_TIER, SKIP_NOT_ALLOWED): free_reason,
             (LOCAL_TIER, SKIP_NONE_FIT): (
                 f"local tier not used: the task needs about {max(size, prompt_tokens)} tokens, "
                 "more than the context window of every local model"

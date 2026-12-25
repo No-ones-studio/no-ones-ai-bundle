@@ -20,6 +20,7 @@ from notostack.catalog import Model, load_models
 from notostack.consent import has_consent, is_accepted_answer, license_lines
 from notostack.delegate import DIRNAME as DELEGATE_DIRNAME
 from notostack.doctor import render_text, run_checks
+from notostack.free_cli import ask_once
 from notostack.gateway import HELPER_MODEL, GatewayError
 from notostack.gateway_resume import bring_up, is_outdated
 from notostack.hook_log import LOCK_FILENAME, LOG_FILENAME, ROTATED_FILENAME
@@ -562,6 +563,8 @@ def run_install(args: argparse.Namespace, ctx: "Context") -> int:
             return 0
         if not items and not optional and not starts_gateway:
             print("nothing to change")
+            if asks:
+                ask_once(home, ctx.ask)
             return 0
         is_applied = (args.yes or _approved(ctx, APPLY_PROMPT)) and (
             _apply(ctx, items, optional, accepted, interactive, agents) or starts_gateway)
@@ -575,6 +578,8 @@ def run_install(args: argparse.Namespace, ctx: "Context") -> int:
         return FAILURE_EXIT_CODE
     if starts_gateway:
         _bring_up_gateway(ctx)
+    if asks:
+        ask_once(home, ctx.ask)
     _print_doctor(ctx)
     return 0
 

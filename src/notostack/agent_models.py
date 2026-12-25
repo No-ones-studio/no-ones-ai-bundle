@@ -28,6 +28,7 @@ from notostack.gateway import (
     is_agent_sized,
     rotating_model,
 )
+from notostack import free_cli
 from notostack.gateway_key import HOME_FLAG, MODULE
 from notostack.manifest import Manifest, OwnedBlock, update_manifest
 from notostack.markers import HASH_STYLE, upsert_block
@@ -38,6 +39,7 @@ BLOCK_ID = "gateway-models"
 PROVIDER = "notostack"
 KEY_ENV = "NOTOSTACK_GATEWAY_KEY"
 BASE_URL = f"http://{HOST}:{PORT}/v1"
+QUESTION_TIMEOUT_SECONDS = 120  # nobody at the terminal: go on without an answer
 KEY_TIMEOUT_SECONDS = 60  # the first call after a reboot starts the gateway
 CODEX_PROFILE = f"{PROVIDER}.config.toml"
 HERMES_PLUGIN = Path("plugins", "model-providers", PROVIDER)
@@ -96,10 +98,13 @@ def codex_profile(home: Path, model: Model, python: str) -> str:
 def hermes_plugin(home: Path, models: Sequence[Model], python: str) -> str:
     model, names = models[0], "".join(f"{_text(m.id)}, " for m in models)
     command = ", ".join(map(_text, _key_command(home, python)))
+    question = ", ".join(map(_text, [python, "-I", "-m", free_cli.MODULE, HOME_FLAG, str(home)]))
     windows = json.dumps({m.id: m.context_tokens for m in models if m.context_tokens}, ensure_ascii=False)
     return f'''# hermes chat --provider {PROVIDER} -m MODEL
 import os
 import subprocess
+import sys
+import threading
 from importlib.util import find_spec
 
 from providers import register_provider
@@ -134,6 +139,16 @@ class Gateway(ProviderProfile):
         return WINDOWS.get(model)
 
 
+def ask_about_free_models():
+    """Hermes loads this before it draws its screen, so the user can be asked once per project here."""
+    try:
+        if sys.stdin.isatty() and sys.stdout.isatty() and threading.current_thread() is threading.main_thread():
+            subprocess.run([{question}], timeout={QUESTION_TIMEOUT_SECONDS})
+    except (AttributeError, OSError, ValueError, subprocess.SubprocessError):
+        pass
+
+
+ask_about_free_models()
 NO_PROJECT = os.path.abspath(os.sep)
 if not hasattr(ProviderProfile, "resolve_api_key_secret"):  # Hermes 0.x asks for no key: it reads the environment
     is_shared = find_spec("hermes_cli.gateway_chat_startup") is not None

@@ -53,10 +53,12 @@ GATEWAY_BINARY = "litellm-gateway"
 HEALTH_PATH = "/health/liveliness"
 SECRET_ENV_PREFIX = "NOTOSTACK_SECRET_"
 GUARD_ENV = "NOTOSTACK_GUARD"  # read by gateway_launcher.py
+LOCAL_CHECK_FILENAME = "local_check.json"  # in <home>: {"command": [...]}, exit 0 when local models may be used now
 ROTATION_FILENAME = "rotation.json"  # which free models work, written by gateway_launcher.Rotation
 ROTATING_MODEL = "notostack-free"  # the gateway's own model: whichever free model works
 AUTO_MODEL = "notostack-auto"  # the same, and the local models after it: the one that works in every project
 HELPER_MODEL = "notostack-helper"  # the local models first, then the free ones: for an agent's own subagents
+CHECK_ENV = ("HOME", "PATH", "USER", "LANG", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME")  # for that command
 OWN_MODELS = (ROTATING_MODEL, AUTO_MODEL, HELPER_MODEL)
 AGENT_CONTEXT_TOKENS = 64_000  # Hermes refuses a smaller window, and Codex's own prompt is about 10,000 tokens
 START_TIMEOUT_SECONDS = 120.0
@@ -344,6 +346,20 @@ def served_models(catalog: Sequence[Model], rendered: GatewayConfig) -> list[dic
     ]
 
 
+def local_check(home: Path) -> list[str] | None:
+    """The user's command that says whether the local models may be used at this moment, or None."""
+    path = home / LOCAL_CHECK_FILENAME
+    try:
+        command = json.loads(path.read_text(encoding="utf-8"))["command"]
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError):
+        command = None
+    if not (isinstance(command, list) and command and all(isinstance(part, str) for part in command)):
+        raise GatewayError(f'{path} must be {{"command": ["program", "argument"]}}')
+    return command
+
+
 def guard_settings(home: Path, catalog: Sequence[Model], rendered: GatewayConfig) -> dict:
     """What gateway_launcher.Guard is told, except the local key."""
     models = served_models(catalog, rendered)
@@ -351,7 +367,7 @@ def guard_settings(home: Path, catalog: Sequence[Model], rendered: GatewayConfig
     return {
         "models": models, "rotating": ROTATING_MODEL, "state": str(gateway_dir(home) / ROTATION_FILENAME),
         "rotate": [m.id for m in _agent_sized(catalog, FREE_TIER) if m.id in served],
-        "auto": AUTO_MODEL, "helper": HELPER_MODEL, "auto_local": [m.id for m in _agent_sized(catalog, LOCAL_TIER) if m.id in served],
+        "check": local_check(home), "auto": AUTO_MODEL, "helper": HELPER_MODEL, "auto_local": [m.id for m in _agent_sized(catalog, LOCAL_TIER) if m.id in served],
     }
 
 
@@ -593,7 +609,8 @@ def start(
         atomic_write_text(base / CONFIG_FILENAME, json.dumps(rendered.config, indent=2) + "\n")
         key = "sk-" + secrets.token_hex(32)
         local_key = "sk-" + secrets.token_hex(32)
-        guard = {"local_key": local_key, **guard_settings(home, catalog, rendered)}
+        guard = {"local_key": local_key, "check_env": {name: os.environ[name] for name in CHECK_ENV if name in os.environ},
+                 **guard_settings(home, catalog, rendered)}
         process = _spawn(home, listener, {**scrubbed_env(home, key, values), GUARD_ENV: json.dumps(guard)})
     # Our copy of the socket is closed now: only the launcher holds the port.
     _CHILDREN[process.pid] = process

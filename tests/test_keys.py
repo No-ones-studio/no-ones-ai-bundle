@@ -28,12 +28,14 @@ class KeysTests(Sandbox):
             "gateway.is_supported": lambda: True, "gateway.is_installed": lambda home: True,
             "gateway.status": lambda home: Status(self.running, self.running, None, None),
             "gateway.start": self.start, "gateway.stop": lambda home: self.sent.append("stop"),
-            "current_project": lambda: self.project,
             "choose_options": lambda home, profile, port: (profile or "laptop", port),
         }.items():
             patch = mock.patch(f"notostack.keys_cli.{name}", value)
             patch.start()
             self.addCleanup(patch.stop)
+        patch = mock.patch("notostack.free_cli.current_project", lambda: self.project)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def start(self, home, catalog, profile, read, local_port=None):
         self.sent.append((profile, local_port, read("zai")))
@@ -118,7 +120,7 @@ class KeysTests(Sandbox):
 
     def test_end_of_input_keeps_what_was_added(self):
         self.typed = [KEY]
-        with mock.patch("notostack.keys_cli._offer_project", side_effect=EOFError):
+        with mock.patch("notostack.keys_cli.ask_once", side_effect=EOFError):
             self.assertEqual(self.keys("1")[0], 1)
         self.assertEqual([secret.name for secret in read_manifest(self.home).secrets], ["zai"])
 

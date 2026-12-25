@@ -234,9 +234,10 @@ adds the gateway's `local` and `free` models to Codex CLI and Hermes, in files o
 - **Which models:** those with provider `litellm` and a `context_tokens` of at least 64,000 or none given. Hermes refuses a smaller window. The default is `notostack-auto` when you have both kinds, else the local or the rotating free one.
 - **`notostack-auto` tries them all:** in a project listed for free models the free ones first, then the local ones; everywhere else only the local ones, so Hermes works in any folder.
 - **Hermes hands work to a smaller model by itself.** With both kinds of models, its own subagents (`delegate_task`) get `notostack-helper`: the local models first, then the free ones where they are allowed. A short note in `SOUL.md` tells Hermes when to use them. This needs no Claude Code. Subagent settings (`delegation.provider`, `delegation.model`) that you made yourself stay. `hermes -z` starts at most two subagents, a Hermes default (`delegation.oneshot_max_children`).
+- **Keep the GPU free while you play.** Put a command in `<home>/local_check.json`, for example `{"command": ["/home/me/bin/gpu-is-free"]}`, and restart the gateway. The gateway runs it before it uses a local model (the answer counts for 2 seconds). Exit code 0 means the local models may be used. Any other code, or no answer within 5 seconds, means they may not: `notostack-auto` and `notostack-helper` then use only free models, and a local model named directly is refused. In a project that is not listed for free models nothing is left to use, and the agent is told so. A request that has already started is not stopped, and programs that call your local server directly are not affected.
 - **`notostack-free` stands for whichever free model works** (see "Rotation"). Naming one model with `-m` uses that model only.
 - Run the command again after you change `models.json`.
-- **Free models stay limited to the projects you listed** in `free_tier.json`. The agents hold no key. They ask notostack for it at each start, and in a project that is not listed they get a key that opens only the local models. The gateway enforces this. It is a guard against mistakes, not against a program that sets out to read the main key's file as your user.
+- **Free models stay limited to the projects you allowed** (see "Free models and your code"). The agents hold no key. They ask notostack for it at each start, and in a project that is not listed they get a key that opens only the local models. The gateway enforces this. It is a guard against mistakes, not against a program that sets out to read the main key's file as your user.
 - **After a reboot** the first Codex CLI or Hermes session, or handed-over task, starts the gateway, with the profile and port of the last start (about 10 seconds). After `notostack gateway stop` it stays stopped, also by `install`, until `notostack gateway start`.
 - **After a gateway restart** the keys are new: restart an open Hermes 0.19 session; Hermes 1.x asks again for a new session. Codex asks again by itself when a key is refused, by its docs; that was not tested.
 - **Usage** of these sessions is not in the ledger, so the limits in `models.json` do not hold them back. The provider's own limits do.
@@ -318,10 +319,17 @@ The ledger is `<home>/ledger.json` (`schema_version` 2; a version 1 ledger is re
 
 ## Free models and your code
 
-Free models are remote. `run` sends nothing to one unless you have listed the project in `<home>/free_tier.json` (`~/.notostack/free_tier.json` by default):
+Free models are remote. notostack sends nothing to one unless you said yes for the project. It asks once per project, names the providers and what they do with your data, and remembers both yes and no:
+
+- **When it asks:** in a terminal, during `install` and `keys`, at the first `run` or `delegate`, and when you start Hermes. Only if the gateway and a free model with a key are there. Enter means "not now", and it asks again next time.
+- **What the answer covers:** the git repository you are in and all folders below it, or the folder itself when it is not in a repository. For your home folder it never asks, and the answer there is no.
+- **Agents are not asked.** Without a terminal, as for an agent or a script, the answer is no until you give one, and the message says how. The Hermes desktop app and Codex CLI do not show the question either.
+- **To give or change the answer:** `notostack free yes` or `notostack free no` in the project, in a terminal. `notostack free` shows it. This is a guard against mistakes, not against a program that sets out to get around it.
+
+The answers are in `<home>/free_tier.json` (`~/.notostack/free_tier.json` by default), which you can also edit. The nearest folder above counts:
 
 ```
-{"allowed_projects": ["~/code/my-public-project"]}
+{"allowed_projects": ["~/code/my-public-project"], "denied_projects": ["~/code/my-public-project/private"]}
 ```
 
 - The list starts empty. A project counts as listed when you run `notostack run` in that directory or below it, after following symlinks. Anywhere else the free tier is skipped: `run` uses a local model where the task's rule allows one, or the next paid tier, and says so on stderr. It is not an error. `route` gives the same answer.

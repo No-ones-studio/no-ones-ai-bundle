@@ -12,7 +12,8 @@ Around the app sits ``Guard``. The gateway has two keys: the master key, and a l
 the local models only. An agent working in a project that is not listed for free models gets the
 local key, so its code cannot reach a free API. It also serves one model of its own, which stands for
 whichever free model works (``Rotation``), and one that tries the local models after those. With the local key the
-second one is the local models alone.
+second one is the local models alone. ``LocalCheck`` keeps every request away from the local models while a
+command of the user says so, for example during a game.
 """
 
 import asyncio
@@ -32,6 +33,7 @@ GUARD_ENV = "NOTOSTACK_GUARD"
 MODEL_PATHS = frozenset({"/v1/models", "/models"})
 CHAT_PATHS = frozenset({"/v1/chat/completions", "/chat/completions", "/v1/responses", "/responses"})
 BEARER = b"bearer "
+PAUSED = "the local models are paused (local_check.json)"
 
 
 # What a failed model does before it is tried again, longer after each failure in a row.
@@ -41,6 +43,8 @@ RATE_LIMITED = 429
 # The request itself may be at fault (too long, a field this model does not know): try the next model, rest none.
 REQUEST_FAULTS = frozenset({400, 413, 422})
 CLIENT_GONE = 499  # LiteLLM's status when the agent closed the connection: no model is at fault
+CHECK_SECONDS = 5  # a check of the local models that takes longer counts as no
+CHECK_KEPT_SECONDS = 2
 ANSWER_SECONDS = 180  # a rotating model that has not begun to answer by then has failed
 
 
@@ -91,12 +95,47 @@ class Rotation:
             print(f"cannot save which free models work: {type(exc).__name__}", file=sys.stderr)
 
 
+class LocalCheck:
+    """Whether the local models may be used now: a command of the user decides, exit 0 means yes."""
+
+    def __init__(self, command, env, clock=time.monotonic):
+        self._command = command
+        self._env = env
+        self._clock = clock
+        self._until = None
+        self._is_free = True
+
+    async def __call__(self):
+        if not self._command:
+            return True
+        if self._until is None or self._clock() >= self._until:
+            self._is_free = await self._run()
+            self._until = self._clock() + CHECK_KEPT_SECONDS
+        return self._is_free
+
+    async def _run(self):
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *self._command, env=self._env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL)
+        except OSError as exc:
+            print(f"cannot run the check for the local models: {type(exc).__name__}", file=sys.stderr)
+            return False
+        try:
+            return await asyncio.wait_for(process.wait(), CHECK_SECONDS) == 0
+        except asyncio.TimeoutError:
+            process.kill()
+            await process.wait()
+            print("the check for the local models took too long", file=sys.stderr)
+            return False
+
+
 class Guard:
     """ASGI wrapper: lists the models with their context windows, holds the local key to the local models, and
     passes a request for the rotating model on to the first free model that answers."""
 
     def __init__(self, app, master_key, local_key, models, rotating, rotation, answer_seconds=ANSWER_SECONDS,
-                 auto=None, auto_local=(), helper=None):
+                 auto=None, auto_local=(), helper=None, may_use_local=None):
         self._app = app
         self._master = master_key.encode()
         self._local = local_key.encode()
@@ -109,6 +148,7 @@ class Guard:
         self._auto = auto
         self._auto_local = list(auto_local)
         self._helper = helper
+        self._may_use_local = may_use_local or LocalCheck(None, None)
 
     async def __call__(self, scope, receive, send):
         key = self._key(scope)
@@ -140,8 +180,13 @@ class Guard:
             return await self._rotate(scope, receive, send, data, self._rotation.order())
         if model is not None and model in (self._auto, self._helper):
             free = [] if is_local else self._rotation.order()
-            both = [*free, *self._auto_local] if model == self._auto else [*self._auto_local, *free]
+            local = self._auto_local if await self._may_use_local() else []
+            if not (free or local):
+                return await _refuse(send, PAUSED + ", and this project is not listed for free models", 503)
+            both = [*free, *local] if model == self._auto else [*local, *free]
             return await self._rotate(scope, receive, send, data, both)
+        if isinstance(model, str) and model in self._local_ids and not await self._may_use_local():
+            return await _refuse(send, PAUSED, 503)
         attempt = Attempt(self._app, scope, receive, send, body, None)
         await attempt.run()
         if isinstance(model, str) and model in self._ids and attempt.status is not None:
@@ -190,7 +235,7 @@ class Guard:
         model = data.get("model")
         if not isinstance(model, str) or model not in self._local_ids:
             return (f"{model!r} is not a local model, and this project is not listed for free models; "
-                    "add it to free_tier.json (`notostack keys` offers to) or use a local model")
+                    "`notostack free yes` there allows them; only the user may decide that")
         if any(name.endswith("fallbacks") for name in data):
             return "fallback models are not allowed with this key"
         return None
@@ -261,8 +306,8 @@ async def _body(receive):
             return b"".join(parts)
 
 
-async def _refuse(send, why):
-    await _reply(send, 403, {"error": {"message": why, "type": "notostack", "code": "403"}})
+async def _refuse(send, why, status=403):
+    await _reply(send, status, {"error": {"message": why, "type": "notostack", "code": str(status)}})
 
 
 async def _reply(send, status, data):
@@ -296,7 +341,7 @@ def main(descriptor: int) -> None:
     guard = json.loads(os.environ.pop(GUARD_ENV))
     rotation = Rotation(guard["rotate"], guard["state"])
     app = Guard(app, os.environ["LITELLM_MASTER_KEY"], guard["local_key"], guard["models"], guard["rotating"], rotation,
-                auto=guard["auto"], auto_local=guard["auto_local"], helper=guard["helper"])
+                auto=guard["auto"], auto_local=guard["auto_local"], helper=guard["helper"], may_use_local=LocalCheck(guard["check"], guard["check_env"]))
     try:
         server(config(app)).run(sockets=[listener])
     finally:

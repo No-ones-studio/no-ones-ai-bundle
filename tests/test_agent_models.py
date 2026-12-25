@@ -48,7 +48,8 @@ class ContentTests(unittest.TestCase):
     def test_the_hermes_plugin_is_valid_python_that_asks_for_the_key(self):
         text = hermes_plugin(AWKWARD_HOME, [model("big", "local")], "/py")
         lists = [ast.literal_eval(node) for node in ast.walk(ast.parse(text)) if isinstance(node, ast.List)]
-        self.assertEqual(lists, [["/py", "-I", "-m", "notostack.gateway_key", "--home", str(AWKWARD_HOME)]])
+        self.assertEqual(lists, [["/py", "-I", "-m", f"notostack.{name}", "--home", str(AWKWARD_HOME)]
+                                 for name in ("gateway_key", "free_cli")])
         self.assertNotIn("sk-", text)
 
 
