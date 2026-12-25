@@ -33,7 +33,7 @@ from notostack.paths import MANIFEST_FILENAME
 from notostack.registry import ToolSpec, find_tool
 from notostack.settings import LIMITS, LOCAL, MODELS, SESSIONS, read, restore, save, stored_text
 from notostack.settings_cli import apply as apply_settings
-from notostack.settings_cli import differences, edit, offer_local_model, parse_pairs, warnings
+from notostack.settings_cli import differences, edit, offer_local_model, parse_pairs, shown, warnings
 from notostack.secretstore import SecretsError, delete_secret
 
 if TYPE_CHECKING:
@@ -550,7 +550,7 @@ def _bring_up_gateway(ctx: "Context") -> None:
 def _apply_settings(ctx: "Context", before: Mapping[str, Any]) -> None:
     try:
         for line in apply_settings(ctx, before):
-            print(f"applied: {line}")
+            print(shown(line))
     except HANDLED_ERRORS as exc:
         print(f"warning: the settings are saved, but not all of them took effect: {exc}", file=sys.stderr)
 

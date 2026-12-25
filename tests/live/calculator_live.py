@@ -414,7 +414,8 @@ def main():
     is_passed = True
     for name in args.run or PROMPTS:
         stamp = f"{name}-{time.strftime('%Y%m%d-%H%M%S')}"
-        result = one_run(name, base / stamp, base / f"{stamp}-logs", args.free, args.hermes_model)
+        # A folder of its own, so that an agent that lists the parent does not find the solution of another run.
+        result = one_run(name, base / stamp / "calculator", base / f"{stamp}-logs", args.free, args.hermes_model)
         result["verdict"] = verdict(result)
         (base / f"{stamp}.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         show(result)

@@ -29,6 +29,7 @@ SHIPPED = Path(__file__).with_name("data") / DIRNAME
 WINDOW_KEY = "autoCompactWindow"
 WINDOW_TOKENS: int = DEFAULTS["compact-at"]
 WINDOW_SETTING = "compact-at"
+LEFT_ALONE = "not changed: "
 PLUGIN_SETTINGS = {"idle-minutes": (TOOL, "minutes"), "handoff-at": (MOVE_PLUGIN, "context_tokens")}
 
 
@@ -159,22 +160,27 @@ def install(
 def apply_settings(
     home: Path, claude: Path, before: Mapping[str, Any], after: Mapping[str, Any], run: Run,
 ) -> list[str]:
-    """Bring a changed setting into an installed handoff. Returns what was done. A window that the user has set in
-    Claude Code since then stays."""
+    """Bring a changed setting into an installed handoff. Returns what was done, and with LEFT_ALONE in front what was
+    not: a window or a plugin that the user has set up without notostack."""
     entry, done = _entry(read_manifest(home)), []
-    if entry is None:
-        return done
     changed = [name for name in (WINDOW_SETTING, *PLUGIN_SETTINGS) if before[name] != after[name]]
-    for owned in entry.json_keys if WINDOW_SETTING in changed else ():
-        path = Path(owned.path)
-        if path.exists() and parse_object(path.read_bytes().decode("utf-8")).get(owned.key) == before[WINDOW_SETTING]:
-            set_json_key_in_file(path, owned.key, after[WINDOW_SETTING])
-            done.append(f"{owned.key} in {path}")
-    for name in PLUGINS if str(home / DIRNAME) in entry.files_touched else ():
+    if entry is None:
+        return [f"{LEFT_ALONE}{name} waits until you install the idle handoff: notostack install --only {DIRNAME}"
+                for name in changed]
+    if WINDOW_SETTING in changed:
+        path = claude / SETTINGS_FILENAME
+        if entry.json_keys and _settings(claude).get(WINDOW_KEY) == before[WINDOW_SETTING]:
+            set_json_key_in_file(path, WINDOW_KEY, after[WINDOW_SETTING])
+            done.append(f"{WINDOW_KEY} in {path}")
+        else:
+            done.append(f"{LEFT_ALONE}{WINDOW_KEY} in {path} is your own; change it there")
+    for name in PLUGINS:
         options = _options(name, after, changed)
-        if options and not _is_elsewhere(name, _settings(claude), claude):
+        if options and str(home / DIRNAME) in entry.files_touched and not _is_elsewhere(name, _settings(claude), claude):
             run([_claude(), "plugin", "install", f"{name}@{MARKETPLACE}", *options])
             done.append(f"the options of {name} (restart open Claude Code sessions)")
+        elif options:
+            done.append(f"{LEFT_ALONE}{name} is your own copy; change it there: /plugin configure {name}")
     return done
 
 

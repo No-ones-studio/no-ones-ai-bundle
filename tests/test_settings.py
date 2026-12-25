@@ -203,8 +203,18 @@ class ApplyTests(SettingsSandbox):
     def test_a_window_the_user_changed_in_claude_code_stays(self):
         self.install("--only", "handoff", "--accept-license", "auto-handoff")
         self.settings.write_text(json.dumps({handoff.WINDOW_KEY: 500000}), encoding="utf-8")
-        self.run_cli("settings", "compact-at", "200000")
+        out = self.run_cli("settings", "compact-at", "200000")[1]
         self.assertEqual(json.loads(self.settings.read_text())[handoff.WINDOW_KEY], 500000)
+        self.assertIn("not changed: autoCompactWindow", out)
+
+    def test_a_plugin_of_the_users_own_is_left_alone_and_that_is_said(self):
+        self.settings.write_text(json.dumps({"enabledPlugins": {"auto-handoff@mine": True}}), encoding="utf-8")
+        self.assertIn("waits until you install", self.run_cli("settings", "idle-minutes", "45")[1])
+        self.install("--only", "handoff", "--accept-license", "auto-handoff")
+        self.calls.clear()
+        out = self.run_cli("settings", "idle-minutes", "40")[1]
+        self.assertIn("not changed: auto-handoff is your own copy", out)
+        self.assertEqual(self.calls, [])
 
     @OFFERS_GATEWAY
     def test_the_agents_files_follow(self):

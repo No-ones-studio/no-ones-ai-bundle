@@ -194,6 +194,10 @@ def apply(ctx: "Context", before: Mapping[str, Any]) -> list[str]:
     return done
 
 
+def shown(line: str) -> str:
+    return line if line.startswith(handoff.LEFT_ALONE) else f"applied: {line}"
+
+
 def change(ctx: "Context", changes: Mapping[str, Any]) -> list[str]:
     """Save the changes (None: back to the default) and put them into effect. Returns what was done."""
     before = read(ctx.home())
@@ -253,7 +257,7 @@ def run(args: argparse.Namespace, ctx: "Context") -> int:
         for warning in warnings(home) if lines else ():
             print(f"warning: {warning}", file=sys.stderr)
         for line in apply(ctx, before) if lines else ():
-            print(f"applied: {line}")
+            print(shown(line))
     except HANDLED_ERRORS as exc:
         print(f"error: {exc}", file=sys.stderr)
         return FAILURE_EXIT_CODE
