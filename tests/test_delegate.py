@@ -393,6 +393,10 @@ class SeparateHermesTests(DelegateSandbox):
 
 
 class RunTests(unittest.TestCase):
+    def test_a_task_too_long_for_an_argument_is_a_failed_attempt(self):
+        with self.assertRaisesRegex(AdapterError, "git cannot be started"):
+            delegate._run(["git", "\u0633" * 2_000_000], Path("."), os.environ, 10)
+
     def test_a_missing_program_is_named(self):
         with self.assertRaisesRegex(AdapterError, "not found on PATH"):
             delegate._run(["notostack-no-such-program"], Path.cwd(), os.environ, 5)

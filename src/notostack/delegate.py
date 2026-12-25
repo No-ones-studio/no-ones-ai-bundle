@@ -173,10 +173,13 @@ def _run(command: Sequence[str], cwd: Path, env: Mapping[str, str], timeout: flo
     executable = shutil.which(command[0])
     if executable is None:
         raise AdapterError(f"{command[0]} not found on PATH")
-    process = subprocess.Popen(
-        [executable, *command[1:]], cwd=cwd, env=dict(env), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", start_new_session=os.name != "nt",
-    )
+    try:
+        process = subprocess.Popen(
+            [executable, *command[1:]], cwd=cwd, env=dict(env), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", start_new_session=os.name != "nt",
+        )
+    except (OSError, ValueError) as exc:  # such as a task too long for one argument: the limit counts bytes
+        raise AdapterError(f"{command[0]} cannot be started: {exc}") from None
     try:
         out, err = process.communicate(stdin, timeout=timeout)
     except subprocess.TimeoutExpired:
