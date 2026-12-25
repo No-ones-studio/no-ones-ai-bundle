@@ -8,12 +8,15 @@ changes: applying the patch is the caller's step. An agent that was itself start
 import argparse
 import json
 import os
+import re
 import secrets
 import shlex
 import shutil
 import signal
 import subprocess
 import sys
+import tempfile
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -56,6 +59,16 @@ WRITE_RULE = (
 )
 NO_SHELL_RULE = " You have no shell, so write no script to check your work."
 NO_CHANGE = "no files were changed: the report may only describe the work, so do not take it as done"
+# Newer Hermes versions hand each run to a background process of their home, which keeps the environment that the first
+# run gave it. So the limits set here reach it only in a home of its own.
+LAST_SINGLE_PROCESS_HERMES = (0, 19)
+HERMES_PID_FILE = "gateway.pid"
+HERMES_PROBE_TIMEOUT_SECONDS = 60
+HERMES_PYTHON = """import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from pm.environments import committed_venv, venv_python
+print(venv_python(committed_venv(Path(sys.argv[1]))))"""
 
 
 class DelegateError(Exception):
@@ -188,6 +201,82 @@ def _hermes_usage(path: Path) -> tuple[str, int, int, bool]:
         return "unknown", 0, 0, False
 
 
+def _stop_background_hermes(home: Path, may_be_starting: bool) -> None:
+    """Stop the process that Hermes left running for this home."""
+    end = time.monotonic() + (STOP_WAIT_SECONDS if may_be_starting and (home / "logs").is_dir() else 0)
+    while True:
+        try:
+            data = json.loads((home / HERMES_PID_FILE).read_text(encoding="utf-8"))
+            pid = int(data["pid"])
+            break
+        except (OSError, ValueError, TypeError, KeyError):
+            if time.monotonic() >= end:
+                return
+            time.sleep(0.2)
+    if pid <= 1:
+        return
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)  # it stops the commands it started, which run in groups of their own
+        end = time.monotonic() + STOP_WAIT_SECONDS
+        while time.monotonic() < end:
+            time.sleep(0.1)
+            os.kill(pid, 0)
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass  # it has ended
+
+
+def _probe(*command: str) -> str:
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=HERMES_PROBE_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise DelegateError(f"cannot ask Hermes about its installation: {type(exc).__name__}") from None
+    return done.stdout if done.returncode == 0 else ""
+
+
+def _separate_hermes() -> list[str] | None:
+    """The command that runs Hermes in a home of its own, or None for a version that has no background process.
+
+    It is Hermes's own start command on the environment that Hermes prepared: its launcher would make a new one."""
+    hermes = shutil.which("hermes") or "hermes"
+    about = _probe(hermes, "--version")
+    version = re.search(r"Hermes Agent v(\d+)\.(\d+)", about)
+    if version and (int(version[1]), int(version[2])) <= LAST_SINGLE_PROCESS_HERMES:
+        return None
+    root = re.search(r"^Install directory: (.+)$", about, re.MULTILINE)
+    try:
+        start = json.loads(_probe(hermes, "--print-runtime-command"))
+        python = _probe(start[0], "-I", "-c", HERMES_PYTHON, root[1].strip()).strip()
+        if Path(python).is_file():
+            return [python, *start[1:]]
+    except (ValueError, TypeError, LookupError):
+        pass
+    raise DelegateError("this Hermes version cannot be kept inside the temporary copy, so it was not started")
+
+
+def _run_separately(command: list[str], cwd: Path, env: dict[str, str], timeout: float) -> tuple[int, str, str]:
+    """Run Hermes in a home with the gateway plugin and none of the user's settings, memory or accounts."""
+    home, is_done = Path(tempfile.mkdtemp(prefix="notostack-")), False
+    try:
+        shutil.copytree(AGENTS[HERMES].root() / HERMES_PLUGIN, home / HERMES_PLUGIN,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        state = home / "state"
+        state.mkdir()
+        result = _run(command, cwd, {**env, "HERMES_HOME": str(home), "HERMES_INSTALL_STATE_DIR": str(state),
+                                     "HERMES_DISABLE_LAZY_INSTALLS": "1"}, timeout)
+        is_done = True
+        return result
+    except AdapterError as exc:
+        raise AdapterError(str(exc).replace(command[0], "hermes")) from None
+    finally:
+        _stop_background_hermes(home, not is_done)
+        shutil.rmtree(home, ignore_errors=True)
+
+
 def ask_hermes(
     task: str, cwd: Path, project: Path, usage: Path, tools: str, model: str | None, routed: Model | None,
     timeout: float,
@@ -197,7 +286,16 @@ def ask_hermes(
     env = {**os.environ, RUNNING_ENV: "1", PROJECT_ENV: str(project), "HERMES_WRITE_SAFE_ROOT": str(cwd)}
     if "terminal" not in tools:  # else Hermes keeps asking for a check script that it cannot run
         env["HERMES_VERIFY_ON_STOP"] = "0"
-    code, out, err = _run(["hermes", *chosen, "-t", tools, "--usage-file", str(usage), "-z", task], cwd, env, timeout)
+    options = [*chosen, "-t", tools, "--usage-file", str(usage), "-z", task]
+    separate = _separate_hermes()
+    if separate is None:
+        code, out, err = _run(["hermes", *options], cwd, env, timeout)
+    elif routed is None:
+        raise DelegateError(
+            "this Hermes version can be kept inside the temporary copy only on the notostack gateway: run "
+            "`notostack install --only agent-models`, start the gateway, and check `notostack gateway status`")
+    else:
+        code, out, err = _run_separately([*separate, *options], cwd, env, timeout)
     if code or not out.strip() or _hermes_usage(usage)[3]:  # Hermes exits 0 even when its model never answered
         raise AdapterError(f"hermes exit {code}: {_snippet(err or out)}")
     return out.strip()
