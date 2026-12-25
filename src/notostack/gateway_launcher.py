@@ -21,6 +21,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import socket
 import sys
 import time
@@ -45,6 +46,11 @@ FREE_FIRST, LOCAL_FIRST, FREE_ONLY, LOCAL_ONLY = ORDERS = ("free-first", "local-
 REST_SECONDS = (300, 1800, 7200, 21600)
 RATE_LIMIT_REST_SECONDS = 60
 RATE_LIMITED = 429
+LONGEST_LIMIT_SECONDS = 86400
+# Where providers say in the text of an error when a day's limit ends: Gemini in seconds, OpenRouter as a time in ms.
+RETRY_DELAY = re.compile(r"retryDelay\W+(\d+)")
+RESET_TIME = re.compile(r"X-RateLimit-Reset\W+(\d{13})\b")
+SHARED_LIMIT = "free-models-per-day"  # OpenRouter: one limit for all its free models
 # The request itself may be at fault (too long, a field this model does not know): try the next model, rest none.
 REQUEST_FAULTS = frozenset({400, 413, 422})
 CLIENT_GONE = 499  # LiteLLM's status when the agent closed the connection: no model is at fault
@@ -125,8 +131,9 @@ class Rotation:
     def rests(self, model_id):
         return self._retry_at(model_id) > self._clock()
 
-    def note(self, model_id, status, retry_after=None):
-        """Remember how a model answered. ``status`` None: it did not answer in time."""
+    def note(self, model_id, status, retry_after=None, is_shared=False):
+        """Remember how a model answered. ``status`` None: it did not answer in time. ``is_shared``: the limit it
+        reached is one for all free models of its provider."""
         entry = self._models.setdefault(model_id, {"served": 0, "failures": 0, "retry_at": 0, "error": None})
         if status is not None and status < 400:
             entry.update(served=entry["served"] + 1, failures=0, retry_at=0, error=None)
@@ -140,9 +147,13 @@ class Rotation:
                 # Without a hint: a minute, and then as long as after other failures, since it may be the day's limit.
                 hint = retry_after or (self._rests[min(entry["failures"], len(self._rests)) - 1] if entry["failures"]
                                        else RATE_LIMIT_REST_SECONDS)
-                rest = min(hint, self._rests[-1])
+                rest = min(hint, LONGEST_LIMIT_SECONDS)
             entry.update(failures=entry["failures"] + 1, retry_at=self._clock() + rest,
                          error=f"HTTP {status}" if status else "no answer in time")
+            for other in self._ids if is_shared else ():
+                if other != model_id and self._provider(other) == self._provider(model_id):
+                    same = self._models.setdefault(other, {"served": 0, "failures": 0, "retry_at": 0, "error": None})
+                    same.update(retry_at=max(same["retry_at"], entry["retry_at"]), error=entry["error"])
         self._save()
 
     def _save(self):
@@ -295,12 +306,14 @@ class Guard:
                               None if model_id in self._local_ids else self._whole)
             self._rotation.take(talk, model_id)
             await attempt.run()
-            self._rotation.note(model_id, attempt.status, attempt.retry_after())
+            self._rotation.note(model_id, attempt.status, attempt.retry_after(), attempt.is_shared_limit())
             if attempt.is_passed:
                 return
             if attempt.status == CLIENT_GONE:
                 first = attempt
                 break
+            if attempt.is_shared_limit():  # the provider's other models would refuse too
+                order[place + 1:] = sorted(order[place + 1:], key=self._rotation.rests)
             print(f"{model_id} failed (HTTP {attempt.status}); trying the next model", file=sys.stderr)
             first = first or attempt
         for message in first.held if first and first.held else ():
@@ -371,7 +384,16 @@ class Attempt:
 
     def retry_after(self):
         value = next((value for name, value in self._headers if name.lower() == b"retry-after"), b"")
-        return int(value) if value.isdigit() else None
+        said, delay, reset = [int(value)] if value.isdigit() else [], *(p.search(self._error()) for p in (RETRY_DELAY, RESET_TIME))
+        said += [int(delay[1])] if delay else []
+        said += [int(int(reset[1]) / 1000 - time.time())] if reset else []
+        return max((seconds for seconds in said if seconds > 0), default=None)
+
+    def is_shared_limit(self):
+        return self.status == RATE_LIMITED and SHARED_LIMIT in self._error()
+
+    def _error(self):
+        return b"".join(message.get("body", b"") for message in self.held).decode("utf-8", "replace")
 
     async def run(self):
         if self._seconds is None:

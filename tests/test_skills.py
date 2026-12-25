@@ -233,6 +233,31 @@ class HermesDefaultTests(ItemSandbox):
         self.uninstall()
         self.assertEqual((self.config["delegation.backend"], self.steps), ("model_map", []))
 
+    def test_hermes_no_longer_shortens_a_conversation_in_the_background(self):
+        key, get = agent_models.SHORTENING_KEY, self.hermes_config
+
+        def with_its_default(action, name, value=None):
+            return self.config.get(key, "true") if (action, name) == ("get", key) else get(action, name, value)
+
+        with mock.patch("notostack.agent_models._hermes", with_its_default):
+            self.assertIn(f"+{key}: false", self.install(*self.ONLY))
+            self.assertEqual(self.config[key], "false")
+            self.config[key] = "true"
+            saved = self.home / agent_models.DEFAULT_FILENAME
+            saved.write_text(json.dumps({"set": "notostack-auto", "before": self.STOCK}), encoding="utf-8")
+            self.assertIn("close every open Hermes window", self.install(*self.ONLY), "an older install, only this changed")
+            self.assertEqual(self.config[key], "false")
+            self.assertIn("nothing to change", self.install(*self.ONLY))
+            self.config[key] = "true"  # by the user
+            self.assertIn("nothing to change", self.install(*self.ONLY))
+            self.config[key] = "false"
+            self.uninstall()
+            self.assertEqual(self.config, self.STOCK)
+            self.config |= {key: "false"}  # by the user, before the install
+            self.install(*self.ONLY)
+            self.uninstall()
+            self.assertEqual(self.config, {**self.STOCK, key: "false"})
+
     def test_a_provider_the_user_chose_stays(self):
         for config in ({"model.provider": "openrouter"}, {"model.provider": "notostack", "model.default": "big"}):
             self.config = dict(config)

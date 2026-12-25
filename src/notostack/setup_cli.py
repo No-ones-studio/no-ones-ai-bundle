@@ -529,7 +529,7 @@ def _apply(
     for item in items:
         item.apply()
         print(f"applied: {item.label}")
-    if _has_hermes_plugin(items):
+    if _changes_hermes(items):
         print(agent_models.reload_hermes())
     installers = {GATEWAY_ITEM: _install_gateway, HANDOFF_ITEM: _install_handoff, CCUSAGE_ITEM: _install_ccusage,
                   OBSERVER_ITEM: _install_observer, **{
@@ -538,8 +538,8 @@ def _apply(
     return any([bool(items), *[installers[name](ctx, accepted, interactive) for name in optional]])
 
 
-def _has_hermes_plugin(items: Sequence[Item]) -> bool:
-    return any(item.label == f"{MODELS_ITEM} ({AGENTS[HERMES].label})" for item in items)
+def _changes_hermes(items: Sequence[Item]) -> bool:
+    return any(item.label.startswith(f"{MODELS_ITEM} ({AGENTS[HERMES].label}") for item in items)
 
 
 def refresh_agent_models(ctx: "Context") -> list[str]:
@@ -550,7 +550,7 @@ def refresh_agent_models(ctx: "Context") -> list[str]:
     items = [item for item in _plan_agent_models(home, ctx.claude_dir(), (), manifest) if item.before != item.after]
     for item in items:
         item.apply()
-    return [*(item.label for item in items), *([agent_models.reload_hermes()] if _has_hermes_plugin(items) else [])]
+    return [*(item.label for item in items), *([agent_models.reload_hermes()] if _changes_hermes(items) else [])]
 
 
 def _choose_settings(ctx: "Context", args: argparse.Namespace, wanted: frozenset[str], asks: bool) -> None:

@@ -50,6 +50,7 @@ DEFAULT_FILENAME = "hermes-default.json"
 DEFAULT_KEYS = ("model.provider", "model.default", "model.base_url")
 BACKEND_KEY, NO_BACKEND = "delegation.backend", "default"  # Hermes 0.22.5 and newer has it, an older one prints nothing
 SUBAGENT_KEYS = ("delegation.provider", "delegation.model")  # unset: a subagent runs on the model of its parent
+SHORTENING_KEY = "compression.prepare_ahead"  # Hermes 1.1.1 ends its turn when a request outgrows the model meanwhile
 NO_PROVIDER = (None, "auto")  # what Hermes has until its user picks one
 HERMES_TIMEOUT_SECONDS = 120
 
@@ -183,14 +184,28 @@ version: 1.0.0
 description: Local and free models through the notostack gateway"""
 
 
+FINAL_CHECK = """[notostack] Before you end, check your work once:
+1. Read the task again, and the file it points to (a SPEC, an issue). Look that every file it names exists in the project folder.
+2. In the project folder, run every command it names, and all tests.
+3. For each rule that refuses or limits something, try a normal, an edge and a wrong input.
+Repair what is missing or wrong. Then give your final answer again, in full."""
+OUTSIDE_PROJECT = """These files are outside the project folder {root}. Unless the user asked for that place, move them into it:
+{files}"""
+
+
 def hermes_choice(home: Path) -> str:
     return f'''# Lets Hermes's agent choose a model for each subagent. The list is from: notostack models --check
+# It also asks a model of the gateway to check its work once before it ends (`notostack settings final-check`).
 import json
+import os
 
 from agent.delegation_provider import DelegationProvider
 
 FOUND = {_text(str(home / FOUND_FILENAME))}
 SHOWN = 10
+IS_CHECKED = {read(home)["final-check"]}
+CHECK = {_text(FINAL_CHECK)}
+OUTSIDE = {_text(OUTSIDE_PROJECT)}
 
 
 def found():
@@ -232,8 +247,29 @@ class Choice(DelegationProvider):
         return {{"provider": "{PROVIDER}", "model": model, "label": chosen or "any"}}
 
 
+def project():
+    try:
+        from agent.runtime_cwd import scoped_session_cwd
+        return os.path.realpath(scoped_session_cwd() or "") if scoped_session_cwd() else ""
+    except Exception:
+        return ""
+
+
+def check(model="", attempt=0, changed_paths=(), **_):
+    if attempt or not (model or "").startswith("{PROVIDER}-"):
+        return None
+    root, text = project(), CHECK
+    outside = [path for path in changed_paths or () if root and os.path.isabs(path) and os.path.exists(path)
+               and not os.path.realpath(path).startswith(root + os.sep)]
+    if outside:
+        text += "\\n\\n" + OUTSIDE.format(root=root, files="\\n".join(f"- {{path}}" for path in outside))
+    return {{"action": "continue", "message": text}}
+
+
 def register(ctx):
-    ctx.register_delegation_provider(Choice())'''
+    ctx.register_delegation_provider(Choice())
+    if IS_CHECKED:
+        ctx.register_hook("pre_verify", check)'''
 
 
 HERMES_CHOICE_MANIFEST = f"""name: {PROVIDER}
@@ -311,17 +347,17 @@ def _run_hermes(*args: str) -> str | None:
 
 
 def reload_hermes() -> str:
-    """After its files changed. Hermes 1.x serves all windows from one background process that keeps the old plugin for
-    ten minutes after the last window; it is stopped when nobody uses it. Returns what was done, or what is left to do."""
+    """After its files or settings changed. Hermes 1.x serves all windows from one background process that keeps the old
+    ones for ten minutes after the last window; it is stopped when nobody uses it. Returns what was done, or what is left to do."""
     try:
         service = _run_hermes("gateway", "service-status")
         if service is not None and json.loads(service).get("installed"):
-            return "run `hermes gateway restart`: until then Hermes uses the old plugin"
+            return "run `hermes gateway restart`: until then Hermes works as before"
         if service is not None and _run_hermes("gateway", "stop") is not None:  # refuses while a session works
-            return "Hermes loads the new plugin at its next start; its idle background process was stopped if there was one"
+            return "Hermes loads the change at its next start; its idle background process was stopped if there was one"
     except (AgentModelsError, ValueError, AttributeError):
         pass
-    return "close every open Hermes window and start Hermes again: until then it may run the old plugin"
+    return "close every open Hermes window and start Hermes again: until then it may work as before"
 
 
 def _set(key: str, value: str | None) -> None:
@@ -331,7 +367,7 @@ def _set(key: str, value: str | None) -> None:
 
 
 def _current() -> dict[str, str | None]:
-    return {key: _hermes("get", key) or None for key in (*DEFAULT_KEYS, *SUBAGENT_KEYS, BACKEND_KEY)}
+    return {key: _hermes("get", key) or None for key in (*DEFAULT_KEYS, *SUBAGENT_KEYS, BACKEND_KEY, SHORTENING_KEY)}
 
 
 def _saved_default(home: Path) -> dict | None:
@@ -343,8 +379,10 @@ def plan_default(home: Path, catalog: Sequence[Model]) -> tuple[dict[str, str | 
     """Hermes's default model settings before and after, or None when its user has chosen a provider or a model."""
     before, saved, settings = _current(), _saved_default(home), read(home)
     wanted = {"model.provider": PROVIDER, "model.default": gateway_models(catalog, settings)[0].id, "model.base_url": None,
-              BACKEND_KEY: before[BACKEND_KEY]}
+              BACKEND_KEY: before[BACKEND_KEY], SHORTENING_KEY: before[SHORTENING_KEY]}
     is_ours = saved is not None and before["model.provider"] == PROVIDER and before["model.default"] == saved["set"]
+    if before[SHORTENING_KEY] == "true" and not (is_ours and SHORTENING_KEY in saved["before"]):  # not switched on again
+        wanted[SHORTENING_KEY] = "false"
     helper, subagents = helper_model(catalog, settings["helpers"]), [before[key] for key in SUBAGENT_KEYS]
     if helper and subagents in ([None, None], [PROVIDER, HELPER_MODEL]):
         wanted |= {"delegation.provider": PROVIDER, "delegation.model": helper.id}
@@ -364,7 +402,7 @@ def set_default(home: Path, catalog: Sequence[Model]) -> None:
     saved = _saved_default(home)
     kept = {**before, **saved["before"]} if saved and before["model.provider"] == PROVIDER else before
     atomic_write_text(home / DEFAULT_FILENAME, json.dumps({"set": after["model.default"], "before": kept}, indent=2) + "\n")
-    for key in ("model.provider", "model.default", *SUBAGENT_KEYS):
+    for key in ("model.provider", "model.default", *SUBAGENT_KEYS, SHORTENING_KEY):
         if before[key] != after[key]:
             _set(key, after[key])
     if after[BACKEND_KEY] != before[BACKEND_KEY]:
@@ -395,6 +433,8 @@ def restore_default(home: Path) -> list[str]:
                 _set(key, saved["before"][key])
             if _hermes("get", BACKEND_KEY) == PROVIDER:
                 _set_choice(False)
+            if saved["before"].get(SHORTENING_KEY) == "true" and _hermes("get", SHORTENING_KEY) == "false":
+                _set(SHORTENING_KEY, None)
             if [_hermes("get", key) for key in SUBAGENT_KEYS] == [PROVIDER, HELPER_MODEL]:
                 for key in SUBAGENT_KEYS:
                     _set(key, None)

@@ -16,6 +16,10 @@
 - Work is spread over the providers: a conversation keeps its model, and tasks that run side by side get different providers. The best models of the last check come first.
 - Hermes's agent picks a model for each subagent (`run_on` in `delegate_task`, Hermes 0.22.5 or newer) from the list with test results. If that model fails, another one steps in.
 - An answer of a free model that does not end is cut after 5 minutes, and the model rests.
+- A model whose daily limit is used up rests until the time its provider gives, and OpenRouter's shared daily limit rests all its free models. Before, each was asked again many times a day.
+- `install` turns off Hermes's shortening of a conversation in the background (`compression.prepare_ahead`) when it sets Hermes's default model; `uninstall` turns it on again. With Hermes 1.1.1 and a model with a 64k window, a run could end in the middle of its work with "Context compression is already running". Hermes still shortens a long conversation, but waits for it.
+- Before a free or local model ends its work in Hermes, it is asked once to read the task again, to run its commands and tests, and to move files that it saved outside the project folder. Free models forgot a file or saved one in the wrong folder in several test runs. Turn it off with `notostack settings final-check off`.
+- `notostack delegate` takes files that are new to git into the copy when the task names them or their folder, and tells both agents which ones are missing. Before, a review of new code found nothing to review.
 - The notes for Claude Code and Hermes say to work on a separate part while another agent has a task.
 - `notostack models` says why a model did not pass (busy, no answer, HTTP 404), a model that never stops cannot hold up the check, and models under 8 billion parameters are used last.
 - `notostack keys` adds several models per provider when its list names them.
@@ -25,7 +29,7 @@
 - New install items `ponytail` and `caveman` for Claude Code and Hermes, and `handoff-skill` for Hermes. Each is pinned to a commit and asks for its license. A plugin that is installed but switched off is switched on.
 - The menu preselects these, `cooperate` and `agent-models` when the agents and the gateway are there. A plain `--yes` still adds none of them.
 - The gateway starts at the end of an install and by itself after a reboot, when Codex CLI, Hermes or a handed-over task needs it. It stays stopped after `notostack gateway stop`.
-- After a change of its files, `install` stops an idle background process of Hermes, which would keep the old plugin for ten minutes.
+- After a change of its files or settings, `install` stops an idle background process of Hermes, which would keep the old ones for ten minutes.
 - Hermes is told the context window of each gateway model. Before, using it in a folder that is not listed for free models could make it take the window of a small local model for `notostack-free`, everywhere.
 - `notostack gateway start` without `--profile` uses the profile and port of the last start.
 - `notostack delegate --to hermes` takes a free model first in projects listed for them, and a local one next.

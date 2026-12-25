@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 FAILURE_EXIT_CODE = 1
 USAGE_EXIT_CODE = 2
-AGENT_SETTINGS = ("lead", "helpers", "agent-picks-model", "skip-models", "local-model", "local-context", "gateway-port")
+AGENT_SETTINGS = ("lead", "helpers", "agent-picks-model", "final-check", "skip-models", "local-model", "local-context", "gateway-port")
 
 
 def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:

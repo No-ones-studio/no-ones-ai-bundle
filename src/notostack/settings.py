@@ -58,6 +58,9 @@ SETTINGS = (
     Setting("agent-picks-model", MODELS, SWITCH, True, "Hermes picks a model for each subagent",
             "Its agent sees the list of `notostack models` with the test results. Off: every subagent follows `helpers`. "
             "Needs Hermes 0.22.5 or newer."),
+    Setting("final-check", MODELS, SWITCH, True, "Hermes checks its work once before it ends",
+            "After a change of files, a model of the gateway is asked to read the task again and to run its commands and "
+            "tests. One more step for each task. Works while agent-picks-model is on."),
     Setting("spread", MODELS, SWITCH, True, "Spread tasks over the free providers",
             "Tasks that run side by side go to different providers, so each limit lasts longer. Off: always the best "
             "model that works.", is_advanced=True),

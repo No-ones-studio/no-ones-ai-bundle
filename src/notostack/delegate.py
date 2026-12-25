@@ -1,7 +1,7 @@
 """`notostack delegate`: one agent hands one task to the other, Claude Code or Hermes.
 
 The other agent works in a throwaway git worktree that holds the project's tracked files as they are now, uncommitted
-changes included. The caller gets its report and, with ``--write``, a patch file. Nothing in the project
+changes included, and the files new to git that the task names. The caller gets its report and, with ``--write``, a patch file. Nothing in the project
 changes: applying the patch is the caller's step. An agent that was itself started here cannot hand work on.
 """
 
@@ -63,6 +63,8 @@ WRITE_RULE = (
     "scripts behind."
 )
 NO_SHELL_RULE = " You have no shell, so write no script to check your work."
+MISSING = "\n\nThese files of the project are new and not in your copy. If you need one, say so and do not look for it: {names}"
+MAX_MISSING_NAMES = 20
 NO_CHANGE = "no files were changed: the report may only describe the work, so do not take it as done"
 # Newer Hermes versions hand each run to a background process of their home, which keeps the environment that the first
 # run gave it. So the limits set here reach it only in a home of its own.
@@ -84,7 +86,7 @@ class DelegateError(Exception):
 class Snapshot:
     root: Path  # the project's repository
     commit: str
-    untracked: int
+    missing: tuple[str, ...]  # files new to git that are not in the commit
 
 
 @dataclass(frozen=True)
@@ -97,12 +99,13 @@ class Report:
     files: tuple[str, ...]
 
 
-def _git(cwd: Path, *args: str) -> bytes:
+def _git(cwd: Path, *args: str, index: Path | None = None) -> bytes:
     # No hooks: a checkout in the temporary copy must not start the project's own scripts.
     call = ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "user.name=notostack", "-c",
             "user.email=notostack@localhost", "-C", str(cwd), *args]
     try:
-        done = subprocess.run(call, capture_output=True, stdin=subprocess.DEVNULL)
+        done = subprocess.run(call, capture_output=True, stdin=subprocess.DEVNULL,
+                              env={**os.environ, "GIT_INDEX_FILE": str(index)} if index else None)
     except OSError as exc:
         raise DelegateError(f"cannot run git: {type(exc).__name__}") from None
     if done.returncode != 0:
@@ -110,8 +113,23 @@ def _git(cwd: Path, *args: str) -> bytes:
     return done.stdout
 
 
-def take_snapshot(project: Path) -> Snapshot:
-    """The tracked files as they are now, as a commit no branch points to. The project is not touched."""
+def _is_named(path: str, starts: Sequence[str], task: str) -> bool:
+    """Whether the task names this file, its folder (`src/` or in quotes), or a file beside it in a folder. A hidden
+    file such as .env has to be named itself: what goes into the copy can reach a provider."""
+    def has(name: str, end: str) -> bool:
+        return any(re.search(rf"(?<![\w/.-]){re.escape(start + name)}{end}", task) for start in starts)
+
+    if has(path, r"(?![\w/-]|\.\w)"):
+        return True
+    folders = path.split("/")[:-1]
+    if any(part.startswith(".") for part in path.split("/")):
+        return False
+    return any(has("/".join(folders[:depth]), r"(?:/[\w.+-]*(?![\w/.+-])|(?=[`'\"]))") for depth in range(1, len(folders) + 1))
+
+
+def take_snapshot(project: Path, task: str = "") -> Snapshot:
+    """The tracked files as they are now and the new ones that the task names, as a commit no branch points to. The
+    project is not touched."""
     try:
         root = Path(os.fsdecode(_git(project, "rev-parse", "--show-toplevel").rstrip(b"\n")))
         head = _git(root, "rev-parse", "--verify", "HEAD").decode().strip()
@@ -119,7 +137,25 @@ def take_snapshot(project: Path) -> Snapshot:
         raise DelegateError(f"this needs a git repository with at least one commit ({exc})") from None
     commit = _git(root, "stash", "create").decode().strip() or head
     untracked = [name for name in _git(root, "ls-files", "--others", "--exclude-standard", "-z").split(b"\0") if name]
-    return Snapshot(root, commit, len(untracked))
+    names = [os.fsdecode(name) for name in untracked]
+    inside = project.resolve().relative_to(root.resolve()).as_posix()
+    starts = ["", "./", f"{root.as_posix()}/"]
+    named = [name for name in names if _is_named(name, starts, task) or inside != "." and name.startswith(f"{inside}/")
+             and _is_named(name[len(inside) + 1:], starts[:2], task)]
+    if named:
+        commit = _with_files(root, commit, named)
+    return Snapshot(root, commit, tuple(name for name in names if name not in named))
+
+
+def _with_files(root: Path, commit: str, names: Sequence[str]) -> str:
+    """The commit with these files added, made in an index of its own."""
+    with tempfile.TemporaryDirectory() as directory:
+        index = Path(directory, "index")
+        _git(root, "read-tree", commit, index=index)
+        for start in range(0, len(names), 200):
+            _git(root, "--literal-pathspecs", "add", "--", *names[start:start + 200], index=index)
+        tree = _git(root, "write-tree", index=index).decode().strip()
+    return _git(root, "commit-tree", tree, "-p", commit, "-m", "notostack: for one task").decode().strip()
 
 
 def _kill(process: subprocess.Popen) -> None:
@@ -434,9 +470,11 @@ def delegate(
     home: Path, project: Path, peer: str, task: str, *, write: bool, shell: bool, model: str | None, timeout: float,
     clock: Callable[[], float],
 ) -> Report:
-    snapshot = take_snapshot(project)
-    if snapshot.untracked:
-        warn_stderr(f"{snapshot.untracked} untracked files are not in the copy the other agent sees (git add them)")
+    snapshot = take_snapshot(project, task)
+    missing = ", ".join([*snapshot.missing[:MAX_MISSING_NAMES], *(["..."] if len(snapshot.missing) > MAX_MISSING_NAMES else [])])
+    if missing:
+        warn_stderr(f"{len(snapshot.missing)} untracked files are not in the copy the other agent sees: {missing}. "
+                    "To include one, name it or its folder in the task")
     catalog = load_models(home)
     name = f"{int(clock())}-{secrets.token_hex(3)}"
     base = home / DIRNAME
@@ -444,6 +482,7 @@ def delegate(
     make_private_dir(base)
     worktree, usage = base / name, base / f"{name}.usage.json"
     asked = task + REPORT_REQUEST.format(rule=(WRITE_RULE if write else READ_RULE) + ("" if shell else NO_SHELL_RULE))
+    asked += MISSING.format(names=missing) if missing else ""
     log = RunLog(home, name, Agent(f"{HANDOVER}:{name}", peer, HANDOVER, _caller(peer), folder=str(project), model=model or ""), clock)
     log.note(PROMPT, task)
     failure: str | None = "it was stopped"
