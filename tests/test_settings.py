@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 
 from notostack import agent_models, free_models, gateway, handoff, settings, settings_cli
+from notostack.agents import AGENTS, HERMES
 from notostack.catalog import is_small, load_models
 from notostack.settings import DEFAULTS, SETTINGS, SettingsError
 from test_setup import OFFERS_GATEWAY, Sandbox
@@ -164,7 +165,7 @@ class InstallTests(SettingsSandbox):
         self.assertEqual((code, "NAME=VALUE" in err), (1, True))
 
     def test_a_computer_with_only_a_local_model_is_asked_about_it_first(self):
-        (self.root / ".hermes").mkdir()
+        AGENTS[HERMES].root().mkdir(parents=True)
         with mock.patch("notostack.settings_cli.local_models", lambda port: ["qwen:32b", "tiny"]):
             _, out, _ = self.run_cli("install", "--agent", "hermes", "--dry-run", tty=True)
             self.assertNotIn("serves local models", out, "a dry run asks nothing")
