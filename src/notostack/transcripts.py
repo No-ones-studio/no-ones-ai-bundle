@@ -76,7 +76,7 @@ def _count(value: Any) -> int:
     return int(value)
 
 
-def _counts(usage: Any) -> TokenCounts:
+def usage_counts(usage: Any) -> TokenCounts:
     if not isinstance(usage, dict):
         return TokenCounts()
     split = usage.get("cache_creation")
@@ -93,7 +93,7 @@ def _counts(usage: Any) -> TokenCounts:
     )
 
 
-def _model(message: dict[str, Any]) -> str:
+def model_name(message: dict[str, Any]) -> str:
     model = message.get("model")
     return model if isinstance(model, str) and model else UNKNOWN_MODEL
 
@@ -106,9 +106,9 @@ def _item(record: dict[str, Any], origin: str, tool_use_id: str | None) -> Item 
     key = (message_id, request_id) if isinstance(message_id, str) and isinstance(request_id, str) else None
     response = Response(
         origin=origin,
-        model=_model(message),
+        model=model_name(message),
         timestamp=parse_timestamp(record.get("timestamp")),
-        counts=_counts(message.get("usage")),
+        counts=usage_counts(message.get("usage")),
         tool_use_id=tool_use_id,
     )
     return key, response

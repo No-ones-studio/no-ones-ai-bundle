@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "name": "document-skills",
+  "title": "Document skills for Claude Code: Word, Excel, PowerPoint and PDF files",
+  "about": "Anthropic's own, from their public repository. Not needed when the skills of your claude.ai account are on. The four descriptions are part of every session.",
+  "version": "2026.12.4",
+  "license": "Apache-2.0",
+  "license_url": "https://github.com/anthropics/skills/blob/c82f95bc9d46711013adb11f692bcd915f559ce0/skills/pdf/LICENSE.txt",
+  "parts": [
+    {
+      "kind": "files",
+      "agent": "claude-code",
+      "repo": "anthropics/skills",
+      "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+      "copy": {
+        "skills/docx": "skills/docx",
+        "skills/xlsx": "skills/xlsx",
+        "skills/pptx": "skills/pptx",
+        "skills/pdf": "skills/pdf"
+      }
+    }
+  ]
+}

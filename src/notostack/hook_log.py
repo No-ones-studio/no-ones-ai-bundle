@@ -15,6 +15,7 @@ LOG_FILENAME = "hook_log.jsonl"
 ROTATED_FILENAME = LOG_FILENAME + ".1"
 MAX_LOG_BYTES = 5 * 1024 * 1024
 LOG_FILE_MODE = 0o600
+SORTED_FIELD = "sorted"  # only in the records of sorting.py, which are about messages and not about subagents
 LOCK_FILENAME = LOG_FILENAME + ".lock"
 LOCK_TIMEOUT_SECONDS = 1.0  # the hook holds up Claude Code, so it waits only briefly
 # ponytail: ceiling is one rotated file, so history is capped near 10 MB. Longer history needs a real log store.

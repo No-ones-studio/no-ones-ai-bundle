@@ -1,14 +1,12 @@
 """The settings: the file, the command, the screen, and what a change does to the installed pieces."""
 
-import io
 import json
 import threading
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 
-from notostack import agent_models, free_models, gateway, handoff, settings, settings_cli
+from notostack import agent_models, free_models, gateway, handoff, settings
 from notostack.agents import AGENTS, HERMES
 from notostack.catalog import is_small, load_models
 from notostack.settings import DEFAULTS, SETTINGS, SettingsError

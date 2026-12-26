@@ -138,7 +138,8 @@ def plan_removal(block: OwnedBlock) -> tuple[str, str | None]:
     return original, None if block.created_file and not updated else updated
 
 
-def _uninstall_block(block: OwnedBlock) -> None:
+def remove_owned(block: OwnedBlock) -> None:
+    """Take a block out of its file, and the file away when notostack created it and nothing else is in it."""
     path = Path(block.path)
     if not path.exists():
         return
@@ -203,7 +204,7 @@ def uninstall(home: Path) -> None:
 
     def change(manifest: Manifest) -> Manifest:
         for block in manifest.blocks:
-            _uninstall_block(block)
+            remove_owned(block)
         return replace(manifest, blocks=())
 
     update_manifest(home, change)

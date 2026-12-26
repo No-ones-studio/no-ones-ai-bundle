@@ -1,6 +1,7 @@
 """The public docs must match the code, the locks and the version."""
 
 import argparse
+import ast
 import importlib.util
 import re
 import shlex
@@ -37,13 +38,68 @@ def subparsers(parser):
     return {}
 
 
+def imports_at_the_top(path, names):
+    """The modules of notostack that a module needs to load."""
+    found, open_nodes = set(), [ast.parse(path.read_text(encoding="utf-8"))]
+    while open_nodes:
+        for node in ast.iter_child_nodes(open_nodes.pop()):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or isinstance(node, ast.If) and "TYPE_CHECKING" in ast.dump(node.test):
+                continue
+            if isinstance(node, ast.ImportFrom) and (node.module or "").partition(".")[0] == "notostack":
+                found |= {node.module.partition(".")[2]} if "." in node.module else {alias.name for alias in node.names}
+            open_nodes.append(node)
+    return found & names
+
+
+class ArchitectureTests(unittest.TestCase):
+    def setUp(self):
+        paths = {path.stem: path for path in (ROOT / "src" / "notostack").glob("*.py") if path.stem != "__init__"}
+        self.needs = {name: imports_at_the_top(path, set(paths)) for name, path in paths.items()}
+
+    def test_every_module_is_in_the_list(self):
+        text = read("docs/ARCHITECTURE.md")
+        self.assertEqual([name for name in self.needs if f"`{name}.py`" not in text and f"`{name}`" not in text], [])
+
+    def test_no_module_needs_itself(self):
+        left = dict(self.needs)
+        while ready := [name for name, needs in left.items() if not needs & set(left)]:
+            for name in ready:
+                del left[name]
+        self.assertEqual(left, {})
+
+
+GUIDES = ["README.md", *(f"docs/{name}.md" for name in ("INSTALL", "AGENTS", "MODELS", "SETTINGS", "ADDONS", "MEASURING", "STATUS"))]
+
+
+def anchors(text):
+    """The addresses that GitHub gives to the headings of a page."""
+    prose = re.sub(r"^```.*?^```", "", text, flags=re.S | re.M)
+    return {re.sub(r"[^\w\- ]", "", title.strip().lower()).replace(" ", "-") for title in re.findall(r"^#+ (.*)", prose, re.M)}
+
+
 class ReadmeTests(unittest.TestCase):
     def setUp(self):
         self.readme = read("README.md")
+        self.guides = "\n".join(map(read, GUIDES))
+
+    def test_readme_stays_short(self):
+        self.assertLess(len(self.readme.split()), 1200, "details belong in docs/")
+
+    def test_every_link_in_the_guides_leads_somewhere(self):
+        for name in GUIDES:
+            folder = (ROOT / name).parent
+            for link in re.findall(r"\]\(([^)\s]+)\)", read(name)):
+                if link.startswith(("http://", "https://")):
+                    continue
+                path, _, anchor = link.partition("#")
+                target = folder / path if path else ROOT / name
+                self.assertTrue(target.exists(), f"{name}: {link}")
+                if anchor:
+                    self.assertIn(anchor, anchors(target.read_text(encoding="utf-8")), f"{name}: {link}")
 
     def test_every_notostack_command_and_flag_exists(self):
         checked = 0
-        for line in code_lines(self.readme):
+        for line in code_lines(self.guides):
             command = line.split("#")[0].split("|")[-1].strip()
             if not command.startswith("notostack "):
                 continue
@@ -61,7 +117,7 @@ class ReadmeTests(unittest.TestCase):
 
     def test_install_script_flags_exist(self):
         script = read("install.sh")
-        for line in code_lines(self.readme):
+        for line in code_lines(self.guides):
             command = line.split("#")[0].strip()
             if command.startswith("sh install.sh"):
                 for flag in command.split()[2:]:
@@ -73,14 +129,16 @@ class ReadmeTests(unittest.TestCase):
         self.assertIn(f"git clone {url}.git", lines)
         self.assertIn(f"cd {url.rsplit('/', 1)[1]}", lines)
 
-    def test_status_block_is_at_the_top(self):
-        top = self.readme[: self.readme.index("\n## Install guide")]
-        self.assertIn(f"**Status: public beta ({__version__}).**", top)
-        for words in ("Proven", "CI only", "Not verified", "No saving on a whole bill has been measured, and none is claimed"):
-            self.assertIn(words, top)
+    def test_status_and_limits_are_stated(self):
+        status = read("docs/STATUS.md")
+        for text in (self.readme, status):
+            self.assertIn(f"**Status: public beta ({__version__}).**", text)
+            self.assertIn("No saving on a whole bill has been measured, and none is claimed", text)
+        for words in ("Proven", "CI only", "Not verified"):
+            self.assertIn(words, status)
 
     def test_no_claim_that_install_is_a_stub(self):
-        self.assertNotRegex(self.readme, r"`(un)?install`[^.]{0,40}\b(is|are) (a )?stubs?\b")
+        self.assertNotRegex(self.guides, r"`(un)?install`[^.]{0,40}\b(is|are) (a )?stubs?\b")
 
 
 class RepositoryMoveTests(unittest.TestCase):
@@ -105,7 +163,7 @@ class ChangelogTests(unittest.TestCase):
         if sections[0].startswith("Unreleased\n"):  # work after the release, until the owner picks its version
             sections = sections[1:]
         self.assertTrue(sections[0].startswith(f"v{__version__} "), sections[0][:20])
-        tagged = ("v0.1.", "v0.9.2 ", "v0.9.3 ", "v0.9.4 ", "v0.9.5 ", "v0.9.6 ", "v0.9.7 ", "v0.10.0 ", "v0.10.1 ", "v0.11.0 ", "v0.11.1 ", "v0.12.0 ")  # releases that have a git tag; every other older entry is an untagged milestone
+        tagged = ("v0.1.", "v0.9.2 ", "v0.9.3 ", "v0.9.4 ", "v0.9.5 ", "v0.9.6 ", "v0.9.7 ", "v0.10.0 ", "v0.10.1 ", "v0.11.0 ", "v0.11.1 ", "v0.12.0 ", "v0.13.0 ")  # releases that have a git tag; every other older entry is an untagged milestone
         older = [s for s in sections[1:] if not s.startswith(tagged)]
         self.assertGreaterEqual(len(older), 9)
         for section in older:

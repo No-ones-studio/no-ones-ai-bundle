@@ -1,0 +1,20 @@
+# The gateway of notostack in Docker. `notostack gateway start` and `stop` use this file; do not start it by hand, because
+# the container waits for its keys, which notostack takes from the keychain and never writes to a disk.
+services:
+  gateway:
+    image: ${NOTOSTACK_IMAGE:?use notostack gateway start}
+    build: .
+    platform: linux/amd64
+    user: ${NOTOSTACK_USER}
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+    tmpfs:
+      - /run/notostack:mode=1777
+      - /tmp:mode=1777
+    volumes:
+      - type: bind  # only which free models work, for `notostack models`
+        source: ${NOTOSTACK_STATE}
+        target: /state

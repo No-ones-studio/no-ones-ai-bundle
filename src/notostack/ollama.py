@@ -82,7 +82,7 @@ def checked(
         if wanted is not None and wanted > window:
             raise AdapterError(
                 f"models.json declares {wanted} context_tokens, but the real context window in Ollama is {window}; "
-                "set context_tokens to that, or make a variant with a larger num_ctx (README, Local models)",
+                "set context_tokens to that, or make a variant with a larger num_ctx (docs/MODELS.md, Local models)",
                 completion.headers if completion else None, completion,
             )
 
@@ -104,7 +104,7 @@ def checked(
             if window is None:
                 raise AdapterError(
                     "cannot confirm its context window, so the prompt may have been cut; make a variant with num_ctx "
-                    "(README, Local models)", completion.headers, completion,
+                    "(docs/MODELS.md, Local models)", completion.headers, completion,
                 )
             windows[model_id] = window
             refuse_if_wrong(model_id, window, completion)

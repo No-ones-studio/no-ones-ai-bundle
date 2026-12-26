@@ -14,7 +14,7 @@ from typing import Any
 
 from notostack.catalog import load_models
 from notostack.ccusage import AgentUsage, RunReport, agent_usage, run_report
-from notostack.hook_log import read_records
+from notostack.hook_log import SORTED_FIELD, read_records
 from notostack.ledger import LEDGER_FILENAME, Usage, load_ledger
 from notostack.prices import PriceTable, TokenCounts, load_prices, response_cost
 from notostack.transcripts import SUBAGENT, Response, parse_timestamp, scan_transcripts
@@ -234,7 +234,8 @@ def _ledger_rows(home: Path, since: float) -> tuple[tuple[LedgerRow, ...], tuple
 
 def _hook_decisions(home: Path, since: float, until: float) -> tuple[list[dict[str, Any]], HookLogStats]:
     records, skipped = read_records(home)
-    in_window = [item for item in records if _in_window(parse_timestamp(item.get("ts")), since, until)]
+    in_window = [item for item in records if _in_window(parse_timestamp(item.get("ts")), since, until)
+                 and SORTED_FIELD not in item]
     return in_window, HookLogStats(records=len(in_window), skipped_lines=skipped)
 
 

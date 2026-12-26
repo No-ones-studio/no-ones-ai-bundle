@@ -2,7 +2,7 @@
 
 The other agent works in a throwaway git worktree that holds the project's tracked files as they are now, uncommitted
 changes included, and the files new to git that the task names. The caller gets its report and, with ``--write``, a patch file. Nothing in the project
-changes: applying the patch is the caller's step. An agent that was itself started here cannot hand work on.
+changes, unless the caller asks for that with ``--apply``. An agent that was itself started here cannot hand work on.
 """
 
 import argparse
@@ -16,12 +16,16 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TextIO
 
-from notostack import gateway
+from notostack import gateway, handover
+from notostack.activity import HANDOVER, POLL_SECONDS, PROMPT, Agent, RunLog
 from notostack.adapters import AdapterError, Completion
 from notostack.agent_models import BLOCK_ID as GATEWAY_MODELS_BLOCK
 from notostack.agent_models import HERMES_PLUGIN, PROVIDER, gateway_models
@@ -36,7 +40,7 @@ from notostack.gateway_resume import resume
 from notostack.ledger import LEDGER_FILENAME, LedgerTooNew, load_ledger, record, remaining, warn_stderr
 from notostack.manifest import ManifestError, read_manifest
 from notostack.secretstore import SecretsError
-from notostack.settings import FREE_ONLY, LOCAL_FIRST, LOCAL_ONLY, SettingsError, read
+from notostack.settings import DEFAULTS, FREE_ONLY, LOCAL_FIRST, LOCAL_ONLY, SettingsError, read
 
 DIRNAME = "delegate"
 RUNNING_ENV = "NOTOSTACK_DELEGATED"
@@ -62,6 +66,15 @@ WRITE_RULE = (
 NO_SHELL_RULE = " You have no shell, so write no script to check your work."
 MISSING = "\n\nThese files of the project are new and not in your copy. If you need one, say so and do not look for it: {names}"
 MAX_MISSING_NAMES = 20
+MIN_RETRY_SECONDS = 60
+RETRY = """{task}
+
+# What is left to do
+
+You have done the task above in these files: {files}
+Now {failure}
+
+Find the cause and repair it. Change a test only when the test itself is wrong."""
 NO_CHANGE = "no files were changed: the report may only describe the work, so do not take it as done"
 # Newer Hermes versions hand each run to a background process of their home, which keeps the environment that the first
 # run gave it. So the limits set here reach it only in a home of its own.
@@ -132,7 +145,12 @@ def take_snapshot(project: Path, task: str = "") -> Snapshot:
         head = _git(root, "rev-parse", "--verify", "HEAD").decode().strip()
     except DelegateError as exc:
         raise DelegateError(f"this needs a git repository with at least one commit ({exc})") from None
-    commit = _git(root, "stash", "create").decode().strip() or head
+    try:
+        commit = _git(root, "stash", "create").decode().strip() or head
+    except DelegateError:  # git also fails, now and then, on a file that was written again with the text it had
+        if _git(root, "diff", "--name-only", "--no-ext-diff", "HEAD"):
+            raise
+        commit = head
     untracked = [name for name in _git(root, "ls-files", "--others", "--exclude-standard", "-z").split(b"\0") if name]
     names = [os.fsdecode(name) for name in untracked]
     files = [name for name in names if not name.endswith("/")]  # the others are repositories of their own
@@ -165,13 +183,15 @@ def _kill(process: subprocess.Popen) -> None:
         except ProcessLookupError:
             pass
     try:
-        process.communicate(timeout=STOP_WAIT_SECONDS)
+        process.wait(timeout=STOP_WAIT_SECONDS)
     except subprocess.TimeoutExpired:
         pass
 
 
-def _run(command: Sequence[str], cwd: Path, env: Mapping[str, str], timeout: float, stdin: str = "") -> tuple[int, str, str]:
-    """Run the agent and wait. On a timeout or an interrupt, everything it started is stopped too."""
+def _run(command: Sequence[str], cwd: Path, env: Mapping[str, str], timeout: float, stdin: str = "",
+         on_line: Callable[[str], None] | None = None) -> tuple[int, str, str]:
+    """Run the agent and wait. On a timeout or an interrupt, everything it started is stopped too.
+    ``on_line`` gets each line it prints as it comes."""
     executable = shutil.which(command[0])
     if executable is None:
         raise AdapterError(f"{command[0]} not found on PATH")
@@ -182,31 +202,67 @@ def _run(command: Sequence[str], cwd: Path, env: Mapping[str, str], timeout: flo
         )
     except (OSError, ValueError) as exc:  # such as a task too long for one argument: the limit counts bytes
         raise AdapterError(f"{command[0]} cannot be started: {exc}") from None
+    out, err, end = [], [], time.monotonic() + timeout
+
+    def write() -> None:
+        try:
+            with process.stdin:
+                process.stdin.write(stdin)
+        except OSError:
+            pass  # it ended, or closed its input, without reading everything
+
+    def read_lines(stream: TextIO, lines: list[str], tell: Callable[[str], None] | None) -> None:
+        with stream:
+            for line in stream:
+                lines.append(line)
+                if tell is not None:
+                    tell(line)
+
+    threads = [threading.Thread(target=target, args=args, daemon=True) for target, args in (
+        (write, ()), (read_lines, (process.stdout, out, on_line)), (read_lines, (process.stderr, err, None)))]
     try:
-        out, err = process.communicate(stdin, timeout=timeout)
+        for thread in threads:
+            thread.start()
+        for thread in threads:  # the output ends when everything the agent started has ended too
+            thread.join(max(0.0, end - time.monotonic()))
+        if any(thread.is_alive() for thread in threads):
+            raise subprocess.TimeoutExpired(command[0], timeout)
+        process.wait(max(0.0, end - time.monotonic()))
     except subprocess.TimeoutExpired:
         _kill(process)
         raise AdapterError(f"{command[0]} was stopped after {timeout:g} s") from None
     except BaseException:
         _kill(process)
         raise
-    return process.returncode, out, err
+    return process.returncode, "".join(out), "".join(err)
 
 
 def _snippet(text: str) -> str:
     return " ".join(text.split())[-300:]
 
 
-def ask_claude(task: str, cwd: Path, write: bool, model: str | None, timeout: float) -> tuple[str, Completion]:
+def _result(out: str) -> str:
+    """The last line of Claude's stream that is a result, or everything when there is none."""
+    for line in reversed(out.split("\n")):
+        try:
+            if json.loads(line)["type"] == "result":
+                return line
+        except (ValueError, TypeError, LookupError):
+            continue
+    return out
+
+
+def ask_claude(task: str, cwd: Path, write: bool, model: str | None, timeout: float, log: RunLog) -> tuple[str, Completion]:
     model = model or CLAUDE_MODEL
     # --restricted keeps the file tools inside the working directory and loads no hooks or project settings.
     command = [
-        "claude", "-p", "--model", model, "--output-format", "json", "--no-session-persistence", "--restricted",
-        "--strict-mcp-config", "--disable-slash-commands", "--tools", f"{READ_TOOLS},Edit,Write" if write else READ_TOOLS,
+        "claude", "-p", "--model", model, "--output-format", "stream-json", "--verbose", "--no-session-persistence",
+        "--restricted", "--strict-mcp-config", "--disable-slash-commands", "--tools", f"{READ_TOOLS},Edit,Write" if write else READ_TOOLS,
         *(["--permission-mode", "acceptEdits"] if write else []),
     ]
     env = {**child_environment(os.environ), RUNNING_ENV: "1"}
-    code, out, err = _run(command, cwd, env, timeout, stdin=task)
+    code, out, err = _run(command, cwd, env, timeout, stdin=task, on_line=log.claude_line())
+    out = _result(out)
     failure = f"claude exit {code}: {_snippet(err or out)}" if code else None
     try:
         said = json.loads(out).get("result") if code else None
@@ -221,7 +277,7 @@ def pick_gateway_model(home: Path, project: Path, now: float, wanted: str | None
     None: Hermes uses its own providers."""
     recorded = {block.path for block in read_manifest(home).blocks if block.block_id == GATEWAY_MODELS_BLOCK}
     plugin = AGENTS[HERMES].root() / HERMES_PLUGIN / "__init__.py"
-    if str(plugin) not in recorded or not gateway.is_supported() or not resume(home).healthy:
+    if str(plugin) not in recorded or not gateway.can_run(home) or not resume(home).healthy:
         return None
     if wanted:  # the gateway itself refuses a free model in a project that is not listed
         return next((model for model in gateway_models(load_models(home), read(home)) if model.id == wanted), None)
@@ -303,7 +359,26 @@ def _separate_hermes() -> list[str] | None:
     raise DelegateError("this Hermes version cannot be kept inside the temporary copy, so it was not started")
 
 
-def _run_separately(command: list[str], cwd: Path, env: dict[str, str], timeout: float) -> tuple[int, str, str]:
+@contextmanager
+def _following(poll: Callable[[], None]) -> Iterator[None]:
+    """Call ``poll`` every moment meanwhile, and once at the end."""
+    is_over = threading.Event()
+
+    def follow() -> None:
+        while not is_over.wait(POLL_SECONDS):
+            poll()
+        poll()
+
+    thread = threading.Thread(target=follow, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        is_over.set()
+        thread.join(STOP_WAIT_SECONDS)
+
+
+def _run_separately(command: list[str], cwd: Path, env: dict[str, str], timeout: float, log: RunLog) -> tuple[int, str, str]:
     """Run Hermes in a home with the gateway plugin and none of the user's settings, memory or accounts."""
     home, is_done = Path(tempfile.mkdtemp(prefix="notostack-")), False
     try:
@@ -311,8 +386,9 @@ def _run_separately(command: list[str], cwd: Path, env: dict[str, str], timeout:
                         ignore=shutil.ignore_patterns("__pycache__"))
         state = home / "state"
         state.mkdir()
-        result = _run(command, cwd, {**env, "HERMES_HOME": str(home), "HERMES_INSTALL_STATE_DIR": str(state),
-                                     "HERMES_DISABLE_LAZY_INSTALLS": "1"}, timeout)
+        with _following(log.hermes_poll(home / "state.db")):
+            result = _run(command, cwd, {**env, "HERMES_HOME": str(home), "HERMES_INSTALL_STATE_DIR": str(state),
+                                         "HERMES_DISABLE_LAZY_INSTALLS": "1"}, timeout)
         is_done = True
         return result
     except AdapterError as exc:
@@ -324,7 +400,7 @@ def _run_separately(command: list[str], cwd: Path, env: dict[str, str], timeout:
 
 def ask_hermes(
     task: str, cwd: Path, project: Path, usage: Path, tools: str, model: str | None, routed: Model | None,
-    timeout: float,
+    timeout: float, log: RunLog,
 ) -> str:
     chosen = ["--provider", PROVIDER, "-m", routed.id] if routed else ["-m", model] if model else []
     # HERMES_WRITE_SAFE_ROOT: Hermes's own switch that keeps its file tools from writing anywhere else.
@@ -340,7 +416,7 @@ def ask_hermes(
             "this Hermes version can be kept inside the temporary copy only on the notostack gateway: run "
             "`notostack install --only agent-models`, start the gateway, and check `notostack gateway status`")
     else:
-        code, out, err = _run_separately([*separate, *options], cwd, env, timeout)
+        code, out, err = _run_separately([*separate, *options], cwd, env, timeout, log)
     if code or not out.strip() or _hermes_usage(usage)[3]:  # Hermes exits 0 even when its model never answered
         raise AdapterError(f"hermes exit {code}: {_snippet(err or out)}")
     return out.strip()
@@ -400,6 +476,15 @@ def _collect(worktree: Path, pointer: bytes, snapshot: Snapshot, patch: Path) ->
     return patch, files
 
 
+def _caller(peer: str) -> str | None:
+    """The conversation that hands the task over, as the observer names it. Each agent tells the commands it runs."""
+    names = {CLAUDE_CODE: "CLAUDE_CODE_SESSION_ID", HERMES: "HERMES_SESSION_ID"}
+    for agent in sorted(names, key=lambda agent: agent == peer):  # one started by the other passes on both
+        if os.environ.get(names[agent]):
+            return f"{agent}:{os.environ[names[agent]]}"
+    return None
+
+
 def delegate(
     home: Path, project: Path, peer: str, task: str, *, write: bool, shell: bool, model: str | None, timeout: float,
     clock: Callable[[], float],
@@ -417,6 +502,9 @@ def delegate(
     worktree, usage = base / name, base / f"{name}.usage.json"
     asked = task + REPORT_REQUEST.format(rule=(WRITE_RULE if write else READ_RULE) + ("" if shell else NO_SHELL_RULE))
     asked += MISSING.format(names=missing) if missing else ""
+    log = RunLog(home, name, Agent(f"{HANDOVER}:{name}", peer, HANDOVER, _caller(peer), folder=str(project), model=model or ""), clock)
+    log.note(PROMPT, task)
+    failure: str | None = "it was stopped"
     try:
         _git(snapshot.root, "worktree", "add", "--detach", "--quiet", str(worktree), snapshot.commit)
         pointer = (worktree / ".git").read_bytes()
@@ -424,7 +512,7 @@ def delegate(
         cwd = cwd if cwd.is_dir() else worktree
         if peer == CLAUDE_CODE:
             try:
-                model_id, answer = ask_claude(asked, cwd, write, model, timeout)
+                model_id, answer = ask_claude(asked, cwd, write, model, timeout, log)
             except AdapterError as exc:
                 if exc.completion:
                     _count(home, catalog, model or CLAUDE_MODEL, 1, exc.completion, clock)
@@ -434,8 +522,11 @@ def delegate(
             routed = pick_gateway_model(home, project, clock(), model)
             tools = "file,terminal" if shell else "file"
             before, answered = gateway.model_health(home), routed.id if routed else None
+            if routed:
+                log.agent.model, log.agent.provider = routed.id, PROVIDER
+                log.add()
             try:
-                text = ask_hermes(asked, cwd, project, usage, tools, model, routed, timeout)
+                text = ask_hermes(asked, cwd, project, usage, tools, model, routed, timeout, log)
             finally:
                 ran, tokens, requests, _ = _hermes_usage(usage)
                 if routed and routed.id in gateway.OWN_MODELS:
@@ -444,13 +535,20 @@ def delegate(
                     _count(home, catalog, routed.id, requests, Completion("", ran, tokens), clock)
             answer = Completion(text, answered or ran, tokens)
         patch, files = _collect(worktree, pointer, snapshot, base / f"{name}.patch") if write else (None, ())
+        log.agent.model, failure = answer.model, None
+        log.agent.tokens["input"] = log.agent.tokens["input"] or answer.tokens
         return Report(answer.text, answer.model, answer.tokens, answer.cost_usd, patch, files)
     except AdapterError as exc:
+        failure = str(exc)
         patch = _collect(worktree, pointer, snapshot, base / f"{name}.patch")[0] if write else None
         if patch:
             raise DelegateError(f"{exc}; it may not have finished, but its changes so far are in {patch}") from exc
         raise
+    except Exception as exc:
+        failure = str(exc)
+        raise
     finally:
+        log.end(failure is None, failure or answer.text)
         usage.unlink(missing_ok=True)
         remove = ("worktree", "remove", "--force", "--force", str(worktree))
         try:
@@ -464,6 +562,56 @@ def delegate(
                     warn_stderr(f"the temporary copy {worktree} was not removed: {exc}")
 
 
+def apply_patch(project: Path, patch: Path) -> str | None:
+    """Put the changes into the project's files: all of them, or none when one does not fit. Returns why not."""
+    root = Path(os.fsdecode(_git(project, "rev-parse", "--show-toplevel")).strip())
+    try:
+        _git(root, "apply", str(patch))
+    except DelegateError as exc:
+        return str(exc)
+    return None
+
+
+def _apply(home: Path, project: Path, report: Report) -> tuple[bool, str, str | None]:
+    """Whether the changes are in the files and the check does not fail, what to tell the caller, and how the check failed."""
+    from notostack.project import ProjectError, saved_check  # imported here: these modules import this one
+    from notostack.work import run_check
+
+    files = f"{len(report.files)} files: {', '.join(report.files[:20])}"
+    problem = apply_patch(project, report.patch)
+    if problem:
+        return False, (f"NOT applied, because the files changed meanwhile: {problem}\nThe changes to {files}\nare in "
+                       f"{shlex.quote(str(report.patch))}"), None
+    report.patch.unlink(missing_ok=True)
+    try:
+        check = saved_check(home, project)
+    except ProjectError as exc:
+        return False, f"applied to {files}\nno check was run: {exc}", None
+    if check is None:
+        return True, f"applied to {files}\nno check is saved for this project, so run its tests", None
+    is_good, output = run_check(check, project)
+    if is_good:
+        return True, f"applied to {files}\nthe check `{check}` succeeds", None
+    failure = f"the check `{check}` FAILS and ends with:\n{output}"
+    return False, f"applied to {files}\n{failure}", failure
+
+
+def _try_again(home: Path, project: Path, peer: str, task: str, first: Report, failure: str, *, shell: bool, model: str | None,
+               end: float, clock: Callable[[], float]) -> tuple[bool, str] | None:
+    """The same agent's one try at a check that fails after its work. None when there is no time, or it changed nothing."""
+    if end - clock() < MIN_RETRY_SECONDS:
+        return None
+    asked = RETRY.format(task=task, files=", ".join(f"`{name}`" for name in first.files), failure=failure)
+    try:
+        report = delegate(home, project, peer, asked, write=True, shell=shell, model=model, timeout=end - clock(), clock=clock)
+        if report.patch:
+            is_good, said, _ = _apply(home, project, report)
+            return is_good, f"{report.text[:MAX_REPORT_CHARS]}\n\n{said}"
+    except (DelegateError, AdapterError, GatewayError, OSError) as exc:
+        warn_stderr(f"the second try failed: {exc}")
+    return None
+
+
 def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     parser = subcommands.add_parser("delegate", help="hand one task to the other agent, Claude Code or Hermes")
     parser.add_argument("--to", required=True, choices=PEERS, help="the agent that does the work")
@@ -474,18 +622,43 @@ def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser
     )
     parser.add_argument("--model", help=f"the model to use (default: {CLAUDE_MODEL}; for Hermes, a gateway model "
                                         "with budget left, else Hermes's own default)")
+    parser.add_argument("--apply", action="store_true",
+                        help="like --write, and put the changes into your files, then run the check saved by `notostack add`")
     parser.add_argument("--timeout", type=float, metavar="SECONDS", help="default: the setting delegate-seconds")
     parser.add_argument("--json", action="store_true", help="print machine-readable output")
     parser.add_argument("task", help="the task text, or - to read it from stdin")
 
 
+PART = str(os.getpid())  # this command, among the parts of a job that Claude hands over
+
+
+def _time_limit(home: Path) -> float:
+    try:
+        return read(home)["delegate-seconds"]
+    except SettingsError:  # reported when the task starts
+        return DEFAULTS["delegate-seconds"]
+
+
 def run(args: argparse.Namespace, home: Path, clock: Callable[[], float]) -> int:
+    session = os.environ.get(handover.SESSION_ENV)
+    is_awaited = args.to == HERMES and session and not os.environ.get(RUNNING_ENV)
+    try:
+        if is_awaited:
+            handover.started(home, session, PART, args.timeout or _time_limit(home), clock())
+        return _run_task(args, home, clock)
+    finally:
+        if is_awaited:
+            handover.ended(home, session, PART, clock())
+
+
+def _run_task(args: argparse.Namespace, home: Path, clock: Callable[[], float]) -> int:
     task = sys.stdin.read() if args.task == "-" else args.task
     problem = (
         "this agent was itself started by notostack delegate, so it cannot hand work on" if os.environ.get(RUNNING_ENV)
         else "the task is empty" if not task.strip()
         else f"the task is longer than {MAX_TASK_CHARS} characters; name files instead" if len(task) > MAX_TASK_CHARS
         else "--shell is for Hermes only" if args.shell and args.to != HERMES
+        else "--json does not go with --apply" if args.json and args.apply
         else "--timeout must be more than 0" if args.timeout is not None and not args.timeout > 0
         else None
     )
@@ -496,8 +669,10 @@ def run(args: argparse.Namespace, home: Path, clock: Callable[[], float]) -> int
     try:
         if project is None:
             raise DelegateError("the working directory no longer exists")
-        report = delegate(home, project, args.to, task, write=args.write, shell=args.shell, model=args.model,
-                          timeout=args.timeout or read(home)["delegate-seconds"], clock=clock)
+        seconds = args.timeout or read(home)["delegate-seconds"]
+        end = clock() + seconds
+        report = delegate(home, project, args.to, task, write=args.write or args.apply, shell=args.shell, model=args.model,
+                          timeout=seconds, clock=clock)
     except (DelegateError, AdapterError, CatalogError, GatewayError, LedgerTooNew, ManifestError, SecretsError, SettingsError,
             OSError) as exc:
         if args.json:
@@ -515,11 +690,23 @@ def run(args: argparse.Namespace, home: Path, clock: Callable[[], float]) -> int
         }, ensure_ascii=False))
         return 0
     print(text)
-    if report.patch:
+    is_good = True
+    if report.patch and args.apply:
+        try:
+            is_good, said, failure = _apply(home, project, report)
+        except (DelegateError, OSError) as exc:
+            is_good, said, failure = False, f"error: {exc}", None
+        print(f"\n{said}", flush=True)
+        if failure and handover.is_alone(home, os.environ.get(handover.SESSION_ENV), PART):  # else another part may be missing
+            again = _try_again(home, project, args.to, task, report, failure, shell=args.shell, model=args.model, end=end, clock=clock)
+            if again:
+                is_good = again[0]
+                print(f"\n{args.to} had one more try at the check:\n{again[1]}")
+    elif report.patch:
         print(f"\nchanged {len(report.files)} files: {', '.join(report.files[:20])}\nnot applied. Read it, then from the "
               f"repository's top directory: git apply {shlex.quote(str(report.patch))}")
-    elif args.write:
+    elif args.write or args.apply:
         print(f"\n{NO_CHANGE}")
     print(f"{args.to}: {report.model}, {report.tokens} tokens"
           + (f", ${report.cost_usd:.4f} (list-price estimate)" if report.cost_usd > 0 else ""), file=sys.stderr)
-    return 0
+    return 0 if is_good else FAILURE_EXIT_CODE

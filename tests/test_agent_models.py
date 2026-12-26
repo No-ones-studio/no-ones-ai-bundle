@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -92,16 +93,16 @@ class ContentTests(unittest.TestCase):
         fakes = {"agent": types.ModuleType("agent"), "agent.delegation_provider": types.SimpleNamespace(DelegationProvider=object),
                  "agent.runtime_cwd": types.SimpleNamespace(scoped_session_cwd=lambda: str(project))}
         for is_on in (True, False):
-            save(home, {"final-check": is_on})
+            save(home, {"final-check": is_on, "claude-review": False})
             hooks, names = {}, {}
-            ctx = mock.Mock(register_hook=hooks.__setitem__)
+            ctx = mock.Mock(register_hook=lambda name, call: hooks.setdefault(name, []).append(call))
             with mock.patch.dict(sys.modules, fakes):
                 exec(compile(hermes_choice(home), "plugin", "exec"), names)
                 names["register"](ctx)
-                self.assertEqual(list(hooks), ["pre_verify"] * is_on)
+                self.assertEqual(sorted(hooks), ["pre_llm_call", "pre_verify"] if is_on else [])
                 if not is_on:
                     continue
-                ask, paths = hooks["pre_verify"], [str(inside), str(stray), str(project / "gone.py")]
+                ask, paths = names["check"], [str(inside), str(stray), str(project / "gone.py")]
                 found = ask(model="notostack-auto", attempt=0, changed_paths=paths, coding=True)
                 self.assertEqual(found["action"], "continue")
                 self.assertIn(str(stray), found["message"])
@@ -109,6 +110,71 @@ class ContentTests(unittest.TestCase):
                 self.assertNotIn("outside", ask(model="notostack-auto", changed_paths=paths[:1])["message"])
                 self.assertIsNone(ask(model="notostack-auto", attempt=1, changed_paths=paths))
                 self.assertIsNone(ask(model="claude-opus", changed_paths=paths))
+
+
+    def test_after_its_own_check_the_plugin_asks_for_a_review_until_that_says_it_was_the_last(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        home, said, asked = Path(directory.name), [], []
+        fakes = {"agent": types.ModuleType("agent"), "agent.delegation_provider": types.SimpleNamespace(DelegationProvider=object),
+                 "agent.runtime_cwd": types.SimpleNamespace(scoped_session_cwd=lambda: directory.name)}
+
+        def ask(request, limit):
+            asked.append(request)
+            return json.loads(said.pop(0))
+
+        for is_checked in (True, False):
+            save(home, {"final-check": is_checked})
+            hooks, names = {"pre_verify": []}, {}
+            asked.clear()
+            said[:] = ['{"message": "repair", "is_last": false}', '{"message": "repaired", "is_last": true}']
+            with mock.patch.dict(sys.modules, fakes), mock.patch.dict(os.environ):
+                os.environ.pop("NOTOSTACK_DELEGATED", None)
+                exec(compile(hermes_choice(home), "plugin", "exec"), names)
+                names["ask"] = ask
+                names["register"](mock.Mock(register_hook=lambda name, call: hooks.setdefault(name, []).append(call)))
+                remember = hooks["pre_llm_call"][0]
+
+                def verify(attempt, **call):
+                    """As Hermes does: every callback, one after the other. The first one that is free answers."""
+                    found = [answer for answer in (one(attempt=attempt, **call) for one in hooks["pre_verify"]) if answer]
+                    self.assertLess(len(found), 2)
+                    return found[0] if found else None
+
+                call = {"model": "notostack-auto", "session_id": "s", "changed_paths": ["a.py"]}
+                remember(session_id="s", user_message="build it")
+                messages = [(verify(attempt=n, **call) or {}).get("message") for n in range(is_checked, 3 + is_checked)]
+                self.assertEqual(messages, ["repair", "repaired", None])
+                self.assertEqual([item["step"] for item in asked], [0, 1])
+                self.assertEqual((asked[0]["task"], asked[0]["files"]), ("build it", ["a.py"]))
+                said[:] = ["not json"]
+                remember(session_id="s", user_message="more")
+                self.assertIsNone(verify(attempt=is_checked, **call))
+                os.environ["NOTOSTACK_DELEGATED"] = "1"
+                remember(session_id="s", user_message="again")
+                self.assertIsNone(verify(attempt=is_checked, **call))
+                self.assertEqual(len(asked), 3)
+
+
+    def test_a_review_ends_when_the_user_stops_hermes_or_the_time_is_over(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        agent = types.SimpleNamespace(_interrupt_requested=False)
+        fakes = {"agent": types.ModuleType("agent"), "agent.delegation_provider": types.SimpleNamespace(DelegationProvider=object),
+                 "agent.subagent_lifecycle": types.SimpleNamespace(get_active_subagent_parent=lambda: agent)}
+        stand_in = Path(directory.name) / "python.py"
+        stand_in.write_text("import sys\nif 'answer' in sys.stdin.readline(): print('{}')\nelse: sys.stdin.read()\n")
+        text = hermes_choice(Path(directory.name)).replace(json.dumps(sys.executable) + ', "-I", "-m", "notostack.reviews"',
+                                                          json.dumps(sys.executable) + ", " + json.dumps(str(stand_in)))
+        names = {}
+        with mock.patch.dict(sys.modules, fakes):
+            exec(compile(text, "plugin", "exec"), names)
+            self.assertEqual(names["ask"]("answer", 20), {})
+            self.assertIsNone(names["ask"]("wait", 0.2))
+            agent._interrupt_requested = True
+            started = time.monotonic()
+            self.assertIsNone(names["ask"]("wait", 20))
+            self.assertLess(time.monotonic() - started, 10)
 
 
 class HermesPluginTests(unittest.TestCase):

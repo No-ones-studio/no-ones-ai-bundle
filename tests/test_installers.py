@@ -160,10 +160,10 @@ class InstallShTests(unittest.TestCase):
         self.assertIn("notostack install --dry-run", result.stdout)
         self.assertIn("do not edit ~/.claude", result.stdout)
 
-    def test_secrets_flag_installs_the_pinned_extra(self):
-        plain, with_extra = self._plan(), self._plan("--secrets")
-        self.assertNotIn("[secrets]", plain.stdout)
-        self.assertRegex(with_extra.stdout, r"notostack\[secrets\] @ file://")
+    def test_the_secrets_extra_is_installed_unless_it_is_refused(self):
+        self.assertNotIn("[secrets]", self._plan("--no-secrets").stdout)
+        for flags in ((), ("--secrets",)):
+            self.assertRegex(self._plan(*flags).stdout, r"notostack\[secrets\] @ file://")
 
     def test_secrets_flag_refuses_a_source_that_cannot_be_a_url(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -174,6 +174,10 @@ class InstallShTests(unittest.TestCase):
             )
         self.assertEqual(result.returncode, 1)
         self.assertIn("--secrets cannot use", result.stderr)
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {**_isolated_env(Path(tmp)), "NOTOSTACK_SOURCE": "/tmp/a#b"}
+            result = subprocess.run(["sh", str(INSTALL_SH), "--dry-run"], cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False)
+        self.assertIn('"/tmp/a#b"', result.stdout)
 
     def _uninstall_order(self, notostack_exit):
         with tempfile.TemporaryDirectory() as tmp:
@@ -292,11 +296,11 @@ class StandaloneAndOfferTests(unittest.TestCase):
     def test_alone_it_plans_the_pinned_release_and_in_a_clone_the_clone(self):
         self.alone()
         url = f"archive/refs/tags/v{__version__}.tar.gz"
-        self.assertIn(f'"notostack @ https://github.com/No-ones-studio/no-ones-ai-bundle/{url}"',
+        self.assertIn(f'"notostack[secrets] @ https://github.com/No-ones-studio/no-ones-ai-bundle/{url}"',
                       self.plan("sh get.sh --dry-run").stdout)
-        self.assertIn("notostack[secrets] @ https://", self.plan("sh get.sh --dry-run --secrets").stdout)
-        self.assertIn(f'"{REPO_ROOT}"', self.plan(f"sh '{INSTALL_SH}' --dry-run").stdout)
-        self.assertIn('"/x"', self.plan("sh get.sh --dry-run", NOTOSTACK_SOURCE="/x").stdout)
+        self.assertIn('"notostack @ https://', self.plan("sh get.sh --dry-run --no-secrets").stdout)
+        self.assertIn(f"file://{REPO_ROOT}", self.plan(f"sh '{INSTALL_SH}' --dry-run").stdout)
+        self.assertIn("file:///x", self.plan("sh get.sh --dry-run", NOTOSTACK_SOURCE="/x").stdout)
 
     def test_piped_it_never_takes_the_current_directory_as_the_source(self):
         (self.elsewhere / "pyproject.toml").write_text('name = "notostack"\n', encoding="utf-8")
@@ -318,7 +322,7 @@ class StandaloneAndOfferTests(unittest.TestCase):
     def test_piped_it_reads_the_answers_from_the_terminal(self):
         code, output = _run_in_terminal(f"cat '{INSTALL_SH}' | sh", self.elsewhere, self.env, "y\ny\n")
         self.assertEqual(code, 0, output)
-        self.assertIn("uv: notostack @ https://", self.calls()[0])
+        self.assertIn("uv: notostack[secrets] @ https://", self.calls()[0])
         self.assertEqual(self.calls()[-1], "notostack install terminal")
 
     def test_a_no_and_a_setup_that_fails_both_leave_the_tool_and_name_the_next_step(self):
@@ -374,7 +378,7 @@ class InstallPs1Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             result = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(INSTALL_PS1),
-                 "-DryRun", "-Secrets"],
+                 "-DryRun"],
                 cwd=REPO_ROOT, env=_isolated_env(Path(tmp)), capture_output=True, text=True, check=False,
             )
         self.assertEqual(result.returncode, 0, result.stderr)

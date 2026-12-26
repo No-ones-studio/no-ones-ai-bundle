@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.13.0 - 2026-12-26, minor
+
+Large work goes to free and local models first and Claude reviews it, a page in the browser shows the agents live and holds every setting, and the README is short.
+
+Upgrade notes: run `notostack install` once to get the new hooks, the page and the refreshed notes, then restart open Claude Code and Hermes sessions. To keep deciding by yourself what goes to Hermes: `notostack settings hand-over advice`.
+
+- **A short README** with pictures of what notostack does. The details moved, unchanged, to `docs/`: INSTALL, AGENTS, MODELS, SETTINGS, MEASURING and STATUS.
+- **The same way of working, whether you start in Claude Code or in Hermes.** In Claude Code, a free or local model reads each longer message and finds the ones that hold a large piece of work. That work goes to Hermes first: Claude cannot edit the project until the handover has ended, or you write again (two more hooks, for `UserPromptSubmit` and `PreToolUse`; `hand-over advice` only tells Claude). In Hermes, notostack runs the project's check and Claude reviews the change before Hermes ends: on a fault Hermes gets one try, then Claude repairs. When Claude's plan is used up, the review waits: `notostack reviews`. Part of the item `cooperate`; run `notostack install` again to get it. For the review, Hermes waits up to 10 minutes for its plugins (`plugins.hook_callback_timeout`); stopping Hermes stops the review. Settings `hand-over`, `claude-review`, `review-model`, `sort-seconds`.
+- `notostack delegate` no longer fails now and then with "git stash failed" when a file was saved again without a change.
+- `notostack delegate --apply` puts the changes of the other agent into your files, all or nothing, and runs the project's check. When that fails and at least a minute is left, the same agent gets one more try.
+- **`notostack observe`** opens a page for the settings and to watch the agents, on this computer only. `notostack install` asks whether you want it (item `observer`: FastAPI, hash-pinned, about 12 MB), opens it, and puts "notostack" into the app menu, so the settings need no terminal. The server runs in the background and ends 10 minutes after the last page is closed. It changes the same `settings.json` as the terminal and applies a change the same way. The page also stores, tests and removes API keys, says in which projects free models may be used, and installs, switches and removes add-ons, with the same questions as the terminal. Its first view shows in 3D what Claude Code, Hermes and handed-over tasks do and what pays for them, with every message, command, edit and result of an agent on a click, and a timeline to replay the last 24 hours (docs/OBSERVER.md). In a project, `notostack observe` opens the page on that project; a menu on the page switches between projects.
+- **The gateway can run in Docker** (setting `gateway-docker`, off at first): `notostack install` asks, and installs Docker after a yes of its own. notostack builds the image from its hash-pinned lock, and the keys reach the container only through memory. It ran on Linux; Docker Desktop is untested.
+- The install scripts add the key storage (`notostack[secrets]`) by default, so that the page can store API keys; `--no-secrets` leaves it out.
+- **New command `notostack add`** sets up notostack in an existing project, and `notostack remove` undoes it. It keeps your `CLAUDE.md`, `AGENTS.md` and settings, saves the project's test command for `notostack work`, asks about free models, adds a note for Claude Code that git does not see (`--share` shows it), offers the code graph in a large repository, and lists which models can work there.
+- **`notostack delegate`** keeps a log of each run in `<home>/runs` for 7 days (each text and result up to 20,000 characters), so that the observer can show it.
+- **Optional tools.** `notostack install` ends with a list of tools that are off until you want them, and asks what to install, switch on or off, or remove: the code graph, RTK, the Claude Code skills you have switched off, and Anthropic's document skills. `notostack addons` shows it at any time.
+- **Add-ons.** One JSON file adds your own agent, workflow, skills, plugins or tools to that list, without a change to notostack: `notostack addons add`, with a check for authors (`notostack addons check`), examples and [docs/ADDONS.md](docs/ADDONS.md). `uninstall` undoes them too.
+
 ## v0.12.0 - 2026-12-25, minor
 
 One `notostack install` sets up Hermes completely, notostack finds and tests the free models by itself, every setting is yours to choose, and `notostack work` goes on when an agent fails. The test behind it, with its failures: [docs/COOPERATION_TEST.md](docs/COOPERATION_TEST.md).

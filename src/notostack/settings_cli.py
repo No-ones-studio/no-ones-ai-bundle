@@ -16,7 +16,6 @@ from notostack.consent import is_accepted_answer
 from notostack.free_models import QUESTIONS, test_local
 from notostack.gateway import LOCAL_PORTS, auto_model, is_agent_sized
 from notostack.gateway_resume import bring_up, choose_options, local_models
-from notostack.manifest import read_manifest
 from notostack.menu import choose_one
 from notostack.settings import (
     CHOICE, DEFAULTS, LOCAL_FIRST, LOCAL_ONLY, NUMBER, ORDER, ORDERS, SETTINGS,
@@ -28,7 +27,7 @@ if TYPE_CHECKING:
 
 FAILURE_EXIT_CODE = 1
 USAGE_EXIT_CODE = 2
-AGENT_SETTINGS = ("lead", "helpers", "agent-picks-model", "final-check", "skip-models", "local-model", "local-context", "gateway-port")
+AGENT_SETTINGS = ("lead", "helpers", "agent-picks-model", "final-check", "claude-review", "skip-models", "local-model", "local-context", "gateway-port")
 
 
 def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
@@ -188,7 +187,13 @@ def apply(ctx: "Context", before: Mapping[str, Any]) -> list[str]:
     done = handoff.apply_settings(home, ctx.claude_dir(), before, after, ctx.claude_run)
     if any(before[name] != after[name] for name in AGENT_SETTINGS):
         done += refresh_agent_models(ctx)
-    if gateway.is_supported() and gateway.is_installed(home):
+    if before[gateway.DOCKER_SETTING] != after[gateway.DOCKER_SETTING] and gateway.is_recorded(home):
+        try:
+            done += gateway.move(home, ctx.gateway_run)
+        except (gateway.GatewayError, OSError):
+            save(home, {gateway.DOCKER_SETTING: before[gateway.DOCKER_SETTING]})  # the old one still runs
+            raise
+    if gateway.is_usable(home):
         restarted = bring_up(home, ctx.secret_store)
         done += [restarted] if restarted else []
     return done

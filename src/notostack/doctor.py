@@ -231,7 +231,7 @@ def _window_problem(model: Model, actual: int | None) -> str | None:
     if actual is None:
         return (
             "it sets no num_ctx, so Ollama picks the context window when it loads it (4096 on a GPU with less than "
-            f"24 GB) and models.json declares {model.context_tokens}; make a variant with num_ctx (README, Local models)"
+            f"24 GB) and models.json declares {model.context_tokens}; make a variant with num_ctx (docs/MODELS.md, Local models)"
         )
     if actual != model.context_tokens:
         return f"its context window is {actual}, but models.json declares {model.context_tokens}"
@@ -295,7 +295,7 @@ def _home_checks(inputs: DoctorInputs) -> list[Check]:
     if inputs.home is None:
         return []
     checks = [check_hook(inputs.home), *check_rules(inputs.home)]
-    gateway_check = check_gateway(inputs.home, inputs.gateway_status) if gateway.is_supported() else None
+    gateway_check = check_gateway(inputs.home, inputs.gateway_status) if gateway.is_supported() or gateway.is_usable(inputs.home) else None
     checks += [gateway_check] if gateway_check is not None else []
     return checks + check_local_models(inputs.home, inputs.fetch)
 

@@ -1,0 +1,31 @@
+{
+  "format": 1,
+  "name": "code-graph",
+  "title": "Code graph (code-review-graph): Claude looks up callers and dependencies instead of reading files",
+  "about": "For repositories with hundreds of code files, one repository at a time. In small ones it cost more than it saved in this project's tests. Its own installer adds an MCP server, hooks, four skills and a note in CLAUDE.md to the repository, and git hooks.",
+  "version": "2.4.0",
+  "license": "MIT (its Python packages have permissive licenses, and certifi MPL-2.0)",
+  "license_url": "https://github.com/tirth8205/code-review-graph/blob/v2.4.0/LICENSE",
+  "scope": "project",
+  "platforms": ["linux", "darwin"],
+  "suggest_from_files": 300,
+  "parts": [
+    {
+      "kind": "program",
+      "command": "code-review-graph",
+      "install": [["uv", "tool", "install", "--python", "3.12", "--exclude-newer", "2026-11-25", "code-review-graph==2.4.0"]],
+      "remove": [["uv", "tool", "uninstall", "code-review-graph"]]
+    },
+    {
+      "kind": "command",
+      "agent": "claude-code",
+      "on": [
+        ["code-review-graph", "install", "--platform", "claude-code", "--repo", "{project}", "--yes"],
+        ["code-review-graph", "build", "--repo", "{project}"]
+      ],
+      "off": [["code-review-graph", "uninstall", "--repo", "{project}", "--keep-user-configs", "--keep-data", "--yes"]],
+      "remove": [["code-review-graph", "uninstall", "--repo", "{project}", "--keep-user-configs", "--yes"]],
+      "check": { "file": "{project}/.mcp.json", "contains": "\"code-review-graph\"" }
+    }
+  ]
+}

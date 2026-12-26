@@ -8,6 +8,12 @@ uv run python -m unittest discover -s tests
 
 The suite uses the standard library `unittest` only.
 
+The server of `notostack observe` needs FastAPI, so its tests are skipped above. CI runs them with the locked libraries:
+
+```
+uv run --with-requirements src/notostack/data/observer/lock.txt python -m unittest discover -s tests -p test_observer.py
+```
+
 The `handoff-move` plugin has its own tests, which need Claude Code (no login, no model call) and do not run in CI:
 
 ```
@@ -36,6 +42,10 @@ The target is 80% overall and per new file.
 ## Third-party notices
 
 `THIRD_PARTY_NOTICES.md` is generated. After changing a pin, run `python scripts/third_party_notices.py --fetch` (it asks PyPI for the new licences), check them, and commit both files. A test fails otherwise.
+
+## Your own agents, workflows, skills and plugins
+
+These need no code: write an add-on, one JSON file ([docs/ADDONS.md](docs/ADDONS.md)), and open a pull request with it in `src/notostack/data/addons/`, or keep it in a repository of your own.
 
 ## Rules
 

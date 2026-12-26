@@ -1,0 +1,5 @@
+# Docker Desktop (Windows, macOS): its virtual machine needs the port passed on, to this computer only.
+services:
+  gateway:
+    ports: ["127.0.0.1:${NOTOSTACK_PORT}:${NOTOSTACK_PORT}"]
+    extra_hosts: ["host.docker.internal:host-gateway"]

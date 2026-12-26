@@ -4,6 +4,7 @@ param(
     [switch]$Yes,
     [switch]$DryRun,
     [switch]$Secrets,
+    [switch]$NoSecrets,
     [switch]$Uninstall
 )
 
@@ -14,7 +15,7 @@ $UvInstallerUrl = 'https://astral.sh/uv/0.11.23/install.ps1'
 $UvInstallerSha256 = '3f0d49a6eb9953866012065b6f119e2431d9e93d51455f7a55543002207d0183'
 $LocalBin = Join-Path $env:USERPROFILE '.local\bin'
 $LocalUv = Join-Path $LocalBin 'uv.exe'
-$ReleaseTag = 'v0.12.0'
+$ReleaseTag = 'v0.13.0'
 $ReleaseUrl = "https://github.com/No-ones-studio/no-ones-ai-bundle/archive/refs/tags/$ReleaseTag.tar.gz"
 
 # Piped into Invoke-Expression, 'exit' would close the caller's window and there is no file to tell the source from.
@@ -64,13 +65,13 @@ function Invoke-Checked([scriptblock]$Command, [string]$Message) {
     }
 }
 
-# The tool requirement: the clone, or with -Secrets the pinned extra (a PEP 508 file URL).
+# The tool requirement: the clone, with the pinned secrets extra (a PEP 508 file URL) unless -NoSecrets.
 function Get-InstallSpec {
     if ($Source -eq $ReleaseUrl) {
-        $extra = if ($Secrets) { '[secrets]' } else { '' }
+        $extra = if ($NoSecrets) { '' } else { '[secrets]' }
         return "notostack$extra @ $ReleaseUrl"
     }
-    if (-not $Secrets) {
+    if ($NoSecrets) {
         return $Source
     }
     return "notostack[secrets] @ $(([Uri]$Source).AbsoluteUri)"

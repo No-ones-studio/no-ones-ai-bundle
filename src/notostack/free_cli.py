@@ -25,7 +25,7 @@ YES, NO = frozenset({"y", "yes"}), frozenset({"n", "no"})
 HANDLED_ERRORS = (CatalogError, ManifestError, OSError, ValueError)
 
 
-def _receivers(home: Path) -> list[str]:
+def receivers(home: Path) -> list[str]:
     """Who would get the prompts: the free models that have a key, with what their provider does with the data."""
     stored = {entry.name for entry in read_manifest(home).secrets}
     known: dict[str | None, FreeProvider] = {provider.secret: provider for provider in load_free_providers(home)}
@@ -41,13 +41,13 @@ def ask_once(home: Path, ask: Callable[[str], str], write: Callable[[str], None]
     try:
         if not is_unanswered(home, project) or not gateway.is_installed(home):
             return
-        receivers = _receivers(home)
-        if not receivers:
+        told = receivers(home)
+        if not told:
             return
         root = project_root(project)
         write(f"\nMay free models be used in {root} and the folders below it?")
         write("They are remote and get your prompts and the code an agent reads there:")
-        for receiver in receivers:
+        for receiver in told:
             write(f"  - {receiver}")
         given = ask("Allow them here? [y/n, Enter asks again next time] ").strip().lower()
         if given in YES | NO:

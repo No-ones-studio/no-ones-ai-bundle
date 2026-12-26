@@ -7,7 +7,7 @@ UV_VERSION=0.11.23
 UV_INSTALLER_URL=https://astral.sh/uv/0.11.23/install.sh
 UV_INSTALLER_SHA256=f2217f2fe451df47895a580143e2707b59c995186b47dfaa2e92b1aedf0dc764
 LOCAL_BIN="$HOME/.local/bin"
-RELEASE_TAG=v0.12.0
+RELEASE_TAG=v0.13.0
 RELEASE_URL="https://github.com/No-ones-studio/no-ones-ai-bundle/archive/refs/tags/$RELEASE_TAG.tar.gz"
 
 # Piped into sh, $0 is the shell, the current directory is not the source, and stdin is this script.
@@ -27,15 +27,15 @@ fi
 ASSUME_YES=0
 DRY_RUN=0
 UNINSTALL=0
-SECRETS=0
+SECRETS=default  # yes, no, or default: yes unless the path of the source cannot carry the extra
 
 usage() {
     cat <<'EOF'
-Usage: sh install.sh [--yes] [--dry-run] [--secrets] [--uninstall]
+Usage: sh install.sh [--yes] [--dry-run] [--no-secrets] [--uninstall]
 
   --yes        skip the confirmation prompt
   --dry-run    print every action without performing any
-  --secrets    install the tool with the pinned secrets extra (keyring, keyrings.cryptfile)
+  --no-secrets leave out the part that stores API keys in the keychain (keyring, keyrings.cryptfile)
   --uninstall  run notostack uninstall (everything the manifest records), then remove the tool
                (uv is left in place)
 
@@ -60,7 +60,8 @@ parse_args() {
             --yes) ASSUME_YES=1 ;;
             --dry-run) DRY_RUN=1 ;;
             --uninstall) UNINSTALL=1 ;;
-            --secrets) SECRETS=1 ;;
+            --secrets) SECRETS=yes ;;
+            --no-secrets) SECRETS=no ;;
             -h | --help) usage; exit 0 ;;
             *) die "unknown option: $arg" ;;
         esac
@@ -132,20 +133,23 @@ install_uv() {
         || die "uv installer failed"
 }
 
-# The tool requirement: the clone, or with --secrets the pinned extra (a PEP 508 file URL).
+# The tool requirement: with the pinned secrets extra (a PEP 508 file URL), or with --no-secrets the clone alone.
 install_spec() {
     if [ "$SOURCE" = "$RELEASE_URL" ]; then
         extra=""
-        [ "$SECRETS" -eq 0 ] || extra="[secrets]"
+        [ "$SECRETS" = no ] || extra="[secrets]"
         printf 'notostack%s @ %s\n' "$extra" "$RELEASE_URL"
         return
     fi
-    if [ "$SECRETS" -eq 0 ]; then
+    if [ "$SECRETS" = no ]; then
         printf '%s\n' "$SOURCE"
         return
     fi
     case "$SOURCE" in
-        *[%#?]*) die "--secrets cannot use a source path containing %, # or ?: $SOURCE" ;;
+        *[%#?]*)
+            [ "$SECRETS" = default ] || die "--secrets cannot use a source path containing %, # or ?: $SOURCE"
+            printf '%s\n' "$SOURCE"
+            return ;;
     esac
     printf 'notostack[secrets] @ file://%s\n' "$(printf '%s' "$SOURCE" | sed 's/ /%20/g')"
 }
@@ -239,7 +243,7 @@ run_uninstall() {
 
 main() {
     parse_args "$@"
-    [ "$SECRETS" -eq 0 ] || install_spec >/dev/null
+    install_spec >/dev/null  # an error in it must end the script, which it cannot inside a plan line
     if [ "$UNINSTALL" -eq 1 ]; then
         plan_uninstall
     else

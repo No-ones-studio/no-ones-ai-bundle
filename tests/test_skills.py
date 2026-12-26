@@ -12,6 +12,7 @@ from unittest import mock
 from notostack import agent_models, skills
 from notostack.gateway import GatewayError
 from notostack.registry import find_tool, load_bundled_registry
+from notostack.settings import save
 from test_agent_models import BIG, FREE, HAIKU, ItemSandbox
 
 CAVEMAN = ("--only", "caveman", "--accept-license", "caveman")
@@ -272,6 +273,33 @@ class HermesDefaultTests(ItemSandbox):
             self.install(*self.ONLY)
             self.uninstall()
             self.assertEqual(self.config, {**self.STOCK, key: "false"})
+
+    def test_hermes_waits_long_enough_for_the_review(self):
+        key, get = agent_models.WAIT_KEY, self.hermes_config
+
+        def with_its_default(action, name, value=None):
+            return self.config.get(key, "30") if (action, name) == ("get", key) else get(action, name, value)
+
+        with mock.patch("notostack.agent_models._hermes", with_its_default):
+            self.assertIn(f"+{key}: 600", self.install(*self.ONLY))
+            self.assertEqual(self.config[key], "600")
+            self.assertIn("nothing to change", self.install(*self.ONLY))
+            self.config[key] = "90"  # by the user
+            self.assertIn("nothing to change", self.install(*self.ONLY))
+            self.config[key] = "600"
+            save(self.home, {"claude-review": False})
+            self.install(*self.ONLY)
+            self.assertEqual(self.config[key], "30")
+            save(self.home, {"claude-review": True})
+            self.install(*self.ONLY)
+            self.uninstall()
+            self.assertEqual(self.config, self.STOCK)
+            for mine in ("0", "120"):
+                self.config = {**self.STOCK, key: mine}
+                self.install(*self.ONLY)
+                self.assertEqual(self.config[key], "0" if mine == "0" else "600")
+                self.uninstall()
+                self.assertEqual(self.config, {**self.STOCK, key: mine})
 
     def test_a_provider_the_user_chose_stays(self):
         for config in ({"model.provider": "openrouter"}, {"model.provider": "notostack", "model.default": "big"}):

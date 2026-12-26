@@ -1,5 +1,16 @@
 # Architecture
 
+## Layers
+
+Modules import from their own layer or one above it in this list. There are no import cycles, which a test checks. Where a lower number needs a higher one, the import is inside a function; the one exception is `addons_cli`, which uses the prompts of `settings_cli`.
+
+1. Files and formats: `paths`, `fileio`, `textfile`, `markers`, `jsonkey`, `manifest`, `consent`, `registry`.
+2. Data and rules: `catalog`, `settings`, `ledger`, `router`, `free_tier`, `prices`, `transcripts`.
+3. Work: the gateway (`gateway*`), models (`adapters`, `runner`, `free_models`), agents (`agent_models`, `delegate`, `work`, `reviews`), add-ons (`addons`, `addons_cli`), one project (`project`, and `free_cli`, which asks about free models), and what Claude Code runs by itself (`hook_handler`, `sorting`, `handover`).
+4. Commands: the other `*_cli`, `observer*`, `page_actions`, then `setup_cli` and `cli`, which know all the others.
+
+The page and the terminal call the same functions, so a change works the same way in both.
+
 ## Modules (`src/notostack/`)
 
 | Module | Role |
@@ -21,22 +32,32 @@
 | `routing_cli.py` | The `route`, `ledger` and `run` argparse commands and their exit-code handling. |
 | `secretstore.py` | Secrets. `select_backend` picks the highest-priority native `keyring.backends.*` backend (never fail, null, chainer or plaintext), else `open_file_backend` (`keyrings.cryptfile` at `<home>/secrets.cfg`). `set_secret`, `get_secret`, `delete_secret`, `list_secrets`. Imports `keyring` only inside functions. |
 | `secrets_cli.py` | The `secret set`, `secret delete` and `secret list` commands. |
+| `gateway_docker.py`, `docker_setup.py` | The gateway in Docker (setting `gateway-docker`): image, container, and the keys through a pipe; the question and the installation of Docker in `install`. |
+| `page_actions.py` | What the settings page does besides the settings: API keys, projects, add-ons. |
 | `gateway.py` | LiteLLM gateway. `install`/`uninstall` (consent, `<home>/gateway/venv` from a shipped hash lock, `.pth` refusal, binary removal, manifest entry), `render_config` (catalog plus manifest secrets, per profile), `start`/`stop`/`status` (binds 127.0.0.1 itself, scrubbed env, fresh master key, own process group), `key_for` (the key plus the check that the recorded process is still alive). |
 | `gateway_launcher.py` | Run by the gateway venv's python: serves LiteLLM's app with uvicorn on the inherited socket and keeps a duplicate so the port stays taken until the process ends. Pins `LITELLM_VERSION` and the app it imports. `Guard` wraps the app: it lists the models with their context windows, holds the local key to local models on the chat and responses endpoints, and passes a request for `notostack-free` to the first free model that answers. `LocalCheck` runs the command of the setting `local-check` and keeps requests away from the local models while it fails. `Rotation` remembers which ones failed and until when they rest, in `gateway/rotation.json`; `delegate` and `gateway status` read it through `gateway.model_health`. `run` does not use it: it keeps `blocked_until` in the ledger. |
 | `gateway_resume.py` | Starts the gateway without being asked: `resume` (an agent wants a key, or a task is handed to Hermes) and `bring_up` (end of an install; restarts a gateway whose `fingerprint`, a hash of launcher, config and models in `proxy.pid`, is not the current one). Profile and port come from the last `config.yaml`, else from the program that answers. `<home>/gateway/stopped` marks a gateway the user stopped. One start at a time (`resume.lock`). |
 | `gateway_key.py` | Prints the gateway key for an agent (`python -I -m notostack.gateway_key --home <home>`): the master key in a project listed for free models, else the local key. Starts the gateway first when it does not run (`gateway_resume.resume`). |
 | `skills.py` | The items `ponytail`, `caveman` and `handoff-skill`: per item a repository pinned to a commit, the files copied into Hermes, and the Claude Code plugin. State in `<home>/skills/installed.json`; the catalog for Claude Code is copied to `<home>/skills/catalog`. |
+| `addons.py`, `addons_cli.py` | Add-ons (docs/ADDONS.md). `addons.py` checks definitions (`data/addons/*.json` and `<home>/addons/NAME/addon.json`, never the project), and has one class per kind of part in `KINDS` with `state`, `plan_on`, `turn_on`, `plan_off`, `turn_off`. What was done is in `<home>/addons/state.json`. It asks and prints nothing. `addons_cli.py` is `notostack addons` and the last screen of `install`. |
 | `agent_models.py` | The `agent-models` item: a Codex profile and a Hermes provider plugin, whole files of ours recorded as `gateway-models` blocks in the manifest. Codex and Hermes 0.19 run `gateway_key` at each start; newer Hermes versions serve all projects from one process, so there the plugin runs it for each session, in the session's directory. `set_default` makes them Hermes's default through `hermes config`, only when it has no provider; `restore_default` undoes it. |
 | `keys_cli.py` | `notostack keys`: the guided setup from `data/free_providers.json`. |
 | `delegate.py` | `notostack delegate`: a snapshot (`git stash create`) in a detached worktree under `<home>/delegate`, the other agent run in it, its changes saved as a patch, the copy removed. A Hermes newer than 0.19 runs in a temporary `HERMES_HOME`, because its background process would otherwise keep an earlier environment and ignore `HERMES_WRITE_SAFE_ROOT`. Refuses to run git in a copy whose git files the agent touched. |
 | `work.py` | `notostack work`: `judge` asks a small Claude model who does the next turn, `choose` applies the rules (never the one that just failed, a stronger Claude model after a weaker one, Hermes when the plan is used up), `work` runs the turns in the project and trusts the check command, not the agent. `Note` is the handoff note between them. |
+| `sorting.py` | Claude Code `UserPromptSubmit` hook, run like `hook_handler`. `pick_model` finds a gateway model that may read messages in this project, `sort` asks it for HAND or KEEP, `respond` adds the advice and names reviews that wait. Never starts the gateway, fails open, rests 5 minutes after a failure (`<home>/sorting.rest`). Skips sessions that notostack started (`NOTOSTACK_STARTED`). |
+| `handover.py` | Claude Code `PreToolUse` hook on edits and shell commands. `sorting.respond` calls `begin` for a large job (`hand-over` is `force`), and from then on `respond` denies edits in the project and commands that do more than read. `delegate.run` calls `started` and `end`; the user's next message also calls `end`. One small file per session in `<home>/handovers`. |
+| `reviews.py` | Claude's review before Hermes ends. The Hermes plugin (`agent_models.hermes_choice`, hook `pre_verify`) runs it as `python -I -m notostack.reviews` with JSON on stdin; `review` runs the check, asks Claude (`delegate.ask_claude`), and lets it repair at the second step. Hermes waits `plugins.hook_callback_timeout` for it (600 s, set by `agent_models.set_default`); every step is bounded by the time left, and the program ends with Hermes. Reviews without an answer wait in `<home>/reviews.json` for `notostack reviews --run`. |
+| `project.py` | `notostack add` and `remove`: one existing project's test command (default `--check` of `work`), the free-model question, and a note in `.claude/rules/notostack.md`. Not `CLAUDE.local.md`, because Claude Code then stops reading an `AGENTS.md`. `find_check` only reads files. What was done is in `<home>/projects.json`, and `undo_all` serves `uninstall`. |
 | `gateway_cli.py` | The `gateway start`, `gateway stop` and `gateway status` commands. |
 | `handoff.py` | The idle handoff, part of the default setup. `plan` (what is missing, and what the user already has from another source), `install`/`uninstall` (consent, a catalog copied to `<home>/handoff`, `claude plugin` commands, the `autoCompactWindow` key, manifest entry). The catalog and the `handoff-move` plugin are in `data/handoff/`; auto-handoff itself is pinned there by commit, not shipped. |
 | `hook_handler.py` | Claude Code `PreToolUse` hook, run as `python -I -m notostack.hook_handler --home <home>` (`-I`: never import from the project). `HANDLERS` maps tool name to handler, and the installed matcher is built from its keys. `route_subagent` sets or lowers an `Agent` call's model to the routed Claude tier, only for the subagent types the `subagents` table names, never for a fork. Fails open. |
-| `claude_hooks.py` | `install`/`uninstall` of the hook group in `~/.claude/settings.json` (exact-match removal, containers removed only if created). |
+| `claude_hooks.py` | `install`/`uninstall` of the hook groups (one for each event) in `~/.claude/settings.json` (exact-match removal, containers removed only if created). |
 | `shared_rules.py` | The shared rules file. `render` fills an agent's template from `rules.json`: `data/shared_rules.md` for Claude Code, `data/agent_rules.md` for the others (or the same name in `<home>`). `plan` gives a file's text before and after and refuses a missing agent, an empty Hermes `SOUL.md` and a file two agents share. A second block, `cooperation`, tells Claude Code and Hermes how to hand work over. `install`/`uninstall` write and remove the copies as marked blocks, tracked in the manifest `blocks`. |
 | `hook_log.py` | The hook's decision log `<home>/hook_log.jsonl`: `append_record` (one JSON line, created 0600 and tightened if broader, never creates `<home>`, rotates to `.1` past 5 MB) and `read_records`. |
 | `doctor.py` | `notostack doctor`: environment checks (platform, Python, uv, PATH, Claude Code version and flags from `claude --help`, the recorded hook, the gateway when installed, local Ollama models: GPU use and context window). Asks only Ollama, on localhost, and loads no model. |
+| `observer.py`, `observer_server.py` | `notostack observe`: installs FastAPI into `<home>/observer/lib`, and serves the page, the settings and the live data on 127.0.0.1. |
+| `observer_app.py` | The page without a terminal: its server in the background (`open_page`, `stop`; a server of another `build` is replaced) and its entry in the app menu. |
+| `activity.py` | What the agents do, for `notostack observe`: follows Claude Code transcripts, Hermes's `state.db` and the logs of `delegate` in `<home>/runs`, as one format (docs/OBSERVER.md). Writes only those logs. |
 | `transcripts.py` | Reads Claude Code transcripts under `~/.claude/projects` (main sessions and subagents with their meta files); counts each response once by message and request id. Read-only. |
 | `prices.py` | Loads `data/prices.json` (list prices, USD per million tokens) and prices one response's token counts; unknown models have no price. |
 | `report.py`, `report_render.py`, `report_cli.py` | `notostack report`: usage per model, hook decisions joined to their subagents with a counterfactual on the requested model (or an explicit `--baseline`, labelled as assumed), and the ledger; text and JSON output. Read-only. |
@@ -108,12 +129,15 @@ Subagent hook (`PreToolUse` on `Agent`):
 | `ledger.json.lock` | Lock file, left in place after use. |
 | `ledger.json.bad-<timestamp>` | Copy of a corrupt ledger. |
 | `hook_log.jsonl`, `hook_log.jsonl.1` | The hook's decision log and its one rotated copy. Mode 0600. Kept by `uninstall`. |
+| `reviews.json`, `reviews.json.lock`, `sorting.rest` | Reviews by Claude that wait, and the time of the last failed sorting. Removed by `uninstall`. |
 | `hook_log.jsonl.lock` | Lock file, made when the log is first rotated. Left in place. |
 | `providers.json` | Optional. Replaces the shipped provider list whole. Localhost URLs only. |
 | `manifest.json` | Manifest. Written by `secret set`, `secret delete`, `install` and `uninstall` (hook, block and gateway entries). Deleted by `uninstall` when it records nothing. |
 | `manifest.json.lock` | Manifest lock file, left in place. |
 | `secrets.cfg` | Encrypted secrets file, only when no native keychain is available. Removed with its last secret. |
 | `claude/` | Empty working directory of the Claude adapter's `claude -p` child. |
+| `addons/` | `state.json` (what add-ons did; removed by `uninstall`), `_catalog` (their plugins for Claude Code) and a folder for each add-on the user added, kept by `uninstall`. |
+| `projects.json` | The projects set up with `notostack add`, their test commands, and what to undo there. Removed by `uninstall`. |
 | `skills/` | The plugin catalog for Claude Code and `installed.json`, what the skill items did. Removed by `uninstall`. |
 | `hermes-default.json` | What Hermes had as provider and model before `agent-models` set them. Removed by `uninstall`. |
 | `gateway/` | LiteLLM gateway: `venv/`, `lock.txt` (the lock used), `config.yaml`, `proxy.log`, and while running `proxy.pid` and `master.key` (0600). Removed whole by `gateway.uninstall`. |

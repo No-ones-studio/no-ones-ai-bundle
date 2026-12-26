@@ -33,5 +33,12 @@
     "license": "Apache-2.0",
     "license_url": "https://github.com/JuliusBrussee/caveman/blob/35c0b3066f039a5e49f07faec2585270da15e37f/LICENSE",
     "needs_node": true
+  },
+  {
+    "tool": "fastapi",
+    "pinned_version": "0.162.5",
+    "license": "MIT",
+    "license_url": "https://github.com/fastapi/fastapi/blob/0.162.5/LICENSE",
+    "needs_node": false
   }
 ]

@@ -1,6 +1,6 @@
 # No One's AI bundle: Source of Truth
 
-Snapshot: 2026-12-25, v0.12.0, released: tag `v0.12.0` on `main` (one `notostack install` sets up Hermes completely, `notostack work`, free models found and tested by notostack, every workflow setting is the user's choice; what was and was not tested: 5.4e); after v0.11.1 (03bad07, tag `v0.11.1`, a task handed to Hermes 1.x stays inside its copy), after v0.11.0 (7e994c8) (Claude Code and Hermes hand each other tasks, Codex CLI and Hermes on the gateway, rotating free models, guided free keys, desktop handoff fix); after v0.10.1 (101f8c2, tag `v0.10.1`, security fix: the hook never runs code from the project), after v0.10.0 (2202fc4, tag `v0.10.0`: idle handoff in the default setup, Codex CLI and Hermes, one-command setup, optional ccusage), after v0.9.7 (4b59f52, tag `v0.9.7`, first GitHub Release (the hook keeps the models of `general-purpose` and custom subagents, a guard against prompts that do not fit a local model, free-tier allow list)), after v0.9.6 (54db3c2, tag `v0.9.6`, docs patch: install guide, `docs/PROJECT_RECORD.md`, installer message), after v0.9.5 (1e4ea0c, tag `v0.9.5`: no Claude Code version pin, `doctor` checks, `install --only`, the hook decision log and `notostack report`), after v0.9.4 (826e90c, tag `v0.9.4`, the repository move to No-ones-studio) and v0.9.3 (0fc927f, tag `v0.9.3`), a patch on the v0.9.2 public beta (bf4c532, tag `v0.9.2`; DECISIONS ep, er, es, et). Chapter closed: see section 13. v0.9.1 passed a retest on one real Linux machine (DECISIONS en). No v1.0.0 until the owner decides; no saving on a whole bill has been measured (one part has: the idle handoff, 5.4c). Test count: 1064 on Linux, 9 of them skipped (v0.12.0). Built from ROADMAP, DECISIONS, ARCHITECTURE, CHANGELOG, CONTRIBUTING and the 2026-12-03 audit.
+Snapshot: 2026-12-26, v0.13.0, released: tag `v0.13.0` on `main` (handover and review between Claude Code and Hermes, the page of `notostack observe`, `notostack add`, add-ons, the gateway in Docker, a short README); after v0.12.0 (669b9ee, tag `v0.12.0`, one `notostack install` sets up Hermes completely, `notostack work`, free models found and tested by notostack, every workflow setting is the user's choice; what was and was not tested: 5.4e); after v0.11.1 (03bad07, tag `v0.11.1`, a task handed to Hermes 1.x stays inside its copy), after v0.11.0 (7e994c8) (Claude Code and Hermes hand each other tasks, Codex CLI and Hermes on the gateway, rotating free models, guided free keys, desktop handoff fix); after v0.10.1 (101f8c2, tag `v0.10.1`, security fix: the hook never runs code from the project), after v0.10.0 (2202fc4, tag `v0.10.0`: idle handoff in the default setup, Codex CLI and Hermes, one-command setup, optional ccusage), after v0.9.7 (4b59f52, tag `v0.9.7`, first GitHub Release (the hook keeps the models of `general-purpose` and custom subagents, a guard against prompts that do not fit a local model, free-tier allow list)), after v0.9.6 (54db3c2, tag `v0.9.6`, docs patch: install guide, `docs/PROJECT_RECORD.md`, installer message), after v0.9.5 (1e4ea0c, tag `v0.9.5`: no Claude Code version pin, `doctor` checks, `install --only`, the hook decision log and `notostack report`), after v0.9.4 (826e90c, tag `v0.9.4`, the repository move to No-ones-studio) and v0.9.3 (0fc927f, tag `v0.9.3`), a patch on the v0.9.2 public beta (bf4c532, tag `v0.9.2`; DECISIONS ep, er, es, et). Chapter closed: see section 13. v0.9.1 passed a retest on one real Linux machine (DECISIONS en). No v1.0.0 until the owner decides; no saving on a whole bill has been measured (one part has: the idle handoff, 5.4c). Test count: 1259 on Linux (v0.13.0). Built from ROADMAP, DECISIONS, ARCHITECTURE, CHANGELOG, CONTRIBUTING and the 2026-12-03 audit.
 
 ## 0. How to use this file
 
@@ -57,6 +57,7 @@ Proven today: a deterministic model router with a local quota ledger, a hook tha
 | Phase 1 close (Step 5) | Self-audit in section 10; the "Done when" run repeated on the final tree (DECISIONS dy); README Known limits consolidated; test count and status updated. Closed by v0.9.2 (next row). |
 | Release v0.9.7 (patch) | 2026-12-23. Commit f246f24 on `phase1` (CI: 10 of 10 Linux and Windows jobs green, macOS without a runner: https://github.com/No-ones-studio/no-ones-ai-bundle/actions/runs/51316146351), merged to `main` with `--no-ff` as 4b59f52a1218aae1fa5b30cec327738e5268dad3 (CI: 10 of 10 Linux and Windows jobs green, macOS install and Python 3.10 green, macOS Python 3.12 and 3.14 without a runner: https://github.com/No-ones-studio/no-ones-ai-bundle/actions/runs/51320673003); annotated tag `v0.9.7`; first GitHub Release: https://github.com/No-ones-studio/no-ones-ai-bundle/releases/tag/v0.9.7. The owner released without full macOS CI, because only documents and one workflow file had changed since efb96f6, whose code passed on macOS with Python 3.10 and 3.12. |
 | Release v0.12.0 (minor) | 2026-12-25. `phase1` merged to `main` with `--no-ff`; annotated tag `v0.12.0`; GitHub Release: https://github.com/No-ones-studio/no-ones-ai-bundle/releases/tag/v0.12.0. A review of everything since v0.11.1 came before it and fixed 12 faults, each with a test. |
+| Release v0.13.0 (minor) | 2026-12-26. `phase1` merged to `main` with `--no-ff`; annotated tag `v0.13.0`; GitHub Release: https://github.com/No-ones-studio/no-ones-ai-bundle/releases/tag/v0.13.0. |
 | Release v0.11.1 (patch) | 2026-12-25. A task handed to Hermes 1.x stays inside its copy. Merge commit 03bad07 on `main`; annotated tag `v0.11.1`; GitHub Release: https://github.com/No-ones-studio/no-ones-ai-bundle/releases/tag/v0.11.1. |
 | Release v0.11.0 (minor) | 2026-12-25. `phase1` (eb4ee2d) merged to `main` with `--no-ff` as 7e994c8 (CI: 14 of 14 jobs green: https://github.com/No-ones-studio/no-ones-ai-bundle/actions/runs/51702716810); annotated tag `v0.11.0`; GitHub Release: https://github.com/No-ones-studio/no-ones-ai-bundle/releases/tag/v0.11.0. |
 | Release v0.10.1 (patch) | 2026-12-24. Security fix only: the hook runs with `-I`. Commits 65c783b and 101f8c297b9572ea88b0229ebf2d25bc4e13e11c directly on `main`, without a merge from `phase1`, which held unreleased features (CI: 14 of 14 jobs green, two macOS jobs after reruns: https://github.com/No-ones-studio/no-ones-ai-bundle/actions/runs/51547843174); annotated tag `v0.10.1`; GitHub Release: https://github.com/No-ones-studio/no-ones-ai-bundle/releases/tag/v0.10.1. |
@@ -211,41 +212,10 @@ The CLI rejects unknown task type and negative size at argument parsing (exit 2)
 
 ### 5.7 Modules (`src/notostack/`)
 
-| Module | Role |
-|---|---|
-| `catalog.py` | Loads and validates models and rules. Tiers, task types, `Model`, `Rule`, `CatalogError`. |
-| `fileio.py` | `file_lock`, `atomic_write_text`, `replace_with_retry`, `LockTimeout`. |
-| `ledger.py` | Ledger types, `parse_headers`, `apply_record` (pure), `remaining`, `load_ledger` (read-only), `record`, `UnknownModel`. |
-| `router.py` | `route`, `next_tier`, `Decision`, `NoRoute`, `RouteError`. Pure, no I/O. |
-| `adapters.py` | `Completion`, `AdapterError`, `openai_compatible`, `load_providers`, `build_adapters`, `is_loopback_url`. |
-| `claude_adapter.py` | `claude_cli`, `parse_result`, `child_environment`, `REQUIRED_FLAGS`. The Claude tier adapter. |
-| `free_tier.py` | The allow list for free models: `is_allowed`, `is_unanswered`, `answer`, `allow_project`, `current_project`, `project_root`. |
-| `keys_cli.py`, `delegate.py`, `free_cli.py` | The `keys`, `delegate` and `free` commands. `free_cli.ask_once` is the question about free models. |
-| `free_providers.py` | Reads `data/free_providers.json`. |
-| `settings.py`, `settings_cli.py` | Every workflow setting, in one list and one file, for `install`, `notostack settings` and later the observer app (owner, 2026-12-25: users choose all of these themselves, for example a strong local model as leader). A new fixed value that a user could want otherwise goes in this list. |
-| `free_models.py`, `models_cli.py` | `notostack models`: find and test free models, `<home>/found_models.json` (owner, 2026-12-25: agents choose among all that work, tasks are spread over providers). The only module that contacts a provider directly; test questions only. |
-| `agent_models.py`, `gateway_key.py` | Gateway models in Codex CLI and Hermes; the key they ask for. |
-| `work.py` | The `work` command: `judge` and `choose` pick the next agent, `work` runs the turns and the check. |
-| `gateway_resume.py` | Starting the gateway without being asked. |
-| `skills.py` | Ponytail, Caveman and the handoff skill. |
-| `ollama.py` | `checked`, `configured_window`, `loaded_models`, `fetch_json`, `OllamaError`. |
-| `runner.py` | `run_task`, `RunResult`, `Attempt`, `TaskFailed`, `estimate_tokens`. |
-| `secretstore.py` | `open_store`, `select_backend`, `open_file_backend`, `set_secret`, `get_secret`, `delete_secret`, `list_secrets`, `default_passphrase`, `SecretsError`. |
-| `secrets_cli.py` | `secret` commands. |
-| `gateway.py` | `install`, `uninstall`, `install_gateway`, `render_config`, `start`, `stop`, `status`, `scrubbed_env`, `lock_name`, `key_for`, `process_start`, `is_installed`, `GatewayError`. |
-| `gateway_cli.py` | `gateway` commands. |
-| `gateway_launcher.py` | Serves LiteLLM's app on the socket notostack bound. |
-| `hook_handler.py` | `respond`, `route_subagent`, `run_hook`, `main`, `HANDLERS`, `matcher`. |
-| `claude_hooks.py` | `install`, `uninstall`, `hook_group`, `add_group`, `remove_group`, `HooksError`. |
-| `handoff.py` | `plan`, `install`, `uninstall`, `HandoffError`. |
-| `shared_rules.py` | `render`, `TARGETS`, `Target`, `install`, `uninstall`, `SharedRulesError`. |
-| `routing_cli.py` | `route`, `ledger` and `run` commands and their exit handling. |
-| `setup_cli.py` | `add_parsers`, `run_install`, `run_uninstall`, `GATEWAY_SUPPORTED`. |
-| `cli.py` | Entry point. `Context` carries everything that touches the machine, so tests can replace it: terminal check and prompt, tool registry, environment check, clocks, `<home>` and `~/.claude`, the adapter and secret-store factories, the secret reader and the gateway installer's command runner. |
-| `hook_log.py` | The hook's decision log: append, rotate under a lock, read. |
-| `transcripts.py`, `prices.py` | Claude Code transcripts as token counts; list prices. |
-| `report.py`, `report_render.py`, `report_cli.py` | `notostack report`: data, text and JSON output, command. |
-| Phase 0 | `doctor`, `consent`, `manifest`, `markers`, `jsonkey`, `registry`, `paths`, `textfile`. |
+The one list of modules is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); a test fails when a module is missing there. Owner's decisions about them (2026-12-25):
+
+- Settings: users choose every workflow setting themselves, for example a strong local model as leader. They are one list and one file (`settings.py`), for `install`, `notostack settings` and the page.
+- Free models: agents choose among all that work, and tasks are spread over the providers. `free_models.py` is the only module that contacts a provider directly.
 
 ### 5.8 Files under `$NOTOSTACK_HOME`
 
@@ -287,7 +257,7 @@ Closed items (O1 to O4, O6, O7, O10, O11, O13) are recorded in DECISIONS.md and 
 |---|---|---|---|
 | PyPI | Not published. Optional. Check that https://pypi.org/pypi/notostack/json returns 404 first (it did on 2026-12-03). Build with `uv build`, publish with `uv publish`. | Owner | Owner decides to publish. |
 | O7 note | Settled 2026-12-23: the name stays `notostack` (DECISIONS gm). npm `notistack` (about 2.6 million downloads a week) remains a name-confusion risk. | Owner | Before publishing to PyPI. |
-| O5 | Accepted. Deleting a held lock file on Windows has no test. Documented in README Known limits. | Owner | Revisit if a Windows lock bug is reported. |
+| O5 | Accepted. Deleting a held lock file on Windows has no test. Documented in docs/STATUS.md, Known limits. | Owner | Revisit if a Windows lock bug is reported. |
 | O8 | Accepted, not extracted. `registry.py` and `manifest.py` raise different exception classes and use different messages. Reason in DECISIONS.md. | Owner | Revisit if a third validator appears. |
 | O9 | context-mode ELv2 licence review. The RTK part is closed: RTK was reviewed (DECISIONS bm to bt) and then rejected for V1 (bw). | Owner | Before context-mode joins any phase. |
 | O12 | Gateway on Windows. Decided 2026-12-03: unsupported for now, a named exception to principle 7. LiteLLM needs `pywin32` 312 there (through `mcp`), which installs `pywin32.pth` (`import pywin32_bootstrap`), and the no-`.pth` rule refuses it. Does not block other items. | Owner | Revisit after item 10, and only if a Windows lock can be built and tested on `windows-latest` CI. If revisited, the only allowed `.pth` is `pywin32.pth`, matched by exact content hash against the pinned wheel. No blanket `.pth` allowance. |
@@ -359,7 +329,7 @@ Phase 1 is complete on the roadmap and released as the public beta v0.9.2, with 
 
 ### 13.1 Released and installed
 
-- Released: tag `v0.9.2` (public beta, merge commit bf4c532) and `v0.9.3` (patch, merge commit 0fc927f). Versions 0.2.0 to 0.9.1 are internal milestones and have no tag. No GitHub Release. Not on PyPI. Later releases (section 3): `v0.9.4` (826e90c), `v0.9.5` (1e4ea0c) and `v0.9.6` (54db3c2), all 2026-12-18; `v0.9.7` (4b59f52), 2026-12-23, the first with a GitHub Release; `v0.10.0` (2202fc4) and `v0.10.1` (101f8c2), both 2026-12-24; `v0.11.0` (7e994c8), `v0.11.1` (03bad07) and `v0.12.0`, all 2026-12-25.
+- Released: tag `v0.9.2` (public beta, merge commit bf4c532) and `v0.9.3` (patch, merge commit 0fc927f). Versions 0.2.0 to 0.9.1 are internal milestones and have no tag. No GitHub Release. Not on PyPI. Later releases (section 3): `v0.9.4` (826e90c), `v0.9.5` (1e4ea0c) and `v0.9.6` (54db3c2), all 2026-12-18; `v0.9.7` (4b59f52), 2026-12-23, the first with a GitHub Release; `v0.10.0` (2202fc4) and `v0.10.1` (101f8c2), both 2026-12-24; `v0.11.0` (7e994c8), `v0.11.1` (03bad07) and `v0.12.0`, all 2026-12-25; `v0.13.0`, 2026-12-26.
 - Installed on the owner's machine (updated 2026-12-25): notostack 0.12.0 with `agent-models`, `cooperate`, `ponytail`, `caveman` and `handoff-skill` for Claude Code and Hermes 1.1.1, the `secrets` extra, the `PreToolUse` hook group, the `routing` block in `~/.claude/CLAUDE.md`, and the gateway (`pc` profile; it starts by itself when an agent needs it). Free-tier keys are stored with `notostack secret`, and `free_tier.json` lists the folders allowed to use them (DECISIONS gp).
 - Undo: `notostack uninstall --yes && uv tool uninstall notostack && rm -rf ~/.notostack`. From a clone: `sh install.sh --uninstall`.
 
@@ -378,7 +348,7 @@ Phase 1 is complete on the roadmap and released as the public beta v0.9.2, with 
 
 ### 13.3 Known limits
 
-The full list is README "Known limits". The ones that matter most:
+The full list is docs/STATUS.md, "Known limits". The ones that matter most:
 
 - The hook only touches subagent calls. The main Claude Code session is never routed, and usage outside `notostack run` and subagents is not seen by the ledger.
 - The default catalog has only the Claude tiers; `local` and `free` models exist only if the user adds them to `<home>/models.json`. The routing thresholds are untuned defaults.
@@ -398,7 +368,7 @@ Owner decisions of 2026-12-18 (DECISIONS ev): v1.0.0 only after real tests with 
 5. O12: the Windows gateway, only if a Windows lock can be built and tested on `windows-latest`.
 6. O9: context-mode ELv2 licence review, before context-mode joins any phase.
 7. PyPI publication (check that https://pypi.org/pypi/notostack/json returns 404 first).
-8. GitHub Releases: v0.9.7 has the first one (2026-12-23), v0.10.0 the second, v0.10.1 the third, v0.11.0 the fourth, v0.11.1 the fifth, v0.12.0 the sixth. Earlier versions have tags only.
+8. GitHub Releases: v0.9.7 has the first one (2026-12-23), v0.10.0 the second, v0.10.1 the third, v0.11.0 the fourth, v0.11.1 the fifth, v0.12.0 the sixth, v0.13.0 the seventh. Earlier versions have tags only.
 9. Phase 1.x: Codex CLI integration, CLI-Anything skill, output-prose layer, sub-agents with own context, symlinked shared rules, more gateways and local servers. Released in v0.10.0: a rules block for Codex CLI and Hermes, ccusage in the report.
 10. Done on `phase1` for v0.9.6: `install.sh` and `install.ps1` printed that uv fetches `uv_build` from PyPI during the install. With the pinned uv 0.11.23 that is not true (its built-in backend is used, nothing is fetched); with another uv, `uv_build==0.11.23` is fetched from PyPI, pinned by version, not hash. Both messages now say so.
 11. Before v1.0.0: evaluate a hash-locked requirements file for the `secrets` extra, like the gateway's lock. Today its packages are pinned by version only (DECISIONS fv). Evaluated on 2026-12-23 (DECISIONS gq); building it needs the owner's decision.
@@ -432,7 +402,7 @@ All of these, each checkable:
 
 For an agent that starts with no conversation history. Read this section, then section 11, then DECISIONS rows fb to ho. In the owner's working copy, `HANDOFF.md` (not in git) has the Phase E pilot steps but is older than these rows. `DECISIONS.md`, `ROADMAP.md` and `local/` exist only in the owner's working copy (not in git). Before acting, check `git log`, `git status` and CI, because this section ages.
 
-**Where it stands.** Phases: A audit, B fixes, C real install, D platforms, E measurement, F other agents. A, B and C are done. E has two kits built: the Phase E kit (pilot not run) and a test of four third-party tools (pilot run, stage 1 finished, 64 of 64 sessions, all passed, no tool saved cost; DECISIONS gr, gt, ha, hc). v0.12.0 is released (2026-12-25), with Hermes set up completely, `notostack work` and all settings open to the user, after v0.11.1 and v0.11.0 the same day, with work handed between Claude Code and Hermes and rotating free models, after v0.10.1 (2026-12-24), a security fix for the hook, after v0.10.0 the same day: the idle handoff in the default setup, agents besides Claude Code, one-command setup, ccusage (CHANGELOG). v1.0.0 is not ready: criteria 1, 6 and 7 in 13.5 are open.
+**Where it stands.** Released as v0.13.0 (2026-12-26): the page of `notostack observe`, the gateway in Docker, `notostack add`, add-ons, and the handover between Claude Code and Hermes. Phases: A audit, B fixes, C real install, D platforms, E measurement, F other agents. A, B and C are done. E has two kits built: the Phase E kit (pilot not run) and a test of four third-party tools (pilot run, stage 1 finished, 64 of 64 sessions, all passed, no tool saved cost; DECISIONS gr, gt, ha, hc). v0.12.0 is released (2026-12-25), with Hermes set up completely, `notostack work` and all settings open to the user, after v0.11.1 and v0.11.0 the same day, with work handed between Claude Code and Hermes and rotating free models, after v0.10.1 (2026-12-24), a security fix for the hook, after v0.10.0 the same day: the idle handoff in the default setup, agents besides Claude Code, one-command setup, ccusage (CHANGELOG). v1.0.0 is not ready: criteria 1, 6 and 7 in 13.5 are open.
 
 **Done in C:** 0.9.7 installed with the `secrets` extra, hook, CLAUDE.md block, gateway and free-tier keys (13.1, DECISIONS gp); `pc` profile run for real (gb, gp); macOS gateway workflow passed (fy); guard against prompts that do not fit a local model (ge, gg). Local-tier work is stopped. Its known limits are in 13.4 item 12.
 

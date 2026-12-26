@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from notostack import ccusage
-from notostack.cli import Context, main
+from notostack.cli import Context
 from notostack.manifest import read_manifest
 from notostack.registry import find_tool, load_bundled_registry
 from test_agents import AgentSandbox

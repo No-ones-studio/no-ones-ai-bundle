@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" role="img" aria-labelledby="t d" font-family="Inter, -apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title id="t">How notostack shares the work</title>
+<desc id="d">You ask Claude Code or Hermes. Claude Code, on your Claude plan, plans, reviews and repairs. Hermes builds large pieces of work, on free and local models behind the notostack gateway. Work goes from Claude Code to Hermes, and the change goes back for review.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#9089B8"/></marker></defs>
+<rect width="960" height="400" rx="18" fill="#0B0822"/>
+<rect x="40" y="48" width="260" height="110" rx="14" fill="#150F33" stroke="#8B5CF6" stroke-width="2"/>
+<text x="170.0" y="82" fill="#EDEAFB" font-size="20" font-weight="700" text-anchor="middle">Claude Code</text>
+<text x="170.0" y="108" fill="#B9B2DC" font-size="15" text-anchor="middle">plans, reviews, repairs</text>
+<text x="170.0" y="130" fill="#B9B2DC" font-size="15" text-anchor="middle">does small work itself</text>
+<rect x="560" y="48" width="360" height="110" rx="14" fill="#150F33" stroke="#EC4899" stroke-width="2"/>
+<text x="740.0" y="82" fill="#EDEAFB" font-size="20" font-weight="700" text-anchor="middle">Hermes</text>
+<text x="740.0" y="108" fill="#B9B2DC" font-size="15" text-anchor="middle">builds the large pieces</text>
+<text x="740.0" y="130" fill="#B9B2DC" font-size="15" text-anchor="middle">splits them among its helpers</text>
+<path d="M306 84H552" fill="none" stroke="#9089B8" stroke-width="2" marker-end="url(#a)"/>
+<text x="430" y="72" fill="#EDEAFB" font-size="15" text-anchor="middle">large work</text>
+<path d="M554 128H308" fill="none" stroke="#9089B8" stroke-width="2" marker-end="url(#a)"/>
+<text x="430" y="150" fill="#EDEAFB" font-size="15" text-anchor="middle">the change, for review</text>
+<rect x="40" y="288" width="260" height="70" rx="14" fill="#8B5CF6" fill-opacity=".16"/>
+<text x="170" y="319" fill="#C4B1FF" font-size="15" text-anchor="middle">Your Claude plan</text>
+<text x="170" y="341" fill="#B9B2DC" font-size="15" text-anchor="middle">Haiku, Sonnet, Opus</text>
+<path d="M170 282V166" fill="none" stroke="#9089B8" stroke-width="2" marker-end="url(#a)"/>
+<rect x="560" y="206" width="360" height="42" rx="12" fill="#150F33" stroke="#3A3168" stroke-width="2"/>
+<text x="740" y="232" fill="#EDEAFB" font-size="15" text-anchor="middle">notostack gateway: next model when one fails</text>
+<path d="M740 200V166" fill="none" stroke="#9089B8" stroke-width="2" marker-end="url(#a)"/>
+<rect x="560" y="288" width="172" height="70" rx="14" fill="#EC4899" fill-opacity=".16"/>
+<text x="646" y="319" fill="#FF9CCB" font-size="15" text-anchor="middle">Free models</text>
+<text x="646" y="341" fill="#B9B2DC" font-size="15" text-anchor="middle">your own API keys</text>
+<rect x="748" y="288" width="172" height="70" rx="14" fill="#4F7DFF" fill-opacity=".18"/>
+<text x="834" y="319" fill="#A9C0FF" font-size="15" text-anchor="middle">Local models</text>
+<text x="834" y="341" fill="#B9B2DC" font-size="15" text-anchor="middle">on your computer</text>
+<path d="M646 282V256" fill="none" stroke="#9089B8" stroke-width="2" marker-end="url(#a)"/>
+<path d="M834 282V256" fill="none" stroke="#9089B8" stroke-width="2" marker-end="url(#a)"/>
+</svg>

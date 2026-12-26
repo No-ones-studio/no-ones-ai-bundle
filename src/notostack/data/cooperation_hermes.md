@@ -1,8 +1,11 @@
 ## Working with Claude Code (notostack)
 
 Claude Code, another coding agent, is installed here. It has stronger models and a limited quota. Ask it for a
-plan before a risky or large change, for a review after one, and for help when two attempts have failed.
-Do everything else yourself.
+plan before a risky or large change, and for help when two attempts have failed. Do everything else yourself.
+
+When you end after changing files in a repository, notostack runs the project's check and lets Claude Code review the
+change. A message that begins with `[notostack]` tells you the result: do what it says. Ask for a review yourself only
+when the user wants one earlier.
 
 `notostack delegate --to claude-code "TASK"` prints its answer. It can read the repository but not this
 conversation, so name the goal, the files and what you need to know. Files that are new to git are in its copy only

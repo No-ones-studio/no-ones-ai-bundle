@@ -32,6 +32,7 @@ CLAUDE_FLAGS = (
 # Only these are copied from the user's environment (DECISIONS cv). The Windows names are what a
 # process there needs to start; claude itself was verified on Linux only.
 ENV_NAMES = ("PATH", "HOME", "TMPDIR")
+STARTED_ENV = "NOTOSTACK_STARTED"  # tells notostack's own hooks that notostack gave this prompt, not the user
 ENV_NAMES_WINDOWS = ("SYSTEMROOT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP")
 # Every flag the call uses. The doctor checks Claude Code's help text for these, so an update that drops
 # one is reported before it is needed. A flag in CLAUDE_FLAGS with an empty value ("--tools", "") counts once.
@@ -42,7 +43,7 @@ def child_environment(environ: Mapping[str, str]) -> dict[str, str]:
     names = ENV_NAMES + (ENV_NAMES_WINDOWS if os.name == "nt" else ())
     # Windows environment names are case-insensitive.
     source = {key.upper(): value for key, value in environ.items()} if os.name == "nt" else dict(environ)
-    return {**{name: source[name] for name in names if name in source}, "LANG": LANG_VALUE}
+    return {**{name: source[name] for name in names if name in source}, "LANG": LANG_VALUE, STARTED_ENV: "1"}
 
 
 def _snippet(text: str) -> str:
