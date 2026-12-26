@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## v0.13.0 - 2026-12-26, minor
+
+Large work goes to free and local models first and Claude reviews it, a page in the browser shows the agents live and holds every setting, and the README is short.
+
+Upgrade notes: run `notostack install` once to get the new hooks, the page and the refreshed notes, then restart open Claude Code and Hermes sessions. To keep deciding by yourself what goes to Hermes: `notostack settings hand-over advice`.
 
 - **A short README** with pictures of what notostack does. The details moved, unchanged, to `docs/`: INSTALL, AGENTS, MODELS, SETTINGS, MEASURING and STATUS.
 - **The same way of working, whether you start in Claude Code or in Hermes.** In Claude Code, a free or local model reads each longer message and finds the ones that hold a large piece of work. That work goes to Hermes first: Claude cannot edit the project until the handover has ended, or you write again (two more hooks, for `UserPromptSubmit` and `PreToolUse`; `hand-over advice` only tells Claude). In Hermes, notostack runs the project's check and Claude reviews the change before Hermes ends: on a fault Hermes gets one try, then Claude repairs. When Claude's plan is used up, the review waits: `notostack reviews`. Part of the item `cooperate`; run `notostack install` again to get it. For the review, Hermes waits up to 10 minutes for its plugins (`plugins.hook_callback_timeout`); stopping Hermes stops the review. Settings `hand-over`, `claude-review`, `review-model`, `sort-seconds`.
