@@ -32,7 +32,7 @@ State on 2026-12-25: v0.12.0 is the latest release, a public beta. The tool is f
 
 In one paragraph: notostack routes a task to the cheapest model tier that can take it (`local`, `free`, `haiku`, `sonnet`, `opus`), keeps a local ledger of quota use per model, sets the model of Claude Code subagent calls through a hook, writes routing advice into `CLAUDE.md`, can run a loopback LiteLLM gateway for local and free models, stores API keys safely, lets Claude Code and Hermes hand each other work, and measures Claude Code usage and the hook's decisions. Everything it changes on a machine is recorded in a manifest and undone by `notostack uninstall`.
 
-What is proven by hand, what ran in CI only and what is not verified is listed at the top of the README.
+What is proven by hand, what ran in CI only and what is not verified is listed in [STATUS.md](STATUS.md).
 
 ## Key decisions
 

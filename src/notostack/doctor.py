@@ -231,7 +231,7 @@ def _window_problem(model: Model, actual: int | None) -> str | None:
     if actual is None:
         return (
             "it sets no num_ctx, so Ollama picks the context window when it loads it (4096 on a GPU with less than "
-            f"24 GB) and models.json declares {model.context_tokens}; make a variant with num_ctx (README, Local models)"
+            f"24 GB) and models.json declares {model.context_tokens}; make a variant with num_ctx (docs/MODELS.md, Local models)"
         )
     if actual != model.context_tokens:
         return f"its context window is {actual}, but models.json declares {model.context_tokens}"

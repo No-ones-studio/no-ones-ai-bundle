@@ -68,13 +68,38 @@ class ArchitectureTests(unittest.TestCase):
         self.assertEqual(left, {})
 
 
+GUIDES = ["README.md", *(f"docs/{name}.md" for name in ("INSTALL", "AGENTS", "MODELS", "SETTINGS", "ADDONS", "MEASURING", "STATUS"))]
+
+
+def anchors(text):
+    """The addresses that GitHub gives to the headings of a page."""
+    prose = re.sub(r"^```.*?^```", "", text, flags=re.S | re.M)
+    return {re.sub(r"[^\w\- ]", "", title.strip().lower()).replace(" ", "-") for title in re.findall(r"^#+ (.*)", prose, re.M)}
+
+
 class ReadmeTests(unittest.TestCase):
     def setUp(self):
         self.readme = read("README.md")
+        self.guides = "\n".join(map(read, GUIDES))
+
+    def test_readme_stays_short(self):
+        self.assertLess(len(self.readme.split()), 1200, "details belong in docs/")
+
+    def test_every_link_in_the_guides_leads_somewhere(self):
+        for name in GUIDES:
+            folder = (ROOT / name).parent
+            for link in re.findall(r"\]\(([^)\s]+)\)", read(name)):
+                if link.startswith(("http://", "https://")):
+                    continue
+                path, _, anchor = link.partition("#")
+                target = folder / path if path else ROOT / name
+                self.assertTrue(target.exists(), f"{name}: {link}")
+                if anchor:
+                    self.assertIn(anchor, anchors(target.read_text(encoding="utf-8")), f"{name}: {link}")
 
     def test_every_notostack_command_and_flag_exists(self):
         checked = 0
-        for line in code_lines(self.readme):
+        for line in code_lines(self.guides):
             command = line.split("#")[0].split("|")[-1].strip()
             if not command.startswith("notostack "):
                 continue
@@ -92,7 +117,7 @@ class ReadmeTests(unittest.TestCase):
 
     def test_install_script_flags_exist(self):
         script = read("install.sh")
-        for line in code_lines(self.readme):
+        for line in code_lines(self.guides):
             command = line.split("#")[0].strip()
             if command.startswith("sh install.sh"):
                 for flag in command.split()[2:]:
@@ -104,14 +129,16 @@ class ReadmeTests(unittest.TestCase):
         self.assertIn(f"git clone {url}.git", lines)
         self.assertIn(f"cd {url.rsplit('/', 1)[1]}", lines)
 
-    def test_status_block_is_at_the_top(self):
-        top = self.readme[: self.readme.index("\n## Install guide")]
-        self.assertIn(f"**Status: public beta ({__version__}).**", top)
-        for words in ("Proven", "CI only", "Not verified", "No saving on a whole bill has been measured, and none is claimed"):
-            self.assertIn(words, top)
+    def test_status_and_limits_are_stated(self):
+        status = read("docs/STATUS.md")
+        for text in (self.readme, status):
+            self.assertIn(f"**Status: public beta ({__version__}).**", text)
+            self.assertIn("No saving on a whole bill has been measured, and none is claimed", text)
+        for words in ("Proven", "CI only", "Not verified"):
+            self.assertIn(words, status)
 
     def test_no_claim_that_install_is_a_stub(self):
-        self.assertNotRegex(self.readme, r"`(un)?install`[^.]{0,40}\b(is|are) (a )?stubs?\b")
+        self.assertNotRegex(self.guides, r"`(un)?install`[^.]{0,40}\b(is|are) (a )?stubs?\b")
 
 
 class RepositoryMoveTests(unittest.TestCase):

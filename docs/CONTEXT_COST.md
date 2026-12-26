@@ -58,7 +58,7 @@ Four pairs of interactive sessions with Claude Code 2.1.357 on Linux, one sessio
 
 ### On context size (option, off)
 
-`handoff-move` can also hand off at the end of a turn that reaches a set context size (`context_tokens`; README, "Idle handoff"). It is off and has no suggested value. The logs say long contexts are the cost, but not at which size a handoff pays for itself: a handoff was only replayed after long breaks, and the nearest estimate, compacting near 167,000 tokens, ran from 14% cheaper to 20% dearer. The note itself is one more turn over the full context, and the new session reads files again.
+`handoff-move` can also hand off at the end of a turn that reaches a set context size (`context_tokens`; [Idle handoff](AGENTS.md#idle-handoff)). It is off and has no suggested value. The logs say long contexts are the cost, but not at which size a handoff pays for itself: a handoff was only replayed after long breaks, and the nearest estimate, compacting near 167,000 tokens, ran from 14% cheaper to 20% dearer. The note itself is one more turn over the full context, and the new session reads files again.
 
 ### Limits
 

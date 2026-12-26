@@ -256,7 +256,7 @@ Closed items (O1 to O4, O6, O7, O10, O11, O13) are recorded in DECISIONS.md and 
 |---|---|---|---|
 | PyPI | Not published. Optional. Check that https://pypi.org/pypi/notostack/json returns 404 first (it did on 2026-12-03). Build with `uv build`, publish with `uv publish`. | Owner | Owner decides to publish. |
 | O7 note | Settled 2026-12-23: the name stays `notostack` (DECISIONS gm). npm `notistack` (about 2.6 million downloads a week) remains a name-confusion risk. | Owner | Before publishing to PyPI. |
-| O5 | Accepted. Deleting a held lock file on Windows has no test. Documented in README Known limits. | Owner | Revisit if a Windows lock bug is reported. |
+| O5 | Accepted. Deleting a held lock file on Windows has no test. Documented in docs/STATUS.md, Known limits. | Owner | Revisit if a Windows lock bug is reported. |
 | O8 | Accepted, not extracted. `registry.py` and `manifest.py` raise different exception classes and use different messages. Reason in DECISIONS.md. | Owner | Revisit if a third validator appears. |
 | O9 | context-mode ELv2 licence review. The RTK part is closed: RTK was reviewed (DECISIONS bm to bt) and then rejected for V1 (bw). | Owner | Before context-mode joins any phase. |
 | O12 | Gateway on Windows. Decided 2026-12-03: unsupported for now, a named exception to principle 7. LiteLLM needs `pywin32` 312 there (through `mcp`), which installs `pywin32.pth` (`import pywin32_bootstrap`), and the no-`.pth` rule refuses it. Does not block other items. | Owner | Revisit after item 10, and only if a Windows lock can be built and tested on `windows-latest` CI. If revisited, the only allowed `.pth` is `pywin32.pth`, matched by exact content hash against the pinned wheel. No blanket `.pth` allowance. |
@@ -347,7 +347,7 @@ Phase 1 is complete on the roadmap and released as the public beta v0.9.2, with 
 
 ### 13.3 Known limits
 
-The full list is README "Known limits". The ones that matter most:
+The full list is docs/STATUS.md, "Known limits". The ones that matter most:
 
 - The hook only touches subagent calls. The main Claude Code session is never routed, and usage outside `notostack run` and subagents is not seen by the ledger.
 - The default catalog has only the Claude tiers; `local` and `free` models exist only if the user adds them to `<home>/models.json`. The routing thresholds are untuned defaults.

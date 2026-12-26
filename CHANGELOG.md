@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **A short README** with pictures of what notostack does. The details moved, unchanged, to `docs/`: INSTALL, AGENTS, MODELS, SETTINGS, MEASURING and STATUS.
 - **The same way of working, whether you start in Claude Code or in Hermes.** In Claude Code, a free or local model reads each longer message and finds the ones that hold a large piece of work. That work goes to Hermes first: Claude cannot edit the project until the handover has ended, or you write again (two more hooks, for `UserPromptSubmit` and `PreToolUse`; `hand-over advice` only tells Claude). In Hermes, notostack runs the project's check and Claude reviews the change before Hermes ends: on a fault Hermes gets one try, then Claude repairs. When Claude's plan is used up, the review waits: `notostack reviews`. Part of the item `cooperate`; run `notostack install` again to get it. For the review, Hermes waits up to 10 minutes for its plugins (`plugins.hook_callback_timeout`); stopping Hermes stops the review. Settings `hand-over`, `claude-review`, `review-model`, `sort-seconds`.
 - `notostack delegate` no longer fails now and then with "git stash failed" when a file was saved again without a change.
 - `notostack delegate --apply` puts the changes of the other agent into your files, all or nothing, and runs the project's check. When that fails and at least a minute is left, the same agent gets one more try.

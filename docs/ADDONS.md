@@ -65,3 +65,27 @@ What fits no kind of part needs a new class in `addons.py` (`KINDS`): how to che
 `<home>/addons/state.json` holds what was done, together with the part as it was then, so `uninstall` can undo it even when the add-on has changed. `uninstall` undoes only what notostack did: a tool you installed yourself stays. Files of the tools themselves can stay behind, for example RTK's history in `~/.local/share/rtk` and the `settings.json.bak` files that both tools make.
 
 `notostack addons --json` gives the list to other programs. In Python, `addons.load`, `status`, `plan_on`, `turn_on`, `plan_off` and `turn_off` neither ask nor print.
+
+## Optional tools that come with notostack
+
+Some tools help only in some projects, so they are off until you want them. In a terminal, `notostack install` ends with a list of them and asks what to install, switch on or off, or remove. Enter changes nothing. Later:
+
+```
+notostack addons                        # the same screen (without a terminal: the list)
+notostack addons on rtk --dry-run       # each step, and the license
+notostack addons on code-graph          # for the repository you are in
+notostack addons off rtk                # keep it installed
+notostack addons remove rtk
+```
+
+| Name | What it is | When |
+| --- | --- | --- |
+| `code-graph` | [code-review-graph](https://github.com/tirth8205/code-review-graph): Claude looks up callers and dependencies instead of reading files. Linux and macOS | Repositories with hundreds of code files, one at a time. In small ones it cost more than it saved in our tests |
+| `rtk` | [RTK](https://github.com/rtk-ai/rtk), Apache-2.0 edition: shortens command output, in Claude Code and Hermes | Projects whose commands print a lot. No clear difference in our test of small sessions (0.6%) |
+| `claude-skills` | Your Claude Code skills that are switched off, all at once. Shown only when some are off | When you need them again |
+| `document-skills` | Anthropic's skills for Word, Excel, PowerPoint and PDF, in Claude Code | Without a claude.ai account that brings them |
+
+**Add your own.** An add-on is one JSON file: another agent, a workflow, skills, plugins or tools. `notostack addons add my-addon.json` adds it to the list. [docs/ADDONS.md](ADDONS.md) has the format, and `examples/addons` has examples. An add-on can run commands as you: read the steps that `on` shows before you say yes.
+
+- Nothing here is part of `--yes`. In a script, name it: `notostack addons on rtk --yes --accept-license rtk`.
+- `notostack uninstall` undoes the add-ons that notostack switched on, and keeps the files you added.
