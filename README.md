@@ -90,6 +90,7 @@ The methods, with the failures: [cooperation test](docs/COOPERATION_TEST.md), [h
 | [Add-ons](docs/ADDONS.md) | optional tools, and how to write your own |
 | [Measuring](docs/MEASURING.md) | `notostack report` and its limits |
 | [Status and limits](docs/STATUS.md) | what was run, where, and known limits |
+| [Plans](docs/PLANS.md) | what we would like to add, and where you can help |
 | [Architecture](docs/ARCHITECTURE.md), [decisions](docs/PROJECT_RECORD.md), [changelog](CHANGELOG.md) | for contributors |
 
-[Contributing](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md) · MIT [license](LICENSE), made by No One's Studio. The optional parts have [licenses of their own](THIRD_PARTY_NOTICES.md).
+[Contributing](CONTRIBUTING.md) ([what we would like to do](docs/PLANS.md)) · [Report a vulnerability](SECURITY.md) · MIT [license](LICENSE), made by No One's Studio. The optional parts have [licenses of their own](THIRD_PARTY_NOTICES.md).
