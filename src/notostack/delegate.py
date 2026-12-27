@@ -18,19 +18,19 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
 from notostack import gateway, handover
-from notostack.activity import HANDOVER, POLL_SECONDS, PROMPT, Agent, RunLog
+from notostack.activity import HANDOVER, POLL_SECONDS, PROMPT, TEXT, Agent, RunLog
 from notostack.adapters import AdapterError, Completion
 from notostack.agent_models import BLOCK_ID as GATEWAY_MODELS_BLOCK
-from notostack.agent_models import HERMES_PLUGIN, PROVIDER, gateway_models
+from notostack.agent_models import HERMES_CHOICE, HERMES_PLUGIN, PROVIDER, gateway_models
 from notostack.agents import AGENTS, CLAUDE_CODE, HERMES
-from notostack.catalog import LOCAL_TIER, CatalogError, Model, load_models
+from notostack.catalog import LOCAL_TIER, CatalogError, Model, is_small, load_models
 from notostack.claude_adapter import child_environment, parse_result
 from notostack.fileio import make_private_dir
 from notostack.free_tier import current_project, is_allowed
@@ -39,6 +39,7 @@ from notostack.gateway_key import PROJECT_ENV
 from notostack.gateway_resume import resume
 from notostack.ledger import LEDGER_FILENAME, LedgerTooNew, load_ledger, record, remaining, warn_stderr
 from notostack.manifest import ManifestError, read_manifest
+from notostack.router import FREE_TIER
 from notostack.secretstore import SecretsError
 from notostack.settings import DEFAULTS, FREE_ONLY, LOCAL_FIRST, LOCAL_ONLY, SettingsError, read
 
@@ -67,6 +68,28 @@ NO_SHELL_RULE = " You have no shell, so write no script to check your work."
 MISSING = "\n\nThese files of the project are new and not in your copy. If you need one, say so and do not look for it: {names}"
 MAX_MISSING_NAMES = 20
 MIN_RETRY_SECONDS = 60
+ATTEMPTS = 3  # models that try the task when the one before breaks off
+GO_ON = """{task}
+
+# Where this stands
+
+Another agent began this task and broke off. {state}"""
+BEGUN = """It has changed these files, and may not have finished any of them: {files}
+Read them first, then go on from there and finish the task."""
+NOT_BEGUN = "It has left nothing behind, so begin from the start."
+GIT_LOCK_SECONDS = 10  # another git command in the project holds its lock for a moment only
+GIT_LOCKED = re.compile(r"index\.lock|another git process", re.IGNORECASE)
+PROGRESS_SECONDS = 60
+UNCHECKED = ("[notostack] Hermes had no shell in this run. It has run no test and no command, whatever the report below says, "
+             "so check its claims yourself.")
+HELPERS = (
+    "\n\nYou can hand parts of this to subagents with `delegate_task`; they run on free and local models and cost nothing. Do so "
+    "when there are two or more parts that do not depend on each other, such as modules, or groups of files to read: all of "
+    "them in the `tasks` of one call. They see nothing of this conversation, so give each the full path of the working "
+    "directory ({cwd}), the files it may write, and the names that others rely on. Never give two of them the same file. "
+    "Read what they wrote before you report."
+)
+HELPERS_AT_ONCE = 3
 RETRY = """{task}
 
 # What is left to do
@@ -111,13 +134,18 @@ class Report:
 
 def _git(cwd: Path, *args: str, index: Path | None = None) -> bytes:
     # No hooks: a checkout in the temporary copy must not start the project's own scripts.
+    end = time.monotonic() + GIT_LOCK_SECONDS
     call = ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "user.name=notostack", "-c",
             "user.email=notostack@localhost", "-C", str(cwd), *args]
-    try:
-        done = subprocess.run(call, capture_output=True, stdin=subprocess.DEVNULL,
-                              env={**os.environ, "GIT_INDEX_FILE": str(index)} if index else None)
-    except OSError as exc:
-        raise DelegateError(f"cannot run git: {type(exc).__name__}") from None
+    while True:
+        try:
+            done = subprocess.run(call, capture_output=True, stdin=subprocess.DEVNULL,
+                                  env={**os.environ, "GIT_INDEX_FILE": str(index)} if index else None)
+        except OSError as exc:
+            raise DelegateError(f"cannot run git: {type(exc).__name__}") from None
+        if done.returncode == 0 or not GIT_LOCKED.search(done.stderr.decode("utf-8", "replace")) or time.monotonic() > end:
+            break
+        time.sleep(0.5)
     if done.returncode != 0:
         raise DelegateError(f"git {args[0]} failed: {done.stderr.decode('utf-8', 'replace').strip()[-300:]}")
     return done.stdout
@@ -137,9 +165,32 @@ def _is_named(path: str, starts: Sequence[str], task: str) -> bool:
     return any(has("/".join(folders[:depth]), r"(?:/[\w.+-]*(?![\w/.+-])|(?=[`'\"]))") for depth in range(1, len(folders) + 1))
 
 
-def take_snapshot(project: Path, task: str = "") -> Snapshot:
-    """The tracked files as they are now and the new ones that the task names, as a commit no branch points to. The
-    project is not touched."""
+def _is_included(path: str, wanted: str) -> bool:
+    """Whether ``wanted`` is this file or a folder above it. A hidden file counts only when it is itself named."""
+    if path == wanted:
+        return True
+    inside = path if wanted == "." else path[len(wanted) + 1:] if path.startswith(f"{wanted}/") else ""
+    return bool(inside) and not any(part.startswith(".") for part in inside.split("/"))
+
+
+def _included(root: Path, project: Path, files: Sequence[str], include: Sequence[str]) -> set[str]:
+    """The new files that ``--include`` names. A name that stands for nothing is an error before any model is asked."""
+    found: set[str] = set()
+    for name in include:
+        full = Path(os.path.normpath(project / name))
+        if not full.exists():
+            raise DelegateError(f"--include {name}: there is no such file or folder")
+        try:
+            wanted = full.resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            raise DelegateError(f"--include {name}: it is outside the repository") from None
+        found |= {path for path in files if _is_included(path, wanted)}
+    return found
+
+
+def take_snapshot(project: Path, task: str = "", include: Sequence[str] = ()) -> Snapshot:
+    """The tracked files as they are now and the new ones that the task or ``include`` names, as a commit no branch
+    points to. The project is not touched."""
     try:
         root = Path(os.fsdecode(_git(project, "rev-parse", "--show-toplevel").rstrip(b"\n")))
         head = _git(root, "rev-parse", "--verify", "HEAD").decode().strip()
@@ -156,7 +207,8 @@ def take_snapshot(project: Path, task: str = "") -> Snapshot:
     files = [name for name in names if not name.endswith("/")]  # the others are repositories of their own
     inside = project.resolve().relative_to(root.resolve()).as_posix()
     starts = ["", "./", f"{root.as_posix()}/"]
-    named = [name for name in files if _is_named(name, starts, task) or inside != "." and name.startswith(f"{inside}/")
+    included = _included(root, project, files, include)
+    named = [name for name in files if name in included or _is_named(name, starts, task) or inside != "." and name.startswith(f"{inside}/")
              and _is_named(name[len(inside) + 1:], starts[:2], task)]
     if named:
         commit = _with_files(root, commit, named)
@@ -279,8 +331,16 @@ def pick_gateway_model(home: Path, project: Path, now: float, wanted: str | None
     plugin = AGENTS[HERMES].root() / HERMES_PLUGIN / "__init__.py"
     if str(plugin) not in recorded or not gateway.can_run(home) or not resume(home).healthy:
         return None
-    if wanted:  # the gateway itself refuses a free model in a project that is not listed
-        return next((model for model in gateway_models(load_models(home), read(home)) if model.id == wanted), None)
+    if wanted:
+        catalog, settings = load_models(home), read(home)
+        model = next((model for model in gateway_models(catalog, settings) if model.id == wanted), None)
+        auto = gateway.auto_model(catalog, settings["lead"])
+        if model is None or auto is None or wanted in gateway.OWN_MODELS:
+            return model
+        if model.tier != LOCAL_TIER and not is_allowed(home, project, warn_stderr):
+            raise DelegateError(f"{wanted} is a free model, and this project is not listed for free models: `notostack free yes` "
+                                "there allows them; only the user may decide that")
+        return replace(auto, id=f"{gateway.AUTO_MODEL}:{wanted}")  # tried first, and another one when it fails
     ledger = load_ledger(home / LEDGER_FILENAME)
     is_free_allowed = is_allowed(home, project, warn_stderr)
     models = [model for model in gateway_models(load_models(home)) if model.id not in (gateway.AUTO_MODEL, gateway.HELPER_MODEL)]
@@ -290,6 +350,35 @@ def pick_gateway_model(home: Path, project: Path, now: float, wanted: str | None
     order = {LOCAL_FIRST: (*local, *free), LOCAL_ONLY: local, FREE_ONLY: free}.get(lead, (*free, *local))
     return next((model for model in sorted(order, key=lambda model: model.id != lead)
                  if remaining(ledger, model, now).usable), None)
+
+
+def _another(home: Path, project: Path, used: Collection[str]) -> Model | None:
+    """The gateway model for the next attempt: the best one that has not tried yet and does not rest, and behind it all
+    the others."""
+    catalog, settings, health = load_models(home), read(home), gateway.model_health(home)
+    auto = gateway.auto_model(catalog, settings["lead"])
+    is_free_allowed = is_allowed(home, project, warn_stderr)
+    if auto is None or not is_free_allowed and auto.tier != LOCAL_TIER:
+        return None
+    tiers = {LOCAL_ONLY: (LOCAL_TIER,), FREE_ONLY: (FREE_TIER,)}.get(settings["lead"], (LOCAL_TIER, FREE_TIER))
+    facts = gateway.free_facts(home, catalog)
+
+    def place(model: Model) -> tuple[bool, bool, int, float]:
+        known = facts.get(model.id, {})
+        return is_small(model.upstream or model.id), known.get("is_scarce", False), -known.get("score", 0), known.get("seconds", 99)
+
+    able = [model for model in gateway_models(catalog, settings)
+            if model.id not in gateway.OWN_MODELS and model.id not in used and model.tier in tiers
+            and (is_free_allowed or model.tier == LOCAL_TIER)
+            and (model.id not in health or health[model.id].retry_at <= time.time())]
+    return replace(auto, id=f"{gateway.AUTO_MODEL}:{min(able, key=place).id}") if able else auto
+
+
+def _helper(home: Path, project: Path) -> Model | None:
+    """The gateway model for the subagents of a handed-over Hermes, or None when it shall have none."""
+    settings = read(home)
+    helper = gateway.helper_model(load_models(home), settings["helpers"]) if settings["delegate-subagents"] else None
+    return helper if helper and (helper.tier == LOCAL_TIER or is_allowed(home, project, warn_stderr)) else None
 
 
 def _hermes_usage(path: Path) -> tuple[str, int, int, bool]:
@@ -378,15 +467,46 @@ def _following(poll: Callable[[], None]) -> Iterator[None]:
         thread.join(STOP_WAIT_SECONDS)
 
 
-def _run_separately(command: list[str], cwd: Path, env: dict[str, str], timeout: float, log: RunLog) -> tuple[int, str, str]:
+def _progress(poll: Callable[[], None], log: RunLog) -> Callable[[], None]:
+    """``poll``, and once a minute a line on stderr, so that whoever waits sees that the agent is at work."""
+    started, told = time.monotonic(), [time.monotonic()]
+
+    def tell() -> None:
+        poll()
+        now = time.monotonic()
+        if now - told[0] >= PROGRESS_SECONDS:
+            told[0] = now
+            for place, agent in enumerate((log.agent, *log.helpers_at_work())):
+                print(f"[{now - started:.0f} s] {'  subagent: ' if place else ''}{agent.model or 'no model yet'}, "
+                      f"{sum(agent.tokens.values()):,} tokens; last: {agent.now[:120] or 'nothing yet'}", file=sys.stderr, flush=True)
+
+    return tell
+
+
+def _own_settings(helper: Model | None) -> dict[str, Any]:
+    """Hermes's config.yaml for one handed-over task, as JSON, which YAML readers accept."""
+    settings: dict[str, Any] = {"compression": {"prepare_ahead": False}}  # see agent_models.SHORTENING_KEY
+    if helper:
+        settings["delegation"] = {"provider": PROVIDER, "model": helper.id, "max_concurrent_children": HELPERS_AT_ONCE,
+                                  "oneshot_max_children": HELPERS_AT_ONCE, "orchestrator_enabled": False}
+    return settings
+
+
+def _run_separately(command: list[str], cwd: Path, env: dict[str, str], timeout: float, log: RunLog, helper: Model | None,
+                    can_choose: bool) -> tuple[int, str, str]:
     """Run Hermes in a home with the gateway plugin and none of the user's settings, memory or accounts."""
     home, is_done = Path(tempfile.mkdtemp(prefix="notostack-")), False
     try:
         shutil.copytree(AGENTS[HERMES].root() / HERMES_PLUGIN, home / HERMES_PLUGIN,
                         ignore=shutil.ignore_patterns("__pycache__"))
+        settings, choice = _own_settings(helper), AGENTS[HERMES].root() / HERMES_CHOICE
+        if helper and can_choose and choice.is_dir():  # the agent picks a model for each subagent
+            shutil.copytree(choice, home / HERMES_CHOICE, ignore=shutil.ignore_patterns("__pycache__"))
+            settings["delegation"]["backend"], settings["plugins"] = PROVIDER, {"enabled": [PROVIDER]}
+        (home / "config.yaml").write_text(json.dumps(settings), encoding="utf-8")
         state = home / "state"
         state.mkdir()
-        with _following(log.hermes_poll(home / "state.db")):
+        with _following(_progress(log.hermes_poll(home / "state.db"), log)):
             result = _run(command, cwd, {**env, "HERMES_HOME": str(home), "HERMES_INSTALL_STATE_DIR": str(state),
                                          "HERMES_DISABLE_LAZY_INSTALLS": "1"}, timeout)
         is_done = True
@@ -400,23 +520,28 @@ def _run_separately(command: list[str], cwd: Path, env: dict[str, str], timeout:
 
 def ask_hermes(
     task: str, cwd: Path, project: Path, usage: Path, tools: str, model: str | None, routed: Model | None,
-    timeout: float, log: RunLog,
+    timeout: float, log: RunLog, helper: Model | None = None, can_choose: bool = False,
 ) -> str:
     chosen = ["--provider", PROVIDER, "-m", routed.id] if routed else ["-m", model] if model else []
     # HERMES_WRITE_SAFE_ROOT: Hermes's own switch that keeps its file tools from writing anywhere else.
     env = {**os.environ, RUNNING_ENV: "1", PROJECT_ENV: str(project), "HERMES_WRITE_SAFE_ROOT": str(cwd)}
     if "terminal" not in tools:  # else Hermes keeps asking for a check script that it cannot run
         env["HERMES_VERIFY_ON_STOP"] = "0"
-    options = [*chosen, "-t", tools, "--usage-file", str(usage), "-z", task]
     separate = _separate_hermes()
+    if separate is None or routed is None:
+        helper = None
+    if helper:
+        tools, task = f"{tools},delegation", task + HELPERS.format(cwd=cwd)
+    options = [*chosen, "-t", tools, "--usage-file", str(usage), "-z", task]
     if separate is None:
         code, out, err = _run(["hermes", *options], cwd, env, timeout)
     elif routed is None:
         raise DelegateError(
             "this Hermes version can be kept inside the temporary copy only on the notostack gateway: run "
-            "`notostack install --only agent-models`, start the gateway, and check `notostack gateway status`")
+            "`notostack install --only agent-models`, start the gateway, and check `notostack gateway status`"
+            + (f". It has no model called {model!r}, as `notostack models` shows; without --model it takes one that works" if model else ""))
     else:
-        code, out, err = _run_separately([*separate, *options], cwd, env, timeout, log)
+        code, out, err = _run_separately([*separate, *options], cwd, env, timeout, log, helper, can_choose)
     if code or not out.strip() or _hermes_usage(usage)[3]:  # Hermes exits 0 even when its model never answered
         raise AdapterError(f"hermes exit {code}: {_snippet(err or out)}")
     return out.strip()
@@ -470,6 +595,7 @@ def _collect(worktree: Path, pointer: bytes, snapshot: Snapshot, patch: Path) ->
     names = _git(worktree, "diff", "--cached", "--name-only", "--no-renames", "-z", snapshot.commit).split(b"\0")
     files = tuple(os.fsdecode(name) for name in names if name)
     if not files:
+        patch.unlink(missing_ok=True)  # of an attempt before
         return None, ()
     diff = _git(worktree, "diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", snapshot.commit)
     patch.write_bytes(diff)
@@ -487,13 +613,13 @@ def _caller(peer: str) -> str | None:
 
 def delegate(
     home: Path, project: Path, peer: str, task: str, *, write: bool, shell: bool, model: str | None, timeout: float,
-    clock: Callable[[], float],
+    clock: Callable[[], float], include: Sequence[str] = (),
 ) -> Report:
-    snapshot = take_snapshot(project, task)
+    snapshot = take_snapshot(project, task, include)
     missing = ", ".join([*snapshot.missing[:MAX_MISSING_NAMES], *(["..."] if len(snapshot.missing) > MAX_MISSING_NAMES else [])])
     if missing:
         warn_stderr(f"{len(snapshot.missing)} untracked files are not in the copy the other agent sees: {missing}. "
-                    "To include one, name it or its folder in the task")
+                    "To include one, name it or its folder in the task, or use --include")
     catalog = load_models(home)
     name = f"{int(clock())}-{secrets.token_hex(3)}"
     base = home / DIRNAME
@@ -520,20 +646,44 @@ def delegate(
             _count(home, catalog, model_id, 1, answer, clock)
         else:
             routed = pick_gateway_model(home, project, clock(), model)
+            helper = _helper(home, project) if routed else None
             tools = "file,terminal" if shell else "file"
-            before, answered = gateway.model_health(home), routed.id if routed else None
-            if routed:
-                log.agent.model, log.agent.provider = routed.id, PROVIDER
-                log.add()
-            try:
-                text = ask_hermes(asked, cwd, project, usage, tools, model, routed, timeout, log)
-            finally:
-                ran, tokens, requests, _ = _hermes_usage(usage)
-                if routed and routed.id in gateway.OWN_MODELS:
-                    answered = _count_rotated(home, catalog, before, tokens, clock) or answered
-                elif routed and requests:
-                    _count(home, catalog, routed.id, requests, Completion("", ran, tokens), clock)
-            answer = Completion(text, answered or ran, tokens)
+            prompt, end, total, used = asked, clock() + timeout, 0, set()
+            for attempt in range(1, ATTEMPTS + 1):
+                before, answered = gateway.model_health(home), routed.id if routed else None
+                if routed:
+                    log.agent.model, log.agent.provider = routed.id, PROVIDER
+                    log.add()
+                usage.unlink(missing_ok=True)
+                try:
+                    text = ask_hermes(prompt, cwd, project, usage, tools, model, routed, end - clock(), log, helper,
+                                      read(home)["agent-picks-model"])
+                    break
+                except AdapterError as exc:
+                    if attempt == ATTEMPTS or routed is None or end - clock() < MIN_RETRY_SECONDS:
+                        raise
+                    broken = exc
+                finally:
+                    ran, tokens, requests, _ = _hermes_usage(usage)
+                    total += tokens
+                    own, _, named = routed.id.partition(":") if routed else ("", "", "")
+                    if own in gateway.OWN_MODELS:
+                        answered = _count_rotated(home, catalog, before, tokens, clock) or answered
+                    elif routed and requests:
+                        _count(home, catalog, routed.id, requests, Completion("", ran, tokens), clock)
+                used |= {name for name in (answered, named) if name}
+                other = _another(home, project, used)
+                if other is None and attempt > 1:
+                    raise broken  # there is only this one model, and it has failed twice
+                routed = other or routed
+                begun = _collect(worktree, pointer, snapshot, base / f"{name}.patch")[1] if write else ()
+                prompt = GO_ON.format(task=asked, state=BEGUN.format(files=", ".join(begun)) if begun else NOT_BEGUN)
+                said = f"{answered} broke off ({broken}); {routed.id.partition(':')[2] or 'another model'} goes on"
+                warn_stderr(said)
+                log.note(TEXT, said, ok=False)
+            if model and named == model and answered not in (model, routed.id):
+                warn_stderr(f"{model} did not do this, or only a part: most of it came from {answered}")
+            answer = Completion(text, answered or ran, total)
         patch, files = _collect(worktree, pointer, snapshot, base / f"{name}.patch") if write else (None, ())
         log.agent.model, failure = answer.model, None
         log.agent.tokens["input"] = log.agent.tokens["input"] or answer.tokens
@@ -597,13 +747,14 @@ def _apply(home: Path, project: Path, report: Report) -> tuple[bool, str, str | 
 
 
 def _try_again(home: Path, project: Path, peer: str, task: str, first: Report, failure: str, *, shell: bool, model: str | None,
-               end: float, clock: Callable[[], float]) -> tuple[bool, str] | None:
+               end: float, clock: Callable[[], float], include: Sequence[str] = ()) -> tuple[bool, str] | None:
     """The same agent's one try at a check that fails after its work. None when there is no time, or it changed nothing."""
     if end - clock() < MIN_RETRY_SECONDS:
         return None
     asked = RETRY.format(task=task, files=", ".join(f"`{name}`" for name in first.files), failure=failure)
     try:
-        report = delegate(home, project, peer, asked, write=True, shell=shell, model=model, timeout=end - clock(), clock=clock)
+        report = delegate(home, project, peer, asked, write=True, shell=shell, model=model, timeout=end - clock(), clock=clock,
+                          include=include)
         if report.patch:
             is_good, said, _ = _apply(home, project, report)
             return is_good, f"{report.text[:MAX_REPORT_CHARS]}\n\n{said}"
@@ -624,6 +775,9 @@ def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser
                                         "with budget left, else Hermes's own default)")
     parser.add_argument("--apply", action="store_true",
                         help="like --write, and put the changes into your files, then run the check saved by `notostack add`")
+    parser.add_argument("--include", action="append", default=[], metavar="PATH",
+                        help="a file or folder that is new to git and that the agent needs too; `.` means every one that is "
+                             "not hidden. Can be given more than once")
     parser.add_argument("--timeout", type=float, metavar="SECONDS", help="default: the setting delegate-seconds")
     parser.add_argument("--json", action="store_true", help="print machine-readable output")
     parser.add_argument("task", help="the task text, or - to read it from stdin")
@@ -645,7 +799,10 @@ def run(args: argparse.Namespace, home: Path, clock: Callable[[], float]) -> int
     try:
         if is_awaited:
             handover.started(home, session, PART, args.timeout or _time_limit(home), clock())
-        return _run_task(args, home, clock)
+        code = _run_task(args, home, clock)
+        if is_awaited and code == FAILURE_EXIT_CODE:
+            handover.failed(home, session, clock())
+        return code
     finally:
         if is_awaited:
             handover.ended(home, session, PART, clock())
@@ -672,7 +829,7 @@ def _run_task(args: argparse.Namespace, home: Path, clock: Callable[[], float]) 
         seconds = args.timeout or read(home)["delegate-seconds"]
         end = clock() + seconds
         report = delegate(home, project, args.to, task, write=args.write or args.apply, shell=args.shell, model=args.model,
-                          timeout=seconds, clock=clock)
+                          timeout=seconds, clock=clock, include=args.include)
     except (DelegateError, AdapterError, CatalogError, GatewayError, LedgerTooNew, ManifestError, SecretsError, SettingsError,
             OSError) as exc:
         if args.json:
@@ -686,10 +843,10 @@ def _run_task(args: argparse.Namespace, home: Path, clock: Callable[[], float]) 
         print(json.dumps({
             "agent": args.to, "model": report.model, "tokens": report.tokens, "cost_usd": report.cost_usd,
             "report": text, "patch": str(report.patch) if report.patch else None, "files": report.files,
-            "warning": NO_CHANGE if args.write and not report.patch else None,
+            "warning": NO_CHANGE if args.write and not report.patch else None, "could_run_commands": args.shell,
         }, ensure_ascii=False))
         return 0
-    print(text)
+    print(text if args.shell or args.to != HERMES else f"{UNCHECKED}\n\n{text}")
     is_good = True
     if report.patch and args.apply:
         try:
@@ -698,7 +855,8 @@ def _run_task(args: argparse.Namespace, home: Path, clock: Callable[[], float]) 
             is_good, said, failure = False, f"error: {exc}", None
         print(f"\n{said}", flush=True)
         if failure and handover.is_alone(home, os.environ.get(handover.SESSION_ENV), PART):  # else another part may be missing
-            again = _try_again(home, project, args.to, task, report, failure, shell=args.shell, model=args.model, end=end, clock=clock)
+            again = _try_again(home, project, args.to, task, report, failure, shell=args.shell, model=args.model, end=end, clock=clock,
+                               include=args.include)
             if again:
                 is_good = again[0]
                 print(f"\n{args.to} had one more try at the check:\n{again[1]}")

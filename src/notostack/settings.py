@@ -66,6 +66,10 @@ SETTINGS = (
     Setting("spread", MODELS, SWITCH, True, "Spread tasks over the free providers",
             "Tasks that run side by side go to different providers, so each limit lasts longer. Off: always the best "
             "model that works.", is_advanced=True),
+    Setting("thinking", MODELS, CHOICE, "low", "How long NVIDIA's models think before each step",
+            "At their own default some think for minutes per step, and a handed-over task runs out of time.",
+            (("low", "short: many steps in the time of a task"), ("high", "long: for few and hard steps"),
+             ("auto", "as the provider sets it"))),
     Setting("skip-models", MODELS, NAMES, (), "Models that are never used",
             "Names from `notostack models`, separated by spaces.", is_advanced=True),
     Setting("check-days", MODELS, NUMBER, 7, "Days until `install` tests the free models again",
@@ -90,6 +94,11 @@ SETTINGS = (
             "gateway.",
             ((FORCE, "Claude cannot edit the project until Hermes has done its part"),
              (ADVICE, "Claude is told, and decides"), (OFF, "no message is sorted"))),
+    Setting("agents-to-hermes", TOGETHER, SWITCH, True, "Claude's own subagents: ask Hermes first",
+            "When Claude wants to start a general subagent, a hook tells it once to give that task to Hermes. Asked again, "
+            "the subagent starts. Custom subagents are left alone. Needs the item `cooperate` and the gateway."),
+    Setting("delegate-subagents", TOGETHER, SWITCH, True, "A handed-over Hermes may use subagents",
+            "They run on the models of the setting `helpers` and work in the same temporary copy. Needs Hermes 0.20 or newer."),
     Setting("claude-review", TOGETHER, SWITCH, True, "Claude reviews the work of Hermes before Hermes ends",
             "After a change of files, notostack runs the project's check and Claude reads the change. On a fault Hermes "
             "gets one try, then Claude repairs it. Uses your Claude plan. Needs the item `cooperate`, and works while "
@@ -124,8 +133,8 @@ SETTINGS = (
     Setting("rest-seconds", LIMITS, NUMBER, 300, "Leave a free model alone for this long after a failure",
             "Six times as long after the second failure in a row, then 24 and 72 times.", minimum=10, maximum=3_600,
             is_advanced=True),
-    Setting("delegate-seconds", LIMITS, NUMBER, 540, "Time for a task that one agent hands to the other",
-            "Claude Code stops a command after 10 minutes at most.", minimum=30, maximum=86_400, is_advanced=True),
+    Setting("delegate-seconds", LIMITS, NUMBER, 1_500, "Time for a task that one agent hands to the other",
+            "Claude Code stops a command in the foreground after 10 minutes, so it is told to run a handover in the background.", minimum=30, maximum=86_400, is_advanced=True),
     Setting("run-tiers", LIMITS, NUMBER, 3, "Tiers that `notostack run` tries before it gives up",
             "", minimum=1, maximum=5, is_advanced=True),
     Setting("gateway-docker", LIMITS, SWITCH, False, "Run the gateway in Docker",

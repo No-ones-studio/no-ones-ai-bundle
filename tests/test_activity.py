@@ -148,6 +148,14 @@ class ClaudeTests(FeedSandbox):
             ("handoff", "code:s1", "agent-a", "look"), ("handoff", "code:s1", "agent-b", "y"), ("return", "agent-b", "code:s1", "found")])
         self.assertEqual((second["parent"], second["title"], second["state"]), ("claude-code:s1:agent-a", "deeper", "done"))
 
+    def test_a_subagent_that_hands_its_report_back_is_done(self):
+        back = said(1, use("SubagentHandback", report="x"))
+        for records in ((back,), (back, heard(2, [result("ok")]))):
+            reader = ClaudeReader(Agent("a", "claude-code", "subagent"))
+            for record in records:
+                reader.take(record, START)
+            self.assertEqual(reader.agent.state, "done")
+
     def test_who_waits_for_whom(self):
         self.write(self.main, heard(0, "go"), said(1, use("Agent", prompt="x")), said(1, text("Meanwhile."), stop="end_turn"))
         path = self.main.with_suffix("") / "subagents" / "agent-a.jsonl"
@@ -258,12 +266,12 @@ class HermesTests(FeedSandbox):
         (self.home / "models.json").write_text(json.dumps([local, free, {"id": "sonnet", "tier": "sonnet", "provider": "anthropic"}]))
         for number, (provider, model) in enumerate([
                 ("notostack", "loc"), ("notostack", "fre"), ("notostack", "notostack-free"), ("notostack", "notostack-auto"), ("nous", "fre"), (None, "loc"),
-                ("notostack", "notostack-helper:loc"), ("notostack", "notostack-helper:gone")]):
+                ("notostack", "notostack-helper:loc"), ("notostack", "notostack-helper:gone"), ("notostack", "notostack-auto:loc")]):
             self.add("sessions", id=str(number), source="cli", started_at=START, billing_provider=provider, model=model)
             self.add("messages", session_id=str(number), role="user", content="x", timestamp=START)
         agents, _ = self.news()
-        self.assertEqual([agents[f"hermes:{n}"]["source"]["kind"] for n in range(8)],
-                         ["local", "free", "free", "mixed", "other", "local", "local", "mixed"])
+        self.assertEqual([agents[f"hermes:{n}"]["source"]["kind"] for n in range(9)],
+                         ["local", "free", "free", "mixed", "other", "local", "local", "mixed", "local"])
         self.assertEqual(agents["hermes:1"]["source"], {"kind": "free", "provider": "zai", "model": "fre"})
 
     def test_a_shortened_conversation_is_not_told_twice(self):
@@ -292,6 +300,23 @@ class HermesTests(FeedSandbox):
         self.add("sessions", id="a", source="cli", started_at=START)
         self.add("messages", session_id="a", role="user", content="go", timestamp=START)
         self.assertEqual(self.news()[1], [("prompt", "", "go")])
+
+    def test_the_subagents_of_a_handed_over_task_are_shown(self):
+        self.feed._hermes = self.root / "elsewhere"
+        self.add("sessions", id="a", source="cli", model="notostack-auto:x", started_at=START, input_tokens=20)
+        self.add("sessions", id="b", source="subagent", parent_session_id="a", started_at=START + 2, input_tokens=5)
+        self.add("messages", session_id="a", role="assistant", content="Two parts.", finish_reason="tool_calls", timestamp=START + 1)
+        self.add("messages", session_id="b", role="user", content="look", timestamp=START + 2)
+        self.add("messages", session_id="b", role="assistant", content="Nothing.", finish_reason="stop", timestamp=START + 3)
+        log = RunLog(self.home, "1-a", Agent("handover:1-a", "hermes", "handover", "hermes:s"), lambda: self.now)
+        log.agent.tokens["input"] = 100
+        poll = log.hermes_poll(self.hermes / "state.db")
+        poll(), poll()
+        log.end(False, "stopped")
+        agents, events = self.news()
+        self.assertEqual({name: (a["parent"], a["kind"], a["state"], a["tokens"]["input"]) for name, a in agents.items()}, {
+            "handover:1-a": ("hermes:s", "handover", "failed", 120), "handover:1-a/b": ("handover:1-a", "subagent", "done", 5)})
+        self.assertEqual(events, [("text", "", "Two parts."), ("prompt", "", "look"), ("text", "", "Nothing."), ("end", "", "stopped")])
 
 
 class RunTests(FeedSandbox):

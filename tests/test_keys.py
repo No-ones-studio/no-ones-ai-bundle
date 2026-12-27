@@ -117,7 +117,7 @@ class KeysTests(Sandbox):
         self.running, self.failing = True, {"zai-glm-4.7-flash"}
         code, out, _ = self.run_cli("keys", "--test")
         self.assertEqual((code, len(self.sent)), (1, 2))
-        self.assertIn("nvidia-nemotron-3-ultra: works", out)
+        self.assertIn("nvidia-nemotron-3.5-super-vl-120b-a12b: works", out)
 
     def test_end_of_input_keeps_what_was_added(self):
         self.typed = [KEY]

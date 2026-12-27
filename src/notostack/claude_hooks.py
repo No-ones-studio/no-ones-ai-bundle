@@ -32,7 +32,7 @@ REMOVABLE_HOOKS_KEY = frozenset(HOOK_CREATED[:2])  # file, hooks_key
 HOOKS = {
     MODULE: (EVENT, matcher(), HOOK_TIMEOUT_SECONDS),
     SORTING_MODULE: (PROMPT_EVENT, None, SORTING_TIMEOUT_SECONDS),
-    HANDOVER_MODULE: (EVENT, "|".join((*handover.EDITS, *handover.SHELLS)), HOOK_TIMEOUT_SECONDS),
+    HANDOVER_MODULE: (EVENT, "|".join((*handover.EDITS, *handover.SHELLS, *handover.AGENTS)), HOOK_TIMEOUT_SECONDS),
 }
 
 

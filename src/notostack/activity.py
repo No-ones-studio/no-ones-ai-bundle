@@ -26,7 +26,7 @@ from notostack.agents import CLAUDE_CODE, HERMES
 from notostack.catalog import LOCAL_TIER, CatalogError, load_models
 from notostack.fileio import make_private_dir
 from notostack.free_tier import main_repository
-from notostack.gateway import HELPER_MODEL, OWN_MODELS, ROTATING_MODEL
+from notostack.gateway import AUTO_MODEL, HELPER_MODEL, OWN_MODELS, ROTATING_MODEL
 from notostack.gateway import TOOL as GATEWAY
 from notostack.transcripts import META_SUFFIX, SUBAGENT_DIRNAME, model_name, parse_timestamp, transcript_paths, usage_counts
 
@@ -43,6 +43,7 @@ MAX_FULL = 20_000  # characters of one text that the page can open
 
 SESSION, SUBAGENT, HANDOVER = "session", "subagent", "handover"
 # WAITING: for an agent it started. IDLE: it finished its turn, and the next one is the person's.
+HAND_BACK = "SubagentHandback"  # the last thing a subagent of newer Claude Code versions does
 WORKING, WAITING, IDLE, DONE, FAILED = "working", "waiting", "idle", "done", "failed"
 PROMPT, TEXT, TOOL, RESULT, END = "prompt", "text", "tool", "result", "end"
 HANDOFF, RETURN = "handoff", "return"  # one agent started another, and that one ended
@@ -215,9 +216,12 @@ class ClaudeReader:
         for block in blocks:
             if block.get("type") == "tool_result":
                 call, text = str(block.get("tool_use_id")), _plain(block.get("content"))
+                is_over = self._tools.get(call) == HAND_BACK
                 found.append(_note(self.agent, Event(moment, self.agent.id, RESULT, self._tools.pop(call, ""), short(text),
                                                      block.get("is_error") is not True, call=call, added=added, removed=removed,
                                                      full=clip({"output": text, **change} if change else text))))
+                if is_over:
+                    self.agent.state = DONE
         text = _plain(content).strip()
         if text.startswith(INTERRUPTED):
             self.agent.state = IDLE
@@ -253,6 +257,8 @@ class ClaudeReader:
         found = [_note(self.agent, event) for event in found]
         if is_error:
             self.agent.state = FAILED
+        elif any(event.type == TOOL and event.name == HAND_BACK for event in found):  # its report goes out through a tool
+            self.agent.state = DONE
         elif message.get("stop_reason") in ("end_turn", "stop_sequence", "max_tokens", "refusal"):
             self.agent.state = DONE if self.agent.kind == SUBAGENT else IDLE
         return found
@@ -385,7 +391,8 @@ class RunLog:
 
     def __init__(self, home: Path, name: str, agent: Agent, clock: Callable[[], float]) -> None:
         self.agent, self._clock, self._path = agent, clock, home / RUNS_DIRNAME / f"{name}.jsonl"
-        self._lock, self._last = threading.Lock(), None
+        self._lock, self._last = threading.Lock(), {}
+        self._helpers: dict[str, Agent] = {}  # the subagents that the agent itself started
         try:
             make_private_dir(self._path.parent)
             for old in self._path.parent.glob("*.jsonl"):
@@ -396,16 +403,19 @@ class RunLog:
 
     def add(self, *events: Event) -> None:
         with self._lock:
-            state = asdict(self.agent)
-            lines = [json.dumps({"agent": state}, ensure_ascii=False)] if state != self._last else []
+            states = [asdict(agent) for agent in (self.agent, *self._helpers.values())]
+            lines = [json.dumps({"agent": state}, ensure_ascii=False) for state in states if state != self._last.get(state["id"])]
             lines += [json.dumps({"event": asdict(event)}, ensure_ascii=False) for event in events]
-            self._last = state
+            self._last = {state["id"]: state for state in states}
             try:
                 with open(self._path, "a", encoding="utf-8", newline="\n",
                           opener=lambda path, flags: os.open(path, flags, 0o600)) as file:
                     file.writelines(line + "\n" for line in lines)
             except OSError:
                 pass
+
+    def helpers_at_work(self) -> list[Agent]:
+        return [agent for agent in list(self._helpers.values()) if agent.state == WORKING]
 
     def note(self, type_: str, text: str = "", ok: bool = True) -> None:
         self.add(_note(self.agent, Event(self._clock(), self.agent.id, type_, text=short(text), ok=ok, full=clip(text))))
@@ -430,21 +440,32 @@ class RunLog:
 
     def hermes_poll(self, database: Path) -> Callable[[], None]:
         """What to call again and again while Hermes works in a home of its own."""
-        reader = HermesReader(database, 0.0)
+        reader = HermesReader(database, 0.0, f"{self.agent.id}/")
+        spent = dict(self.agent.tokens)  # by an attempt before this one
 
         def poll() -> None:
-            events = [replace(event, agent=self.agent.id) for event in reader.poll() if event.type != PROMPT]
+            events, own = reader.poll(), set()
             for agent in reader.agents.values():
                 if agent.kind == SESSION:
-                    self.agent.model, self.agent.tokens = agent.model or self.agent.model, dict(agent.tokens)
+                    own.add(agent.id)
+                    self.agent.model = agent.model or self.agent.model
+                    self.agent.tokens = {name: spent[name] + count for name, count in agent.tokens.items()}
                     self.agent.provider = agent.provider or self.agent.provider
-            self.add(*[_note(self.agent, event) for event in events])
+                else:
+                    self._helpers[agent.id] = agent
+            for agent in self._helpers.values():
+                if agent.parent in own or agent.parent is None:
+                    agent.parent = self.agent.id
+            self.add(*[_note(self.agent, replace(event, agent=self.agent.id)) if event.agent in own else event
+                       for event in events if event.agent not in own or event.type != PROMPT])
 
         return poll
 
     def end(self, ok: bool, text: str = "") -> None:
         event = _note(self.agent, Event(self._clock(), self.agent.id, END, text=short(text), ok=ok, full=clip(text)))
         self.agent.state = DONE if ok else FAILED
+        for agent in self._helpers.values():  # they end with it
+            agent.state = DONE if agent.state in (DONE, IDLE) else FAILED
         self.add(event)
 
 
@@ -551,8 +572,8 @@ class Feed:
             return {"kind": OTHER if agent.provider == API_KEY else CLAUDE_PLAN, "provider": "anthropic", "model": agent.model}
         found = None
         if agent.provider in (PROVIDER, ""):  # "": Hermes has no answer yet
-            helper, _, picked = agent.model.partition(":")  # notostack-helper:MODEL, where notostack picked the model
-            found = self._sources.get(agent.model) or (self._sources.get(picked) or self._sources.get(helper) if helper == HELPER_MODEL else None)
+            helper, _, picked = agent.model.partition(":")  # notostack-helper:MODEL or notostack-auto:MODEL
+            found = self._sources.get(agent.model) or (self._sources.get(picked) or self._sources.get(helper) if helper in (AUTO_MODEL, HELPER_MODEL) else None)
         return found or {"kind": OTHER, "provider": agent.provider, "model": agent.model}
 
     def _read_sources(self) -> dict[str, dict[str, str]]:

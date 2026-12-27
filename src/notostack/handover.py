@@ -2,13 +2,16 @@
 
 sorting.py calls ``begin`` when it finds a large piece of work in the user's message (setting `hand-over`: force). From
 then on Claude cannot edit files of the project in this session, until `notostack delegate --to hermes` has ended, well or
-badly, or the user writes again. This is a reminder that Claude cannot overlook, not a lock against a hostile agent. It
+badly, or the user writes again. The hook also asks Claude to give the work of its own subagents to Hermes (setting
+`agents-to-hermes`): the first call with a task is refused with that advice, the same call again goes through. This is a reminder that Claude cannot overlook, not a lock against a hostile agent. It
 runs before every command and edit, so it imports little and asks nobody. Any fault of its own lets the edit through.
 """
 
+import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import time
 from collections.abc import Callable
@@ -19,19 +22,29 @@ EVENT = "PreToolUse"
 DIRNAME, LOCK_FILENAME = "handovers", "handovers.lock"
 EDITS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 SHELLS = ("Bash", "PowerShell")
+AGENTS = ("Agent", "Task")
+GENERAL_AGENTS = (None, "", "general-purpose", "Explore")  # the others have instructions of their own, or this conversation
+TOLD_SUFFIX = ".agents"
+AFTER_FAILURE_SECONDS = 1800  # so long Claude's subagents work without a question
 SESSION_ENV = "CLAUDE_CODE_SESSION_ID"  # Claude Code gives it to the commands it runs
 START_SECONDS = 30  # a handover that has not begun by then was refused, or failed at once
 SPARE_SECONDS = 120  # after the time limit of the handover, for one that was killed
 KEPT_SECONDS = 86_400
 READS = frozenset(("cat", "cd", "cut", "diff", "du", "echo", "false", "file", "find", "grep", "head", "jq", "ls", "pwd", "rg", "sleep",
                    "sort", "stat", "tail", "tree", "true", "uniq", "wc", "which"))
+NOTOSTACK_READS = frozenset(("doctor", "gateway status", "help", "ledger show", "models", "report", "secret list", "settings", "version"))
 GIT_READS = frozenset(("blame", "diff", "grep", "log", "ls-files", "show", "status"))
 HANDOVER = re.compile(r"\bnotostack\s+delegate\b")
 QUIET = re.compile(r"\d?>>?\s*(?:/dev/null|&\d)")
 WHY = """[notostack] The user has set that Hermes does large jobs, and this message holds one, so {what} waits for Hermes. Hand the
-work over now: `notostack delegate --to hermes --apply "TASK"`, with a 10 minute timeout. As soon as that command has ended,
-well or badly, you can edit again. Do not look for a way around this. If Hermes cannot do the job, tell the user why in one
+work over now: `notostack delegate --to hermes --apply "TASK"`, with run_in_background: true. As soon as that command
+has ended, well or badly, you can edit again. Do not look for a way around this. If Hermes cannot do the job, tell the user why in one
 sentence and stop: the user's next message lifts this."""
+AGENT_WHY = """[notostack] Give this to Hermes instead: it works on free and local models and does not use the Claude quota.
+`notostack delegate --to hermes "TASK"` reads and reports; add `--apply` when it shall change files. Run it with
+run_in_background: true, one command for each part, all parts at once, and leave --model out. Hermes sees the files of the
+repository but not this conversation, and has no web access{shell}. If this task needs one of those, or is a quick look
+at a few files, start the same subagent again with the same prompt: it then goes through."""
 
 
 def _path(home: Path, session: Any) -> Path | None:
@@ -98,6 +111,49 @@ def ended(home: Path, session: Any, part: str, now: float) -> None:
         _change(path, change)
 
 
+def _told(home: Path, session: Any) -> Path | None:
+    path = _path(home, session)
+    return path.with_name(path.name + TOLD_SUFFIX) if path else None
+
+
+def failed(home: Path, session: Any, now: float) -> None:
+    """A handover went wrong, so Claude may use its own subagents for a while."""
+    path = _told(home, session)
+    if path:
+        _change(path, lambda state: {**state, "failed_at": now})
+
+
+def _agent_advice(home: Path, payload: dict[str, Any], given: dict[str, Any], now: float) -> str | None:
+    """Why Claude shall not start this subagent, or None. Imports here: this runs for few calls."""
+    from notostack.claude_adapter import STARTED_ENV
+
+    path, task = _told(home, payload.get("session_id")), given.get("prompt")
+    if (path is None or not isinstance(task, str) or given.get("subagent_type") not in GENERAL_AGENTS
+            or os.environ.get("NOTOSTACK_DELEGATED") or os.environ.get(STARTED_ENV)):
+        return None
+    name = hashlib.sha256(" ".join(task.split()).encode()).hexdigest()[:16]
+    state = _read(path) or {}
+    if name in state.get("told", ()) or now - state.get("failed_at", 0) < AFTER_FAILURE_SECONDS or not _can_hand_over(home, payload.get("cwd")):
+        return None
+    _change(path, lambda state: {**state, "told": [*state.get("told", ()), name]})
+    return AGENT_WHY.format(shell="" if "--shell" in task else " and no shell")
+
+
+def _can_hand_over(home: Path, cwd: Any) -> bool:
+    """Whether Hermes and a model that may work in this project are there. The gateway is not started for this."""
+    from notostack import gateway
+    from notostack.agents import AGENTS as TOOLS
+    from notostack.agents import HERMES
+    from notostack.free_tier import project_root
+    from notostack.settings import OFF, read
+    from notostack.sorting import pick_model
+
+    settings = read(home)
+    return (isinstance(cwd, str) and settings["agents-to-hermes"] and settings["hand-over"] != OFF
+            and bool(shutil.which(TOOLS[HERMES].command)) and (project_root(Path(cwd)) / ".git").exists()
+            and pick_model(home, Path(cwd)) is not None and gateway.status(home).healthy)
+
+
 def is_alone(home: Path, session: Any, part: str) -> bool:
     """Whether no other part of the job is at work."""
     path = _path(home, session)
@@ -111,9 +167,15 @@ def _only_reads(command: str) -> bool:
         return False
     for part in re.split(r"[;&|\n]+", text):
         words = part.split()
-        if words and not (words[0] in READS or words[0] == "git" and len(words) > 1 and words[1] in GIT_READS):
+        if words and not (words[0] in READS or words[0] == "git" and len(words) > 1 and words[1] in GIT_READS
+                          or words[0] == "notostack" and _notostack_only_reads(words[1:])):
             return False
     return True
+
+
+def _notostack_only_reads(words: list[str]) -> bool:
+    names = " ".join(word for word in words if not word.startswith("-"))
+    return "--check" not in words and (names in NOTOSTACK_READS or "--help" in words)
 
 
 def _waits(tool: Any, given: dict[str, Any], project: str, cwd: Any) -> str | None:
@@ -133,6 +195,9 @@ def respond(payload: Any, home: Path, now: float) -> dict[str, Any] | None:
         return None
     path, given = _path(home, payload.get("session_id")), payload.get("tool_input")
     state = _read(path) if path else None
+    if payload.get("tool_name") in AGENTS and isinstance(given, dict):
+        advice = _agent_advice(home, payload, given, now)
+        return _refusal(advice) if advice else None
     if state is None or not isinstance(given, dict):
         return None
     if now > max([state["until"], *state.get("running", {}).values()]):
@@ -142,8 +207,11 @@ def respond(payload: Any, home: Path, now: float) -> dict[str, Any] | None:
         _change(path, lambda state: {**state, "until": now + START_SECONDS})  # `delegate` itself makes it longer
         return None
     what = _waits(payload.get("tool_name"), given, state["project"], payload.get("cwd"))
-    return {"hookSpecificOutput": {"hookEventName": EVENT, "permissionDecision": "deny",
-                                   "permissionDecisionReason": WHY.format(what=what)}} if what else None
+    return _refusal(WHY.format(what=what)) if what else None
+
+
+def _refusal(why: str) -> dict[str, Any]:
+    return {"hookSpecificOutput": {"hookEventName": EVENT, "permissionDecision": "deny", "permissionDecisionReason": why}}
 
 
 def main(argv: list[str] | None = None) -> int:

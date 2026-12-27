@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.13.1 - 2026-12-27, patch
+
+More of the work goes to free and local models, and a handed-over task no longer ends with the first model that fails. Tried twice with real NVIDIA, Z.ai and local models on one computer (docs/STATUS.md); no saving has been measured.
+
+Upgrade notes: run `notostack install` once to get the wider hook and the refreshed notes, then `notostack models --check`, and restart open Claude Code and Hermes sessions.
+
+- **Another model goes on when one breaks off.** Up to three gateway models try a task handed to Hermes, in the same copy and from the files that are there. In a first real project 8 of 19 handovers had failed, each one started with `--model`, which used that model alone. `--model` now names the one that begins, and a line says so when another one did the work.
+- **A model that repeats the same call is replaced.** When Hermes marks a call as a repeat, the gateway goes on with another model, and after four repeats in a row it takes the tools away, so that the agent ends with an answer. In a trial a subagent wrote one file again and again until the 25 minutes were over.
+- **New model names `notostack-auto:MODEL`:** that model first, the others when it fails.
+- **A handed-over Hermes can use subagents** on free and local models (setting `delegate-subagents`). `notostack observe` shows them.
+- **Claude's own subagents:** when Claude wants to start a general one, a hook asks it once to give the task to Hermes; the same call again goes through (setting `agents-to-hermes`). A message that asks for free or local models is now handed over whatever its size.
+- **NVIDIA's models think shortly before each step** (setting `thinking`), because at their own default some thought for minutes. Providers that allow only a few requests a day (OpenRouter, Gemini) come after NVIDIA and Z.ai.
+- **`notostack models --check` tests the models of a llama-swap too**, and `notostack models` shows the file behind each name. The strongest local model is tried first. While one local model works for a subagent, the next task goes to a free one.
+- A free model that did not answer in the check stays in the list, after those that did, and keeps its last good result. A model gets 150 seconds for the check instead of 60.
+- `notostack delegate`: 25 minutes instead of 9 (`delegate-seconds`), so agents run it in the background; a line each minute says what the other agent and its subagents do; `--include PATH` puts files that are new to git into the copy; a note above the report says when the agent could not run anything; git's lock is waited for instead of failing.
+- While Claude's edits wait for Hermes, it can run the notostack commands that only show something.
+- `notostack observe` shows a finished Claude subagent as done. Newer Claude Code versions end one in a way that looked like work for 15 more minutes.
+- **[What we would like to add](docs/PLANS.md)**, and where you can help. CONTRIBUTING.md links to it.
+
 ## v0.13.0 - 2026-12-26, minor
 
 Large work goes to free and local models first and Claude reviews it, a page in the browser shows the agents live and holds every setting, and the README is short.

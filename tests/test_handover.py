@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from notostack import delegate, handover
+from notostack.claude_adapter import STARTED_ENV
 from notostack.settings import save
 from test_sorting import SortingSandbox
 
@@ -45,10 +46,12 @@ class HandoverTests(SortingSandbox):
 
     def test_commands_that_only_read_go_through(self):
         self.respond()
-        for command in ("ls -la src && git status --short", "cd src; grep -rn 'def x' . | head -5", "cat a.py 2>/dev/null", "git diff 2>&1 | tail"):
+        for command in ("ls -la src && git status --short", "cd src; grep -rn 'def x' . | head -5", "cat a.py 2>/dev/null", "git diff 2>&1 | tail",
+                        "notostack report --json | head", "notostack models", "notostack gateway status", "notostack work --help"):
             self.assertIsNone(self.bash(command), command)
         for command in ("cat > a.py <<'E'\nx\nE", "python3 make.py", "sed -i s/a/b/ a.py", "git apply x.patch", "ls && rm a.py", "echo $(rm a.py)",
-                        "find . -name x -delete", "git"):
+                        "find . -name x -delete", "git", "notostack models --check", "notostack settings hand-over off", "notostack work x",
+                        "notostack"):
             self.assertIn("this command waits", self.bash(command) or "", command)
 
     def test_the_next_message_of_the_user_lifts_it_but_not_a_notice_of_claude_code(self):
@@ -120,6 +123,36 @@ class HandoverTests(SortingSandbox):
                     mock.patch("sys.stdout", new_callable=io.StringIO) as out:
                 self.assertEqual(handover.main(["--home", str(self.home)]), 0)
             self.assertEqual(out.getvalue(), "")
+
+    def agent(self, prompt="read all of src", now=NOW, healthy=True, **more):
+        with mock.patch("notostack.gateway.status", lambda home: mock.Mock(healthy=healthy)):
+            return self.tool("Agent", now=now, prompt=prompt, **more)
+
+    def test_a_general_subagent_is_offered_to_hermes_once(self):
+        self.assertIn("notostack delegate --to hermes", self.agent())
+        self.assertIsNone(self.agent("read  all of\nsrc"), "the same task again")
+        self.assertIsNotNone(self.agent("another task", subagent_type="Explore"))
+        self.assertIsNotNone(self.agent(session="other"))
+        self.assertIsNone(self.edit(), "edits are not held")
+        for kind in ("fork", "Plan", "my-reviewer"):
+            self.assertIsNone(self.agent("new", subagent_type=kind))
+
+    def test_after_a_handover_that_failed_subagents_start_at_once(self):
+        args = argparse.Namespace(to="hermes", timeout=None)
+        for code, is_free in ((0, False), (delegate.FAILURE_EXIT_CODE, True)):
+            with mock.patch("notostack.delegate._run_task", lambda *_: code), mock.patch.dict(os.environ, {handover.SESSION_ENV: "s"}):
+                delegate.run(args, self.home, lambda: NOW)
+            self.assertEqual(self.agent(f"after {code}", now=NOW + 5) is None, is_free)
+        self.assertIsNotNone(self.agent("later", now=NOW + handover.AFTER_FAILURE_SECONDS + 1))
+
+    def test_subagents_start_where_hermes_cannot_work_or_the_user_said_so(self):
+        self.assertIsNone(self.agent(healthy=False))
+        for name in (delegate.RUNNING_ENV, STARTED_ENV):
+            with mock.patch.dict(os.environ, {name: "1"}):
+                self.assertIsNone(self.agent())
+        for off in ({"agents-to-hermes": "off"}, {"agents-to-hermes": "on", "hand-over": "off"}):
+            save(self.home, off)
+            self.assertIsNone(self.agent())
 
     def test_old_ones_are_cleared_away(self):
         self.respond()

@@ -2,6 +2,7 @@
 
 For each provider in free_providers.json that has a ``check`` entry and a stored key: read the provider's own model
 list, keep what is free there, and send each candidate one request with a few questions of rising difficulty, to be answered through a tool.
+The models of a llama-swap on this computer get the same questions (``check_local``), and their real names are looked up.
 The result is ``<home>/found_models.json``. ``catalog.load_models`` adds its models to those of models.json, which is
 never changed here. Keys go only to the provider they belong to, and no project text is sent.
 """
@@ -14,18 +15,18 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Collection, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from notostack.adapters import local_opener
-from notostack.catalog import FOUND_FILENAME, is_small, read_found
+from notostack.catalog import FOUND_FILENAME, LOCAL_TIER, is_small, read_found
 from notostack.fileio import atomic_write_text, make_private_dir
 from notostack.free_providers import FreeProvider
 from notostack.settings import read
 
-ANSWER_SECONDS = 60
+ANSWER_SECONDS = 150  # NVIDIA itself gives up after 125
 LOCAL_SECONDS = 300
 LIST_SECONDS = 20
 AT_ONCE = 3  # requests per provider
@@ -33,10 +34,13 @@ MAX_CANDIDATES = 24  # per provider
 MAX_BYTES = 20_000_000
 MIN_CONTEXT_TOKENS = 64_000
 BUSY = 429
+REFUSED = (400, 422)  # it does not know a field of the request
+PASSING = (0, BUSY, 500, 502, 503, 504)  # it may answer later
+RETRY_AFTER_SECONDS = 5
 CONNECTION_ERRORS = (OSError, ValueError, http.client.HTTPException)  # the last one: an answer that breaks off
 # Names of models that do something other than chat with tools.
 OTHER_KINDS = re.compile(
-    r"embed|guard|safety|reward|rerank|translat|detect|clip|whisper|tts|audio|image|video|speech|retriev|pii|parse|"
+    r"embed|guard|safety|reward|rerank|translat|detect|clip|whisper|tts|\bstt\b|audio|image|video|speech|retriev|pii|parse|"
     r"cosmos|calibration|deci[ds]|starcoder|topic|lyria|imagen|veo|robotics|live|preview-tts|aqa", re.IGNORECASE)
 # Easy to hard, each with one right number. The share of right answers ranks the models.
 QUESTIONS = (
@@ -67,11 +71,18 @@ class Tested:
     has_tools: bool = False
     score: int = 0  # right answers, of len(QUESTIONS)
     context_tokens: int | None = None
+    effort: str | None = None  # the field that it was tested with
+    name: str | None = None  # of a local model: the file it is in
 
     @property
     def is_usable(self) -> bool:
         """A busy model stays: the gateway passes over it and tries it again later."""
         return self.has_tools or self.status == BUSY
+
+    @property
+    def may_recover(self) -> bool:
+        """It did not answer this time only. It stays in the catalog, after every model that did."""
+        return self.has_tools or self.status in PASSING
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -141,20 +152,33 @@ def _answer(data: Any) -> tuple[bool, int]:
 
 
 def test_model(provider: FreeProvider, name: str, window: int | None, key: str, ask: Fetch) -> Tested:
-    return _test(provider.check["chat_url"], provider.secret, name, window, key, ask, ANSWER_SECONDS)
+    def test(effort: str | None) -> Tested:
+        return _test(provider.check["chat_url"], provider.secret, name, window, key, ask, ANSWER_SECONDS, effort)
+
+    effort = provider.check.get("effort")
+    tested = test(effort)
+    if effort and tested.status in REFUSED:
+        effort = None
+        tested = test(None)
+    if tested.status in PASSING and tested.status not in (0, BUSY):  # its server had no room at that moment
+        time.sleep(RETRY_AFTER_SECONDS)
+        tested = test(effort)
+    return tested
 
 
-def _test(url: str, provider: str, name: str, window: int | None, key: str, ask: Fetch, seconds: float) -> Tested:
+def _test(url: str, provider: str, name: str, window: int | None, key: str, ask: Fetch, seconds: float,
+          effort: str | None = None) -> Tested:
     started = time.monotonic()
     status, data = ask(url, key, {
         "model": name, "messages": [{"role": "user", "content": TASK}], "tools": [TOOL], "max_tokens": 8000,
+        **({"reasoning_effort": effort} if effort else {}),
     }, seconds)
     has_tools, score = _answer(data)
-    return Tested(provider, name, status, round(time.monotonic() - started, 1), has_tools, score if has_tools else 0, window)
+    return Tested(provider, name, status, round(time.monotonic() - started, 1), has_tools, score if has_tools else 0, window, effort)
 
 
 def _fetch_local(url: str, key: str, body: dict | None, seconds: float) -> tuple[int, Any]:
-    request = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    request = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(), headers={"Content-Type": "application/json"})
     try:
         with local_opener().open(request, timeout=seconds) as response:
             return response.status, json.loads(_read(response, time.monotonic() + seconds))
@@ -167,6 +191,67 @@ def _fetch_local(url: str, key: str, body: dict | None, seconds: float) -> tuple
 def test_local(port: int, name: str) -> Tested:
     """The same questions for a model that a program on this computer serves. It has to be loaded first."""
     return _test(f"http://127.0.0.1:{port}/v1/chat/completions", "local", name, None, "", _fetch_local, LOCAL_SECONDS)
+
+
+def _real_name(port: int, name: str) -> tuple[str | None, int | None]:
+    """The file and the context window of a llama-swap model, from the llama.cpp server behind it, which this loads."""
+    _, data = _fetch_local(f"http://127.0.0.1:{port}/upstream/{quote(name, safe='')}/props", "", None, LOCAL_SECONDS)
+    try:
+        file = re.split(r"[/\\]", str(data.get("model_path") or ""))[-1]
+        window = data.get("default_generation_settings", {}).get("n_ctx")
+        return re.sub(r"\.gguf$", "", file) or None, window if isinstance(window, int) and window > 0 else None
+    except AttributeError:
+        return None, None
+
+
+def check_local(port: int, names: Iterable[str], may_run: Callable[[], bool],
+                write: Callable[[str], None] = print) -> list[Tested]:
+    """Test the chat models that llama-swap has, one after the other: it loads each for its test. ``may_run`` is asked
+    before each one, so that a game that starts meanwhile gets the graphics card."""
+    results: list[Tested] = []
+    for name in names:
+        if OTHER_KINDS.search(name):
+            continue
+        if not may_run():
+            write("the setting local-check says that local models may not run now, so the others were not tested")
+            break
+        file, window = _real_name(port, name)
+        if file and OTHER_KINDS.search(file):
+            continue
+        is_roomy = window is None or window >= MIN_CONTEXT_TOKENS  # a long thought does not fit into a small window
+        tested = replace(test_local(port, name) if is_roomy else Tested("local", name, 200, 0), name=file, context_tokens=window)
+        write(f"local: {name} is {file or 'of an unknown file'}, {window or '?'} tokens of context: "
+              + (f"{tested.score} of {len(QUESTIONS)} right in {tested.seconds:.0f} s" if tested.has_tools else "no usable answer"
+                 if is_roomy else f"not tested, since an agent needs {MIN_CONTEXT_TOKENS}"))
+        results.append(tested)
+    return results
+
+
+def save_local(home: Path, results: Iterable[Tested]) -> None:
+    """Write the results beside those of the free models. Of several names for one file, the largest window is kept. A
+    model that was not tested this time keeps its last result."""
+    best: dict[str, Tested] = {}
+    for tested in results:
+        other = best.get(tested.name or tested.upstream)
+        if other is None or (tested.context_tokens or 0) > (other.context_tokens or 0):
+            best[tested.name or tested.upstream] = tested
+    ranked = sorted(best.values(), key=lambda t: (is_small(t.name or t.upstream), -t.score, t.seconds))
+    if not ranked:
+        return
+    data = read_found(home) or {"checked_at": 0, "providers": [], "models": []}
+    seen = {tested.upstream for tested in results} | {tested.name for tested in ranked}
+    models = [{"model": {"id": tested.upstream, "tier": LOCAL_TIER, "provider": "litellm", "upstream": tested.upstream,
+                         **({"context_tokens": tested.context_tokens} if tested.context_tokens else {})},
+               "name": tested.name, "is_usable": tested.has_tools, "tools": tested.has_tools, "score": tested.score,
+               "seconds": tested.seconds, "status": tested.status} for tested in ranked]
+    kept = [item for item in data["models"] if not (item["model"]["tier"] == LOCAL_TIER
+                                                    and {item["model"]["upstream"], item.get("name")} & seen)]
+    _write(home, {**data, "models": [*kept, *models]})
+
+
+def _write(home: Path, data: dict[str, Any]) -> None:
+    make_private_dir(home)
+    atomic_write_text(home / FOUND_FILENAME, json.dumps(data, indent=1, ensure_ascii=False) + "\n")
 
 
 def check(providers: Iterable[FreeProvider], read_key: Callable[[str], str | None], ask: Fetch = fetch,
@@ -203,6 +288,7 @@ def save(home: Path, results: Iterable[tuple[FreeProvider, Tested]], now: float,
     keeps the models of the last check, and the next `install` checks again."""
     results = list(results)
     models, seen, providers = [], set(), {provider.secret for provider, _ in results}
+    before = {item["model"].get("upstream"): item for item in read_found(home).get("models", ())}
     ranked = sorted(results, key=lambda pair: (is_small(pair[1].upstream), -pair[1].score, not pair[1].has_tools, pair[1].seconds))
     for provider, tested in ranked:
         name = model_id(provider, tested.upstream)
@@ -213,12 +299,18 @@ def save(home: Path, results: Iterable[tuple[FreeProvider, Tested]], now: float,
                  "upstream": provider.check["prefix"] + tested.upstream}
         if tested.context_tokens:
             entry["context_tokens"] = tested.context_tokens
-        models.append({"model": entry, "is_usable": tested.is_usable, "tools": tested.has_tools, "score": tested.score,
+        if tested.effort:
+            entry["effort"] = tested.effort
+        old = before.get(entry["upstream"], {})
+        if not tested.has_tools and tested.may_recover and old.get("tools"):  # what it could do before counts
+            models.append({**old, "model": {**old["model"], "id": name}})
+            continue
+        models.append({"model": entry, "is_usable": tested.may_recover, "tools": tested.has_tools, "score": tested.score,
                        "seconds": tested.seconds, "status": tested.status})
     models += [item for item in read_found(home).get("models", ())
-               if item["model"].get("secret") in stored and item["model"]["secret"] not in providers]
-    make_private_dir(home)
-    atomic_write_text(home / FOUND_FILENAME, json.dumps({"checked_at": now, "providers": sorted(providers), "models": models}, indent=1, ensure_ascii=False) + "\n")
+               if item["model"]["tier"] == LOCAL_TIER
+               or item["model"].get("secret") in stored and item["model"]["secret"] not in providers]
+    _write(home, {"checked_at": now, "providers": sorted(providers), "models": models})
 
 
 def is_due(home: Path, providers: Iterable[FreeProvider], stored: set[str], now: float) -> bool:
