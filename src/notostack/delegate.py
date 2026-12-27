@@ -639,7 +639,7 @@ def delegate(
     log.note(PROMPT, task)
     thinking = thinking or effort.judge(home, project, task)
     if thinking:
-        log.note(TEXT, f"thinks before each step: {thinking}")
+        log.note(TEXT, f"effort for this task: {thinking} (for models that know such a field)")
     failure: str | None = "it was stopped"
     try:
         _git(snapshot.root, "worktree", "add", "--detach", "--quiet", str(worktree), snapshot.commit)

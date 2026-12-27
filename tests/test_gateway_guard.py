@@ -457,6 +457,25 @@ class RotationTests(unittest.TestCase):
         self.assertEqual([(body.get("extra_body"), "reasoning_effort" in body) for body in bodies],
                          [({"reasoning_effort": "high"}, False), (None, False)], "a model asked for by its name")
 
+    def test_a_single_question_leaves_the_provider_free_for_the_next_task(self):
+        question = [{"role": "user", "content": "HAND or KEEP?"}]
+        self.ask(messages=question)
+        self.assertEqual((self.asked, self.talk("work")), (["a"], ["a"]))
+        self.assertNotEqual(self.talk("other work"), ["a"], "an agent at work counts")
+
+    def test_hard_work_begins_with_a_model_that_can_think_longer(self):
+        self.guard._efforts = frozenset("b")
+        for effort, model in (("low", "a"), ("high", "b")):
+            self.setUp()
+            self.guard._efforts = frozenset("b")
+            self.ask(messages=[{"role": "user", "content": effort}], reasoning_effort=effort)
+            self.assertEqual(self.asked, [model])
+        self.guard._rotation._facts = {"a": {"score": 5}, "b": {"score": 2}, "c": {"score": 5}}
+        self.ask(messages=[{"role": "user", "content": "x"}], reasoning_effort="high")
+        self.assertNotEqual(self.asked, ["b"], "but not with a weak one")
+        self.ask(f"{AUTO}:c", messages=[{"role": "user", "content": "y"}], reasoning_effort="high")
+        self.assertEqual(self.asked, ["c"], "nor instead of the one that was named")
+
     def test_a_model_that_refuses_an_effort_is_asked_without_it_and_not_again(self):
         self.guard._efforts, asked = frozenset("a"), []
 

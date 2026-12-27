@@ -135,9 +135,9 @@ class Rotation:
 
         return sorted(self._ids, key=place)
 
-    def take(self, talk, model_id):
-        """This conversation uses the model from now on."""
-        self._talks[talk] = (model_id, self._clock())
+    def take(self, talk, model_id, is_running=True):
+        """This conversation uses the model from now on. ``is_running``: more requests of it are to be expected."""
+        self._talks[talk] = (model_id, self._clock() if is_running else float("-inf"))
         self._talks.move_to_end(talk)
         while len(self._talks) > MAX_TALKS:
             self._talks.popitem(last=False)
@@ -353,6 +353,10 @@ class Guard:
             self._rotation.give_up(talk)
         if repeats >= REPEATS_WITHOUT_TOOLS:
             data = {name: value for name, value in data.items() if name not in TOOL_FIELDS}
+        is_new = not self._rotation.model_of(talk) and ":" not in data["model"]
+        if is_new and EFFORTS.get(str(data.get(EFFORT_FIELD))) == "high" and order and order[0] not in self._local_ids:
+            # Hard work goes to a model that can be told to think long, when one of the good ones can.
+            order = sorted(order, key=lambda i: not (self._effort(data, i) and self._rotation.is_as_good(i, is_lead)))
         if any(self._rotation.is_stuck(model_id, talk) for model_id in order):
             order = sorted(order, key=lambda i: (self._rotation.rests(i), self._rotation.is_stuck(i, talk)))
         headers = [pair for pair in scope["headers"] if pair[0].lower() != b"content-length"]
@@ -361,7 +365,7 @@ class Guard:
             is_other_ready = any(self._rotation.is_as_good(other, True) if is_lead and model_id not in self._local_ids
                                  else not self._rotation.rests(other) for other in order[place + 1:])
             seconds = min(self._patience, self._answer_seconds) if data.get("stream") and is_other_ready else self._answer_seconds
-            self._rotation.take(talk, model_id)
+            self._rotation.take(talk, model_id, not _is_one_question(data))
             effort = self._effort(data, model_id)
             for asked in (effort, None) if effort else (None,):
                 body = json.dumps(_with_effort({**data, "model": model_id}, asked)).encode()
@@ -507,6 +511,12 @@ def _conversation(data):
     start = messages[:2] if isinstance(messages, list) else messages
     text = json.dumps([data.get("model"), data.get("instructions"), start], sort_keys=True, default=str)
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _is_one_question(data):
+    """Such as the sorting of a message: over with its answer, so its provider has room for the next task."""
+    messages = data.get("messages")
+    return isinstance(messages, list) and len(messages) == 1 and not data.get("tools")
 
 
 def _repeats(data):
