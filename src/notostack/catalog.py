@@ -6,7 +6,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
-from notostack.settings import SettingsError, read
+from notostack.settings import BY_TASK, SettingsError, read
 
 TIERS = ("local", "free", "haiku", "sonnet", "opus")
 TASK_TYPES = ("trivial", "explain", "edit", "debug", "review", "refactor", "design")
@@ -279,7 +279,8 @@ def _found_models(home: Path, thinking: str) -> tuple[Model, ...]:
     usable = [entry["model"] for entry in read_found(home).get("models", ()) if entry["is_usable"]]
     try:
         models = parse_models(json.dumps(usable), FOUND_FILENAME) if usable else ()
-        return tuple(replace(m, effort=thinking if thinking in EFFORTS else None) if m.effort else m for m in models)
+        effort = "low" if thinking == BY_TASK else thinking if thinking in EFFORTS else None  # by task: unless the request says more
+        return tuple(replace(m, effort=effort) if m.effort else m for m in models)
     except CatalogError:  # notostack's own file; the next check writes it again
         return ()
 

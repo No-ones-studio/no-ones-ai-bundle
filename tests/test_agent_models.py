@@ -99,6 +99,14 @@ class ContentTests(unittest.TestCase):
             shown = choice.task_parameters({})["run_on"]["enum"]
             self.assertEqual((shown[:3], "small" in shown), (["any", "big", "f0"], False))
             self.assertIn("big (Qwen3.6-35B): 5 of 5 in the test, 2 s, provider this computer", choice.description({}))
+            self.assertEqual(choice.task_parameters({})["thinking"]["enum"], ["short", "long"])
+            self.assertEqual([choice.route_task(task, {}).get("reasoning_effort") for task in ({}, {"thinking": "long"})], ["low", "high"])
+            save(home, {"thinking": "high"})
+            with mock.patch.dict(sys.modules, fakes):
+                exec(compile(hermes_choice(home), "plugin", "exec"), names)
+            choice = names["Choice"]()
+            self.assertNotIn("thinking", choice.task_parameters({}))
+            self.assertNotIn("reasoning_effort", choice.route_task({"thinking": "long"}, {}))
 
     def test_hermes_is_asked_once_to_check_its_work_and_told_of_files_outside_the_project(self):
         directory = tempfile.TemporaryDirectory()

@@ -35,7 +35,7 @@ The first view shows in 3D what Claude Code, Hermes and the tasks between them d
 | `helpers` | `local-first` | the same for the tasks Hermes hands to its subagents (`notostack-helper`) |
 | `agent-picks-model` | on | Hermes picks a model for each subagent |
 | `final-check` | on | before it ends, Hermes reads the task again, runs its commands and tests, and moves files it saved outside the project (one more step; needs `agent-picks-model`) |
-| `thinking` | `low` | how long NVIDIA's models think before each step: `low`, `high`, or `auto` for the provider's own default, with which some think for minutes |
+| `thinking` | `by-task` | how long models think before each step. `by-task`: a small model reads what is handed over and says how hard it is, Hermes says it for each subagent, and a second try after a failing check thinks longer; for NVIDIA's models and for what notostack lets Claude do. `low`, `high`, or `auto` (the provider's own default, with which some think for minutes): fixed, for NVIDIA's models alone |
 | `local-model`, `local-context` | none, 65536 | a local model from Ollama or llama-swap, without writing `models.json`, and its context window |
 | `local-check` | none | a command that says whether local models may run now |
 | `hand-over`, `sort-seconds` | `force`, 10 | a free or local model reads each longer message to Claude Code; large work goes to Hermes first (`advice`: Claude decides, `off`: no message is read); the longest wait for it |

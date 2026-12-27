@@ -119,7 +119,7 @@ class FailOpenLoggingTests(unittest.TestCase):
         self.assertIn("hookSpecificOutput", json.loads(expected[1]))
 
     def test_logging_error_on_unchanged_decision_still_exits_zero_with_no_output(self):
-        text = json.dumps(event({"prompt": "p", "subagent_type": "Explore", "model": "haiku"}))
+        text = json.dumps(event({"prompt": "p", "subagent_type": "Plan", "model": "haiku"}))
         with mock.patch("notostack.hook_handler.append_record", side_effect=OSError("read-only")):
             self.assertEqual(self.run_with(text), (0, ""))
 

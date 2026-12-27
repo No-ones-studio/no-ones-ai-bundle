@@ -49,8 +49,9 @@ class ReviewTests(Sandbox):
     def git(self, *args):
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@localhost", "-C", str(self.repo), *args], check=True)
 
-    def claude_says(self, prompt, cwd, write, model, timeout, log):
+    def claude_says(self, prompt, cwd, write, model, timeout, log, thinking):
         self.calls.append((prompt, cwd, write, model))
+        self.thinking = thinking
         self.limits.append(timeout)
         self.now += self.takes
         answer = self.answers.pop(0)
@@ -96,6 +97,7 @@ class ReviewTests(Sandbox):
         second = self.ask(step=1)
         self.assertIn("I changed line 1", second.message)
         self.assertTrue(second.is_last)
+        self.assertEqual(self.thinking, "high", "the repair after a failed try")
         self.assertEqual([write for _, _, write, _ in self.calls], [False, False, True])
         self.assertIn("still wrong", self.calls[-1][0])
 

@@ -35,7 +35,7 @@ from notostack.fileio import atomic_write_text, make_private_dir
 from notostack.manifest import Manifest, read_manifest, update_manifest
 from notostack.registry import ToolSpec
 from notostack.router import FREE_TIER
-from notostack.settings import DEFAULTS, FREE_FIRST, FREE_ONLY, LOCAL_FIRST, LOCAL_ONLY, read
+from notostack.settings import BY_TASK, DEFAULTS, FREE_FIRST, FREE_ONLY, LOCAL_FIRST, LOCAL_ONLY, read
 
 TOOL = "litellm"
 GATEWAY_DIRNAME = "gateway"
@@ -465,6 +465,7 @@ def guard_settings(home: Path, catalog: Sequence[Model], rendered: GatewayConfig
     return {
         "models": models, "rotating": ROTATING_MODEL, "state": f"{gateway_docker.CONTAINER_STATE}/{ROTATION_FILENAME}" if settings[DOCKER_SETTING] else str(rotation_path(home)),
         "rotate": [m.id for m in _agent_sized(catalog, FREE_TIER) if m.id in served],
+        "efforts": [m.id for m in catalog if m.effort and m.id in served] if settings["thinking"] == BY_TASK else [],
         "facts": free_facts(home, catalog), "auto": AUTO_MODEL, "helper": HELPER_MODEL,
         "auto_local": [m.id for m in _best_local(home, _agent_sized(catalog, LOCAL_TIER)) if m.id in served],
         "lead": settings["lead"], "helpers": settings["helpers"], "is_spread": settings["spread"],

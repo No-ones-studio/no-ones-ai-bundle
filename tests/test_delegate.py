@@ -530,6 +530,31 @@ class SeparateHermesTests(DelegateSandbox):
         self.assertEqual(command[:2], ["/py", "boot"])
         self.assertEqual((env["HERMES_WRITE_SAFE_ROOT"], env["HERMES_INSTALL_STATE_DIR"]), (str(cwd), str(home / "state")))
 
+    def test_it_thinks_as_long_as_the_task_needs_and_longer_after_a_failing_check(self):
+        self.separately()
+        self.act = lambda cwd: self.seen.append(json.loads((Path(self.calls[-1][2]["HERMES_HOME"]) / "config.yaml").read_text(encoding="utf-8")))
+        with (mock.patch("notostack.delegate.pick_gateway_model", lambda *args: Model(**LOCAL)),
+              mock.patch("notostack.effort.judge", return_value="medium") as judge):
+            self.delegate("look")
+            self.delegate("--thinking", "low", "look")
+            judge.return_value = None
+            self.delegate("look")
+        self.assertEqual([config.get("agent") for config in self.seen], [{"reasoning_effort": "medium"}, {"reasoning_effort": "low"}, None])
+        self.assertEqual(judge.call_count, 2)
+        with mock.patch("notostack.delegate.delegate", side_effect=delegate.DelegateError("x")) as again, redirect_stderr(io.StringIO()):
+            for value, expected in (("by-task", "high"), ("low", None)):
+                save(self.home, {"thinking": value})
+                delegate._try_again(self.home, self.repo, "hermes", "t", delegate.Report("", "m", 0, 0, None, ()), "fails", shell=False,
+                                    model=None, end=time.time() + 900, clock=time.time)
+                self.assertEqual(again.call_args.kwargs["thinking"], expected)
+
+    def test_claude_gets_the_effort_too(self):
+        for level in ("high", None):
+            with mock.patch("notostack.effort.judge", return_value=level):
+                self.delegate("look", to="claude-code")
+            command = self.calls[-1][0]
+            self.assertEqual(command[command.index("--effort") + 1] if level else "--effort" in command, level or False)
+
     def test_it_may_use_subagents_on_the_models_of_the_setting(self):
         self.separately()
         plugin = self.root / "hermes" / delegate.HERMES_CHOICE

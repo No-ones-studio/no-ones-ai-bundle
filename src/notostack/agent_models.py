@@ -34,7 +34,7 @@ from notostack.gateway_key import HOME_FLAG, MODULE
 from notostack.manifest import Manifest, OwnedBlock, update_manifest
 from notostack.markers import HASH_STYLE, upsert_block
 from notostack.router import FREE_TIER
-from notostack.settings import DEFAULTS, read
+from notostack.settings import BY_TASK, DEFAULTS, read
 from notostack.textfile import write_user_file
 
 BLOCK_ID = "gateway-models"
@@ -146,6 +146,11 @@ class Gateway(ProviderProfile):
             cwd = ""
         return gateway_key(cwd or NO_PROJECT), "{PROVIDER}"
 
+    def build_api_kwargs_extras(self, *, reasoning_config=None, **context):
+        # The gateway passes it on to the models that know it (`notostack settings thinking`).
+        effort = (reasoning_config or {{}}).get("effort") if (reasoning_config or {{}}).get("enabled", True) else "none"
+        return {{}}, {{"reasoning_effort": effort}} if effort else {{}}
+
     def get_model_context_length(self, model):
         # Else Hermes takes the window of whatever the gateway lists: outside listed projects, a local model's.
         return WINDOWS.get(model) or WINDOWS.get((model or "").partition(":")[0])  # notostack-helper:MODEL
@@ -215,6 +220,7 @@ SHOWN = 10
 SMALLEST = {AGENT_CONTEXT_TOKENS}  # Hermes refuses a smaller context window
 IS_CHECKED = {settings["final-check"]}
 IS_REVIEWED = {settings["claude-review"]}
+THINKING = {{"short": "low", "long": "high"}} if {settings["thinking"] == BY_TASK} else {{}}
 TASKS = {{}}  # what the user asked last in each session
 ENDED = set()  # the sessions whose work has been reviewed
 ANSWERED = {{}}  # the last question of Hermes in each session that one of the callbacks took
@@ -249,7 +255,10 @@ class Choice(DelegationProvider):
         return "The agent picks a free or local model for each subagent (notostack gateway)."
 
     def task_parameters(self, config):
-        return {{"run_on": {{"type": "string", "enum": ["any", *found()], "description": (
+        thinking = {{"thinking": {{"type": "string", "enum": [*THINKING], "description": (
+            "How long this subagent thinks before each step. short for routine work, and when you leave it out. long only for a hard "
+            "part, where a mistake is easy and hard to see: each step then takes much longer.")}}}} if THINKING else {{}}
+        return {{**thinking, "run_on": {{"type": "string", "enum": ["any", *found()], "description": (
             "The model for this subagent. Leave it out or say any for simple parts. For a hard part take one that is "
             "strong in the test, and give parallel parts models of different providers.")}}}}
 
@@ -262,7 +271,8 @@ class Choice(DelegationProvider):
     def route_task(self, task, config):
         chosen = task.get("run_on")
         model = f"{HELPER_MODEL}:{{chosen}}" if chosen in found() else "{HELPER_MODEL}"
-        return {{"provider": "{PROVIDER}", "model": model, "label": chosen or "any"}}
+        effort = THINKING.get(task.get("thinking") or "short")
+        return {{"provider": "{PROVIDER}", "model": model, "label": chosen or "any", **({{"reasoning_effort": effort}} if effort else {{}})}}
 
 
 def project():

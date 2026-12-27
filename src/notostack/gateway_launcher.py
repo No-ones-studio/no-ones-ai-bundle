@@ -53,6 +53,9 @@ RESET_TIME = re.compile(r"X-RateLimit-Reset\W+(\d{13})\b")
 SHARED_LIMIT = "free-models-per-day"  # OpenRouter: one limit for all its free models
 # The request itself may be at fault (too long, a field this model does not know): try the next model, rest none.
 REQUEST_FAULTS = frozenset({400, 413, 422})
+# What agents ask for, as the values that NVIDIA's models know.
+EFFORT_FIELD = "reasoning_effort"
+EFFORTS = {"none": "low", "minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "high", "max": "high", "ultra": "high"}
 TOOL_FIELDS = frozenset({"tools", "tool_choice", "parallel_tool_calls"})
 CLIENT_GONE = 499  # LiteLLM's status when the agent closed the connection: no model is at fault
 CHECK_SECONDS = 5  # a check of the local models that takes longer counts as no
@@ -242,7 +245,7 @@ class Guard:
 
     def __init__(self, app, master_key, local_key, models, rotating, rotation, answer_seconds=ANSWER_SECONDS,
                  auto=None, auto_local=(), helper=None, may_use_local=None, patience=PATIENCE_SECONDS,
-                 whole=WHOLE_ANSWER_SECONDS, lead=FREE_FIRST, helpers=LOCAL_FIRST):
+                 whole=WHOLE_ANSWER_SECONDS, lead=FREE_FIRST, helpers=LOCAL_FIRST, efforts=()):
         self._app = app
         self._master = master_key.encode()
         self._local = local_key.encode()
@@ -258,6 +261,7 @@ class Guard:
         self._patience = patience
         self._whole = whole
         self._rules = {auto: lead, helper: helpers}
+        self._efforts = frozenset(efforts)
         self._may_use_local = may_use_local or LocalCheck(None, None)
 
     async def __call__(self, scope, receive, send):
@@ -352,7 +356,7 @@ class Guard:
             is_other_ready = any(self._rotation.is_as_good(other, True) if is_lead and model_id not in self._local_ids
                                  else not self._rotation.rests(other) for other in order[place + 1:])
             seconds = min(self._patience, self._answer_seconds) if data.get("stream") and is_other_ready else self._answer_seconds
-            body = json.dumps({**data, "model": model_id}).encode()
+            body = json.dumps(self._with_effort({**data, "model": model_id})).encode()
             sized = {**scope, "headers": [*headers, (b"content-length", str(len(body)).encode())]}
             attempt = Attempt(self._app, sized, receive, send, body, seconds,
                               None if model_id in self._local_ids else self._whole)
@@ -372,6 +376,15 @@ class Guard:
             await send(message)
         if not first or not first.held:
             await _reply(send, 503, {"error": {"message": "no model answered", "type": "notostack", "code": "503"}})
+
+    def _with_effort(self, data):
+        """The effort that the agent asks for reaches only the models that know such a field; others may refuse it. It goes
+        beside the fields that LiteLLM knows, because it drops or refuses this one for some providers."""
+        wanted = EFFORTS.get(str(data.pop(EFFORT_FIELD, None)))
+        if wanted and data["model"] in self._efforts:
+            more = data.get("extra_body")
+            data["extra_body"] = {**(more if isinstance(more, dict) else {}), EFFORT_FIELD: wanted}
+        return data
 
     @staticmethod
     def _key(scope):
@@ -544,7 +557,7 @@ def main(descriptor: int, host: str = LOOPBACK) -> None:
                         is_spread=guard["is_spread"])
     app = Guard(app, os.environ["LITELLM_MASTER_KEY"], guard["local_key"], guard["models"], guard["rotating"], rotation,
                 answer_seconds=limits["answer"], patience=limits["patience"], whole=limits["whole"], auto=guard["auto"],
-                auto_local=guard["auto_local"], helper=guard["helper"], lead=guard["lead"], helpers=guard["helpers"],
+                auto_local=guard["auto_local"], helper=guard["helper"], lead=guard["lead"], helpers=guard["helpers"], efforts=guard["efforts"],
                 may_use_local=LocalCheck(guard["check"], guard["check_env"]))
     try:
         server(config(app)).run(sockets=[listener])

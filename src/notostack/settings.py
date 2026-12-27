@@ -18,6 +18,7 @@ from notostack.fileio import atomic_write_text, file_lock
 SETTINGS_FILENAME = "settings.json"
 LOCK_FILENAME = "settings.json.lock"
 FREE_FIRST, LOCAL_FIRST, FREE_ONLY, LOCAL_ONLY = ORDERS = ("free-first", "local-first", "free-only", "local-only")
+BY_TASK = "by-task"  # setting `thinking`
 CHOICE, ORDER, NUMBER, SWITCH, TEXT, NAMES, COMMAND = "choice", "order", "number", "switch", "text", "names", "command"
 FORCE, ADVICE, OFF = "force", "advice", "off"  # hand-over
 MODEL_NAME = re.compile(r"[^\s\"'\\]+")
@@ -66,10 +67,12 @@ SETTINGS = (
     Setting("spread", MODELS, SWITCH, True, "Spread tasks over the free providers",
             "Tasks that run side by side go to different providers, so each limit lasts longer. Off: always the best "
             "model that works.", is_advanced=True),
-    Setting("thinking", MODELS, CHOICE, "low", "How long NVIDIA's models think before each step",
-            "At their own default some think for minutes per step, and a handed-over task runs out of time.",
-            (("low", "short: many steps in the time of a task"), ("high", "long: for few and hard steps"),
-             ("auto", "as the provider sets it"))),
+    Setting("thinking", MODELS, CHOICE, BY_TASK, "How long models think before each step",
+            "By task: a small model reads what is handed over and says how hard it is, Hermes says it for each subagent, and a "
+            "second try after a failing check thinks longer. It counts for NVIDIA's models and for what notostack lets Claude "
+            "do. The other values are for NVIDIA's models alone.",
+            ((BY_TASK, "short for routine work, long for hard work"), ("low", "always short"), ("high", "always long: few steps "
+              "fit into the time of a task"), ("auto", "as the provider sets it, with which some think for minutes"))),
     Setting("skip-models", MODELS, NAMES, (), "Models that are never used",
             "Names from `notostack models`, separated by spaces.", is_advanced=True),
     Setting("check-days", MODELS, NUMBER, 7, "Days until `install` tests the free models again",

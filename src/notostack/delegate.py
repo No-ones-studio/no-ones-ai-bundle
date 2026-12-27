@@ -41,7 +41,7 @@ from notostack.ledger import LEDGER_FILENAME, LedgerTooNew, load_ledger, record,
 from notostack.manifest import ManifestError, read_manifest
 from notostack.router import FREE_TIER
 from notostack.secretstore import SecretsError
-from notostack.settings import DEFAULTS, FREE_ONLY, LOCAL_FIRST, LOCAL_ONLY, SettingsError, read
+from notostack.settings import BY_TASK, DEFAULTS, FREE_ONLY, LOCAL_FIRST, LOCAL_ONLY, SettingsError, read
 
 DIRNAME = "delegate"
 RUNNING_ENV = "NOTOSTACK_DELEGATED"
@@ -304,13 +304,14 @@ def _result(out: str) -> str:
     return out
 
 
-def ask_claude(task: str, cwd: Path, write: bool, model: str | None, timeout: float, log: RunLog) -> tuple[str, Completion]:
+def ask_claude(task: str, cwd: Path, write: bool, model: str | None, timeout: float, log: RunLog,
+               thinking: str | None = None) -> tuple[str, Completion]:
     model = model or CLAUDE_MODEL
     # --restricted keeps the file tools inside the working directory and loads no hooks or project settings.
     command = [
         "claude", "-p", "--model", model, "--output-format", "stream-json", "--verbose", "--no-session-persistence",
         "--restricted", "--strict-mcp-config", "--disable-slash-commands", "--tools", f"{READ_TOOLS},Edit,Write" if write else READ_TOOLS,
-        *(["--permission-mode", "acceptEdits"] if write else []),
+        *(["--permission-mode", "acceptEdits"] if write else []), *(["--effort", thinking] if thinking else []),
     ]
     env = {**child_environment(os.environ), RUNNING_ENV: "1"}
     code, out, err = _run(command, cwd, env, timeout, stdin=task, on_line=log.claude_line())
@@ -483,23 +484,26 @@ def _progress(poll: Callable[[], None], log: RunLog) -> Callable[[], None]:
     return tell
 
 
-def _own_settings(helper: Model | None) -> dict[str, Any]:
+def _own_settings(helper: Model | None, thinking: str | None = None) -> dict[str, Any]:
     """Hermes's config.yaml for one handed-over task, as JSON, which YAML readers accept."""
     settings: dict[str, Any] = {"compression": {"prepare_ahead": False}}  # see agent_models.SHORTENING_KEY
+    if thinking:
+        settings["agent"] = {"reasoning_effort": thinking}
     if helper:
         settings["delegation"] = {"provider": PROVIDER, "model": helper.id, "max_concurrent_children": HELPERS_AT_ONCE,
-                                  "oneshot_max_children": HELPERS_AT_ONCE, "orchestrator_enabled": False}
+                                  "oneshot_max_children": HELPERS_AT_ONCE, "orchestrator_enabled": False,
+                                  **({"reasoning_effort": "low"} if thinking else {})}  # else they think as long as the lead
     return settings
 
 
 def _run_separately(command: list[str], cwd: Path, env: dict[str, str], timeout: float, log: RunLog, helper: Model | None,
-                    can_choose: bool) -> tuple[int, str, str]:
+                    can_choose: bool, thinking: str | None = None) -> tuple[int, str, str]:
     """Run Hermes in a home with the gateway plugin and none of the user's settings, memory or accounts."""
     home, is_done = Path(tempfile.mkdtemp(prefix="notostack-")), False
     try:
         shutil.copytree(AGENTS[HERMES].root() / HERMES_PLUGIN, home / HERMES_PLUGIN,
                         ignore=shutil.ignore_patterns("__pycache__"))
-        settings, choice = _own_settings(helper), AGENTS[HERMES].root() / HERMES_CHOICE
+        settings, choice = _own_settings(helper, thinking), AGENTS[HERMES].root() / HERMES_CHOICE
         if helper and can_choose and choice.is_dir():  # the agent picks a model for each subagent
             shutil.copytree(choice, home / HERMES_CHOICE, ignore=shutil.ignore_patterns("__pycache__"))
             settings["delegation"]["backend"], settings["plugins"] = PROVIDER, {"enabled": [PROVIDER]}
@@ -521,6 +525,7 @@ def _run_separately(command: list[str], cwd: Path, env: dict[str, str], timeout:
 def ask_hermes(
     task: str, cwd: Path, project: Path, usage: Path, tools: str, model: str | None, routed: Model | None,
     timeout: float, log: RunLog, helper: Model | None = None, can_choose: bool = False,
+    thinking: str | None = None,
 ) -> str:
     chosen = ["--provider", PROVIDER, "-m", routed.id] if routed else ["-m", model] if model else []
     # HERMES_WRITE_SAFE_ROOT: Hermes's own switch that keeps its file tools from writing anywhere else.
@@ -541,7 +546,7 @@ def ask_hermes(
             "`notostack install --only agent-models`, start the gateway, and check `notostack gateway status`"
             + (f". It has no model called {model!r}, as `notostack models` shows; without --model it takes one that works" if model else ""))
     else:
-        code, out, err = _run_separately([*separate, *options], cwd, env, timeout, log, helper, can_choose)
+        code, out, err = _run_separately([*separate, *options], cwd, env, timeout, log, helper, can_choose, thinking)
     if code or not out.strip() or _hermes_usage(usage)[3]:  # Hermes exits 0 even when its model never answered
         raise AdapterError(f"hermes exit {code}: {_snippet(err or out)}")
     return out.strip()
@@ -613,8 +618,10 @@ def _caller(peer: str) -> str | None:
 
 def delegate(
     home: Path, project: Path, peer: str, task: str, *, write: bool, shell: bool, model: str | None, timeout: float,
-    clock: Callable[[], float], include: Sequence[str] = (),
+    clock: Callable[[], float], include: Sequence[str] = (), thinking: str | None = None,
 ) -> Report:
+    from notostack import effort  # imported here: it imports this module
+
     snapshot = take_snapshot(project, task, include)
     missing = ", ".join([*snapshot.missing[:MAX_MISSING_NAMES], *(["..."] if len(snapshot.missing) > MAX_MISSING_NAMES else [])])
     if missing:
@@ -630,6 +637,9 @@ def delegate(
     asked += MISSING.format(names=missing) if missing else ""
     log = RunLog(home, name, Agent(f"{HANDOVER}:{name}", peer, HANDOVER, _caller(peer), folder=str(project), model=model or ""), clock)
     log.note(PROMPT, task)
+    thinking = thinking or effort.judge(home, project, task)
+    if thinking:
+        log.note(TEXT, f"thinks before each step: {thinking}")
     failure: str | None = "it was stopped"
     try:
         _git(snapshot.root, "worktree", "add", "--detach", "--quiet", str(worktree), snapshot.commit)
@@ -638,7 +648,7 @@ def delegate(
         cwd = cwd if cwd.is_dir() else worktree
         if peer == CLAUDE_CODE:
             try:
-                model_id, answer = ask_claude(asked, cwd, write, model, timeout, log)
+                model_id, answer = ask_claude(asked, cwd, write, model, timeout, log, thinking)
             except AdapterError as exc:
                 if exc.completion:
                     _count(home, catalog, model or CLAUDE_MODEL, 1, exc.completion, clock)
@@ -657,7 +667,7 @@ def delegate(
                 usage.unlink(missing_ok=True)
                 try:
                     text = ask_hermes(prompt, cwd, project, usage, tools, model, routed, end - clock(), log, helper,
-                                      read(home)["agent-picks-model"])
+                                      read(home)["agent-picks-model"], thinking)
                     break
                 except AdapterError as exc:
                     if attempt == ATTEMPTS or routed is None or end - clock() < MIN_RETRY_SECONDS:
@@ -754,7 +764,7 @@ def _try_again(home: Path, project: Path, peer: str, task: str, first: Report, f
     asked = RETRY.format(task=task, files=", ".join(f"`{name}`" for name in first.files), failure=failure)
     try:
         report = delegate(home, project, peer, asked, write=True, shell=shell, model=model, timeout=end - clock(), clock=clock,
-                          include=include)
+                          include=include, thinking="high" if read(home)["thinking"] == BY_TASK else None)
         if report.patch:
             is_good, said, _ = _apply(home, project, report)
             return is_good, f"{report.text[:MAX_REPORT_CHARS]}\n\n{said}"
@@ -778,6 +788,8 @@ def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser
     parser.add_argument("--include", action="append", default=[], metavar="PATH",
                         help="a file or folder that is new to git and that the agent needs too; `.` means every one that is "
                              "not hidden. Can be given more than once")
+    parser.add_argument("--thinking", choices=("low", "medium", "high"),
+                        help="how long it thinks before each step (default: a small model reads the task and decides)")
     parser.add_argument("--timeout", type=float, metavar="SECONDS", help="default: the setting delegate-seconds")
     parser.add_argument("--json", action="store_true", help="print machine-readable output")
     parser.add_argument("task", help="the task text, or - to read it from stdin")
@@ -829,7 +841,7 @@ def _run_task(args: argparse.Namespace, home: Path, clock: Callable[[], float]) 
         seconds = args.timeout or read(home)["delegate-seconds"]
         end = clock() + seconds
         report = delegate(home, project, args.to, task, write=args.write or args.apply, shell=args.shell, model=args.model,
-                          timeout=seconds, clock=clock, include=args.include)
+                          timeout=seconds, clock=clock, include=args.include, thinking=args.thinking)
     except (DelegateError, AdapterError, CatalogError, GatewayError, LedgerTooNew, ManifestError, SecretsError, SettingsError,
             OSError) as exc:
         if args.json:

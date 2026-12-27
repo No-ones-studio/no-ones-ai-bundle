@@ -36,7 +36,7 @@ from notostack.free_tier import current_project, project_root
 from notostack.ledger import warn_stderr
 from notostack.manifest import ManifestError, read_manifest
 from notostack.project import ProjectError, saved_check
-from notostack.settings import SettingsError, read
+from notostack.settings import BY_TASK, SettingsError, read
 from notostack.shared_rules import COOPERATION_BLOCK_ID
 from notostack.work import CHECK_TIMEOUT_SECONDS, _lock_path, run_check
 
@@ -202,7 +202,8 @@ def _ask(home: Path, change: Change, prompt: str, *, write: bool, tools: Tools) 
             warn_stderr(f"the usage was not recorded ({exc})")
 
     try:
-        _, answer = tools.claude(prompt, change.root, write, model, min(settings["delegate-seconds"], tools.left()), log)
+        _, answer = tools.claude(prompt, change.root, write, model, min(settings["delegate-seconds"], tools.left()), log,
+                                 "high" if write and settings["thinking"] == BY_TASK else None)
     except AdapterError as exc:
         if exc.completion:
             count(exc.completion)

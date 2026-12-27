@@ -63,7 +63,7 @@ class ShippedDataTests(unittest.TestCase):
             (home / "models.json").write_text(json.dumps([{**free, "id": "mine", "effort": "medium"}]), encoding="utf-8")
             (home / "found_models.json").write_text(json.dumps({"checked_at": 1, "providers": [], "models": [
                 {"is_usable": True, "model": {**free, "id": "thinks", "effort": "low"}}, {"is_usable": True, "model": {**free, "id": "not"}}]}))
-            for value, expected in ((None, "low"), ("high", "high"), ("auto", None)):
+            for value, expected in ((None, "low"), ("by-task", "low"), ("high", "high"), ("auto", None)):
                 save(home, {"thinking": value} if value else {})
                 self.assertEqual({m.id: m.effort for m in load_models(home)}, {"mine": "medium", "thinks": expected, "not": None})
 

@@ -9,6 +9,7 @@ from unittest import mock
 
 from notostack import hook_handler
 from notostack.hook_handler import main, matcher, respond, run_hook
+from notostack.settings import save
 
 NOW = 1_800_000_000.0
 
@@ -71,13 +72,26 @@ class RespondTests(unittest.TestCase):
         self.assertEqual(self.model_after(subagent_type="Explore", model="sonnet"), "haiku")
         self.assertIsNone(self.model_after(subagent_type="Plan", model="haiku"))  # asked lower than routed
         self.assertIsNone(self.model_after(subagent_type="Plan", model="sonnet"))  # equal
-        self.assertIsNone(self.model_after(subagent_type="Explore", model="fable"))  # outside the ladder
+        self.assertEqual(self.model_after(subagent_type="Explore", model="fable"), "fable")  # outside the ladder
+
+    def test_searching_and_reading_think_briefly_unless_the_call_or_the_user_says_otherwise(self):
+        def effort(**tool_input):
+            output = respond(event({"prompt": "p", **tool_input}), self.home, NOW)
+            return output and output["hookSpecificOutput"]["updatedInput"].get("effort")
+
+        self.assertEqual(effort(subagent_type="Explore"), "low")
+        self.assertEqual(effort(subagent_type="Explore", model="haiku"), "low")
+        self.assertEqual(effort(subagent_type="Explore", effort="high"), "high")
+        self.assertIsNone(effort(subagent_type="Plan"))
+        self.assertIsNone(effort(subagent_type="general-purpose"))
+        save(self.home, {"thinking": "low"})
+        self.assertIsNone(effort(subagent_type="Explore", model="haiku"))
 
     def test_output_keeps_other_fields_and_explains_the_change(self):
         tool_input = {"prompt": "p", "description": "d", "subagent_type": "Explore", "model": "opus"}
         output = respond(event(tool_input, tool_name="Task"), self.home, NOW)["hookSpecificOutput"]
         self.assertEqual(output["hookEventName"], "PreToolUse")
-        self.assertEqual(output["updatedInput"], {**tool_input, "model": "haiku"})
+        self.assertEqual(output["updatedInput"], {**tool_input, "model": "haiku", "effort": "low"})
         self.assertNotIn("permissionDecision", output)
         self.assertIn("model to haiku (requested: opus)", output["additionalContext"])
         self.assertIn("Task type explain from subagent type Explore", output["additionalContext"])

@@ -25,6 +25,7 @@ from notostack.ledger import LEDGER_FILENAME, load_ledger
 from notostack.paths import notostack_home
 from notostack.router import route
 from notostack.runner import estimate_tokens
+from notostack.settings import BY_TASK, read
 
 EVENT = "PreToolUse"
 MODULE = "notostack.hook_handler"
@@ -36,6 +37,7 @@ DEFAULT_SUBAGENT = "general-purpose"  # what Claude Code runs when subagent_type
 FORK_SUBAGENT = "fork"  # always runs on its parent's model; Claude Code ignores a model set on the call
 # Subagents are routed by type alone. The prompt's length says little about the work, so it is logged, not used.
 ROUTE_SIZE_TOKENS = 0
+LIGHT_TYPES = ("trivial", "explain")  # searching and reading: these think briefly, unless the call says otherwise
 
 Output = dict[str, Any]
 
@@ -78,21 +80,25 @@ def route_subagent(tool_input: dict[str, Any], home: Path, now: float) -> Subage
     decision = route(
         task_type, ROUTE_SIZE_TOKENS, claude_models, load_rules(home, _quiet), ledger, now, min_tier=CLAUDE_TIERS[0]
     )
-    output = None  # an alias outside the ladder, or already at or below the routed tier: no change
+    changes, said = {}, []  # an alias outside the ladder, or already at or below the routed tier: no change
     if _lowers(asked, decision.tier):
-        context = (
-            f"notostack routing set this subagent's model to {decision.tier} (requested: {asked or 'none'}). "
-            f"Task type {task_type} from subagent type {subagent}, {decision.reason}."
-        )
-        output = _routed_output(tool_input, decision.tier, context)
+        changes["model"] = decision.tier
+        said.append(f"model to {decision.tier} (requested: {asked or 'none'})")
+    if task_type in LIGHT_TYPES and not tool_input.get("effort") and read(home)["thinking"] == BY_TASK:
+        changes["effort"] = "low"
+        said.append("effort to low")
+    output = _routed_output(tool_input, changes, (
+        f"notostack routing set this subagent's {' and its '.join(said)}. "
+        f"Task type {task_type} from subagent type {subagent}, {decision.reason}."
+    )) if changes else None
     return SubagentDecision(output, asked, decision.tier, subagent, task_type, size)
 
 
-def _routed_output(tool_input: dict[str, Any], tier: str, context: str) -> Output:
+def _routed_output(tool_input: dict[str, Any], changes: dict[str, str], context: str) -> Output:
     return {
         "hookSpecificOutput": {
             "hookEventName": EVENT,
-            "updatedInput": {**tool_input, "model": tier},
+            "updatedInput": {**tool_input, **changes},
             "additionalContext": context,
         }
     }

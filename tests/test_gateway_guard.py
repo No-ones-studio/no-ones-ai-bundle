@@ -430,6 +430,28 @@ class RotationTests(unittest.TestCase):
             self.assertEqual({"tools", "tool_choice"} <= seen[-1], has_tools)
             self.assertEqual("tools" in seen[-1], has_tools)
 
+    def test_the_effort_that_an_agent_asks_for_reaches_the_models_that_know_it(self):
+        self.guard._efforts, bodies, app = frozenset("b"), [], self.guard._app
+
+        async def look(scope, receive, send):
+            message = await receive()
+            bodies.append(json.loads(message["body"]))
+
+            async def again():
+                return message
+
+            await app(scope, again, send)
+
+        self.guard._app, self.replies = look, {"a": 500}
+        with redirect_stderr(io.StringIO()):
+            for asked, sent in (("high", "high"), ("xhigh", "high"), ("none", "low"), (None, None), ("odd", None)):
+                self.now += 301
+                self.ask(messages=[{"role": "user", "content": str(asked)}], **({"reasoning_effort": asked} if asked else {}))
+                self.assertTrue(all("reasoning_effort" not in body for body in bodies))
+                self.assertEqual(bodies[-1]["model"], "b")
+                self.assertEqual(bodies[-1].get("extra_body"), {"reasoning_effort": sent} if sent else None)
+        self.assertTrue(all("extra_body" not in body for body in bodies if body["model"] == "a"))
+
     def test_the_helper_model_tries_the_local_ones_and_then_the_free_ones(self):
         self.assertEqual((self.ask(HELPER), self.asked), ((200, b"home end"), ["home"]))
         self.replies = {"home": 500}
