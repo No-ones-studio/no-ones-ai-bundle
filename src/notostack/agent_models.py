@@ -212,6 +212,7 @@ from agent.delegation_provider import DelegationProvider
 
 FOUND = {_text(str(home / FOUND_FILENAME))}
 SHOWN = 10
+SMALLEST = {AGENT_CONTEXT_TOKENS}  # Hermes refuses a smaller context window
 IS_CHECKED = {settings["final-check"]}
 IS_REVIEWED = {settings["claude-review"]}
 TASKS = {{}}  # what the user asked last in each session
@@ -226,7 +227,9 @@ OUTSIDE = {_text(OUTSIDE_PROJECT)}
 def found():
     try:
         with open(FOUND, encoding="utf-8") as handle:
-            models = [item for item in json.load(handle)["models"] if item["tools"]]
+            models = [item for item in json.load(handle)["models"] if item["tools"]
+                      and (item["model"].get("context_tokens") or SMALLEST) >= SMALLEST]
+        models = sorted(models, key=lambda item: item["model"]["tier"] != "{LOCAL_TIER}")
         return {{item["model"]["id"]: item for item in models[:SHOWN]}}
     except (OSError, ValueError, KeyError, TypeError):
         return {{}}
@@ -251,8 +254,8 @@ class Choice(DelegationProvider):
             "strong in the test, and give parallel parts models of different providers.")}}}}
 
     def description(self, config):
-        lines = [f"- {{name}}: {{item['score']}} of {len(QUESTIONS)} in the test, {{item['seconds']:.0f}} s, provider "
-                 f"{{item['model']['secret']}}" for name, item in found().items()]
+        lines = [f"- {{name}}{{' (' + item['name'] + ')' if item.get('name') else ''}}: {{item['score']}} of {len(QUESTIONS)} in the test, {{item['seconds']:.0f}} s, provider "
+                 f"{{item['model'].get('secret') or 'this computer'}}" for name, item in found().items()]
         return "\\n".join(["Models for run_on. All are free. When one is busy or not allowed in this project, another one "
                           "takes over by itself.", "- any: a local model if it is not at work, else a free one", *lines])
 
@@ -329,7 +332,7 @@ def ask(request, limit):
 
 
 def review(session_id, step, changed_paths):
-    if not IS_REVIEWED or session_id in ENDED or os.environ.get("NOTOSTACK_DELEGATED"):
+    if not IS_REVIEWED or session_id in ENDED:
         return None
     limit = seconds()
     asked = {{"project": project(), "task": TASKS.get(session_id), "files": list(changed_paths or ()), "step": step,
@@ -370,6 +373,8 @@ def one_of_several():
 
 def register(ctx):
     ctx.register_delegation_provider(Choice())
+    if os.environ.get("NOTOSTACK_DELEGATED"):  # whoever handed the task over checks the result
+        return
     if IS_CHECKED or IS_REVIEWED:
         ctx.register_hook("pre_llm_call", remember)
         for _ in range(AT_ONCE):

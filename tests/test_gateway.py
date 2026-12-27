@@ -135,6 +135,10 @@ class RenderConfigTests(unittest.TestCase):
             with self.subTest(port=port), self.assertRaisesRegex(GatewayError, "local port"):
                 render_config(self.CATALOG[:1], "pc", set(), local_port=port)
 
+    def test_how_long_a_model_thinks_goes_along_as_an_extra_field(self):
+        entry = render_config((self.with_fields(self.CATALOG[1], effort="low"),), "laptop", set()).config["model_list"][0]
+        self.assertEqual(entry["litellm_params"]["extra_body"], {"reasoning_effort": "low"})
+
     def test_free_models_take_keys_from_secrets_only_when_stored(self):
         keyed = self.with_fields(self.CATALOG[1], upstream="groq/llama-3.1-8b-instant", secret="groq")
         keyless = self.with_fields(self.CATALOG[1], id="free-open", upstream="openrouter/free-model")

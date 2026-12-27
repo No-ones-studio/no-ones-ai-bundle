@@ -35,9 +35,12 @@ The first view shows in 3D what Claude Code, Hermes and the tasks between them d
 | `helpers` | `local-first` | the same for the tasks Hermes hands to its subagents (`notostack-helper`) |
 | `agent-picks-model` | on | Hermes picks a model for each subagent |
 | `final-check` | on | before it ends, Hermes reads the task again, runs its commands and tests, and moves files it saved outside the project (one more step; needs `agent-picks-model`) |
+| `thinking` | `low` | how long NVIDIA's models think before each step: `low`, `high`, or `auto` for the provider's own default, with which some think for minutes |
 | `local-model`, `local-context` | none, 65536 | a local model from Ollama or llama-swap, without writing `models.json`, and its context window |
 | `local-check` | none | a command that says whether local models may run now |
 | `hand-over`, `sort-seconds` | `force`, 10 | a free or local model reads each longer message to Claude Code; large work goes to Hermes first (`advice`: Claude decides, `off`: no message is read); the longest wait for it |
+| `agents-to-hermes` | on | a hook asks Claude once to give the work of a general subagent to Hermes; the same call again goes through |
+| `delegate-subagents` | on | a handed-over Hermes may start subagents, on the models of `helpers` |
 | `claude-review`, `review-model` | on, `sonnet` | Claude reviews what Hermes built before Hermes ends, and with which model |
 | `compact-at` | 300000 | when Claude Code compacts a session (`autoCompactWindow`) |
 | `idle-minutes` | 50 | when an idle session writes its handoff note |
@@ -45,7 +48,7 @@ The first view shows in 3D what Claude Code, Hermes and the tasks between them d
 | `spread`, `skip-models`, `check-days` | on, none, 7 | spreading over the providers, models never to use, how often `install` tests the free ones |
 | `local-server`, `local-port`, `gateway-port` | `auto`, 0, 4000 | which program serves the local models, and the ports |
 | `takeovers`, `takeover-model`, `turn-seconds` | 3, `auto`, 1800 | `notostack work`: how often another agent goes on, which Claude model it gets, and the time for one turn |
-| `patience-seconds`, `answer-seconds`, `whole-answer-seconds`, `rest-seconds`, `delegate-seconds`, `run-tiers` | 45, 180, 300, 300, 540, 3 | time limits and retries |
+| `patience-seconds`, `answer-seconds`, `whole-answer-seconds`, `rest-seconds`, `delegate-seconds`, `run-tiers` | 45, 180, 300, 300, 1500, 3 | time limits and retries |
 
 - **A local model as leader** has to plan, use tools and check results. When you choose one, the screen offers a short test with five questions. A 4B model failed our test project as leader (23 of 64 checks), and did fine as helper. The test gives a hint; the choice stays yours.
 - A change takes effect at once: the gateway restarts, and the agents' files and the plugin options follow. Restart open Claude Code and Hermes sessions.

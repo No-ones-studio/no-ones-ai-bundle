@@ -15,6 +15,7 @@ from notostack.catalog import (
     parse_rules,
     parse_subagents,
 )
+from notostack.settings import save
 
 
 class ShippedDataTests(unittest.TestCase):
@@ -54,6 +55,21 @@ class ShippedDataTests(unittest.TestCase):
                 Path(home, filename).mkdir()
                 with self.assertRaises(CatalogError):
                     loader(Path(home))
+
+    def test_the_setting_thinking_counts_for_models_that_know_the_field(self):
+        free = {"tier": "free", "provider": "litellm"}
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            (home / "models.json").write_text(json.dumps([{**free, "id": "mine", "effort": "medium"}]), encoding="utf-8")
+            (home / "found_models.json").write_text(json.dumps({"checked_at": 1, "providers": [], "models": [
+                {"is_usable": True, "model": {**free, "id": "thinks", "effort": "low"}}, {"is_usable": True, "model": {**free, "id": "not"}}]}))
+            for value, expected in ((None, "low"), ("high", "high"), ("auto", None)):
+                save(home, {"thinking": value} if value else {})
+                self.assertEqual({m.id: m.effort for m in load_models(home)}, {"mine": "medium", "thinks": expected, "not": None})
+
+    def test_an_unknown_effort_is_refused(self):
+        with self.assertRaisesRegex(CatalogError, "effort"):
+            parse_models(json.dumps([{"id": "a", "tier": "free", "provider": "p", "effort": "huge"}]))
 
     def test_missing_override_uses_shipped_defaults(self):
         with tempfile.TemporaryDirectory() as home:

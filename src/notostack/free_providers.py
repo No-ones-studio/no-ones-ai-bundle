@@ -21,8 +21,10 @@ class FreeProvider:
     data_note: str
     models: tuple[dict[str, Any], ...]
     # How free_models.py finds more: list_url, chat_url, prefix (LiteLLM's name for the provider) and free: "all",
-    # "priced" (the list has prices) or the names of the free models. None: this provider is not checked.
+    # "priced" (the list has prices) or the names of the free models; "effort", where models take a field for how long they
+    # think. None: this provider is not checked.
     check: dict[str, Any] | None = None
+    is_scarce: bool = False  # few requests a day: an agent uses them up in one task, so the others come first
 
 
 def load_free_providers(home: Path) -> tuple[FreeProvider, ...]:
@@ -31,7 +33,7 @@ def load_free_providers(home: Path) -> tuple[FreeProvider, ...]:
         entries = json.loads(text)
         providers = tuple(
             FreeProvider(**{name: entry[name] for name in FIELDS}, models=tuple(entry.get("models") or [entry["model"]]),
-                         check=entry.get("check"))
+                         check=entry.get("check"), is_scarce=entry.get("is_scarce", False))
             for entry in entries)
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise CatalogError(f"{source}: not a list of free providers: {exc!r}") from None

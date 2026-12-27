@@ -1,7 +1,7 @@
 import json
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
@@ -22,7 +22,8 @@ OTHER_SUBAGENTS = "*"
 MODELS_FILENAME = "models.json"
 FOUND_FILENAME = "found_models.json"  # what `notostack models --check` found (free_models.py)
 RULES_FILENAME = "rules.json"
-MODEL_FIELDS = frozenset({"id", "tier", "provider", "context_tokens", "limits", "upstream", "secret", "timeout_seconds"})
+MODEL_FIELDS = frozenset({"id", "tier", "provider", "context_tokens", "limits", "upstream", "secret", "timeout_seconds", "effort"})
+EFFORTS = ("none", "low", "medium", "high")
 MODEL_REQUIRED = frozenset({"id", "tier", "provider"})
 LIMIT_FIELDS = frozenset({"requests_per_window", "tokens_per_window", "window_seconds"})
 RULE_FIELDS = frozenset({"id", "task_type", "max_size_tokens", "min_tier"})
@@ -53,6 +54,7 @@ class Model:
     upstream: str | None = None
     secret: str | None = None
     timeout_seconds: int | None = None
+    effort: str | None = None  # gateway only: how long it thinks before it answers; None leaves that to the provider
 
     @property
     def timeout(self) -> int:
@@ -119,6 +121,8 @@ def _parse_model(value: Any, index: int) -> Model:
     tier = _text(entry["tier"], f"{where}.tier")
     if tier not in TIERS:
         raise CatalogError(f"{where}.tier must be one of {list(TIERS)}, got {tier!r}")
+    if entry.get("effort", "low") not in EFFORTS:
+        raise CatalogError(f"{where}.effort must be one of {list(EFFORTS)}")
     limits = _parse_limits(entry["limits"], f"{where}.limits") if "limits" in entry else None
     return Model(
         id=_text(entry["id"], f"{where}.id"),
@@ -129,6 +133,7 @@ def _parse_model(value: Any, index: int) -> Model:
         upstream=_text(entry["upstream"], f"{where}.upstream") if "upstream" in entry else None,
         secret=_text(entry["secret"], f"{where}.secret") if "secret" in entry else None,
         timeout_seconds=_optional_int(entry, "timeout_seconds", where, 1),
+        effort=entry.get("effort"),
     )
 
 
@@ -246,7 +251,7 @@ def load_models(home: Path) -> tuple[Model, ...]:
     except SettingsError as exc:
         raise CatalogError(str(exc)) from None
     ids, upstreams = {model.id for model in models}, {model.upstream or model.id for model in models}
-    more = (*_local_model(settings), *_found_models(home))
+    more = (*_local_model(settings), *_found_models(home, settings["thinking"]))
     return tuple(m for m in (*models, *(m for m in more if m.id not in ids and m.upstream not in upstreams))
                  if m.id not in settings["skip-models"])
 
@@ -269,16 +274,19 @@ def is_small(name: str) -> bool:
     return size is not None and size < 8
 
 
-def _found_models(home: Path) -> tuple[Model, ...]:
+def _found_models(home: Path, thinking: str) -> tuple[Model, ...]:
+    """``thinking`` is the setting of that name; it counts for the models that the check found to know such a field."""
     usable = [entry["model"] for entry in read_found(home).get("models", ()) if entry["is_usable"]]
     try:
-        return parse_models(json.dumps(usable), FOUND_FILENAME) if usable else ()
+        models = parse_models(json.dumps(usable), FOUND_FILENAME) if usable else ()
+        return tuple(replace(m, effort=thinking if thinking in EFFORTS else None) if m.effort else m for m in models)
     except CatalogError:  # notostack's own file; the next check writes it again
         return ()
 
 
 def read_found(home: Path) -> dict[str, Any]:
     """The last check: {"checked_at": time, "providers": [...], "models": [{"model", "is_usable", "tools", "score", "seconds", "status"}]};
+    a local model has its real "name" too;
     empty without one."""
     try:
         data = json.loads((home / FOUND_FILENAME).read_text(encoding="utf-8"))

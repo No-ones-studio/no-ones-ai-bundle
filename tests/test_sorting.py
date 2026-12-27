@@ -120,6 +120,20 @@ class SortingTests(SortingSandbox):
         self.models(free, {"id": "loc", "tier": "local", "provider": "litellm", "upstream": "l"})
         self.assertEqual(sorting.pick_model(self.home, self.repo).id, "notostack-auto")
 
+    def test_the_fastest_good_free_model_reads_the_message(self):
+        names = {"slow": (5, 40), "quick": (4, 3), "weak": (2, 1), "scarce": (5, 2)}
+        self.models(*({"id": name, "tier": "free", "provider": "litellm", "upstream": f"p/{name}",
+                       "secret": "gemini" if name == "scarce" else "nvidia"} for name in names))
+        allow_project(self.home, self.repo)
+        self.assertEqual(sorting.pick_model(self.home, self.repo).id, "notostack-auto")
+        (self.home / "found_models.json").write_text(json.dumps({"checked_at": 1, "providers": [], "models": [
+            {"model": {"id": name, "tier": "free", "provider": "litellm", "upstream": f"p/{name}"}, "is_usable": True, "score": score,
+             "seconds": seconds} for name, (score, seconds) in names.items()]}), encoding="utf-8")
+        self.assertEqual(sorting.pick_model(self.home, self.repo).id, "notostack-auto:quick")
+        rests = {"quick": gateway.Health(0, 9e12, "HTTP 500")}
+        with mock.patch("notostack.sorting.gateway.model_health", lambda home: rests):
+            self.assertEqual(sorting.pick_model(self.home, self.repo).id, "notostack-auto:slow")
+
     @POSIX_ONLY
     def test_a_message_goes_to_free_models_only_where_the_user_allowed_them(self):
         keys = []
@@ -152,6 +166,7 @@ class InstallTests(Sandbox):
                         self.assertEqual(code, 0, out + err)
                     hooks = json.loads(settings.read_text(encoding="utf-8"))["hooks"]
                     self.assertEqual({name: len(groups) for name, groups in hooks.items()}, {"PreToolUse": 2, "UserPromptSubmit": 1})
+                    self.assertTrue(any({"Edit", "Bash", "Agent"} <= set(group["matcher"].split("|")) for group in hooks["PreToolUse"]))
                     group = hooks["UserPromptSubmit"][0]
                     self.assertEqual((group["hooks"][0]["args"][:3], "matcher" in group), (["-I", "-m", "notostack.sorting"], False))
                     self.assertEqual(self.run_cli("uninstall", "--yes")[0], 0)

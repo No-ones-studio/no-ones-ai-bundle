@@ -19,21 +19,23 @@
     "secret": "nvidia",
     "label": "NVIDIA API Catalog",
     "key_url": "https://build.nvidia.com/settings/api-keys",
-    "limits_note": "a rate limit per model; for trying things out, not for production",
+    "limits_note": "about 40 requests a minute for all its models together; for trying things out, not for production",
     "data_note": "terms on using your prompts not checked: read them before sending code",
     "check": {
       "list_url": "https://integrate.api.nvidia.com/v1/models",
       "chat_url": "https://integrate.api.nvidia.com/v1/chat/completions",
       "prefix": "nvidia_nim/",
+      "effort": "low",
       "free": "all"
     },
     "models": [
-      {"id": "nvidia-nemotron-3-ultra", "tier": "free", "provider": "litellm", "upstream": "nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b", "secret": "nvidia"}
+      {"id": "nvidia-nemotron-3.5-super-vl-120b-a12b", "tier": "free", "provider": "litellm", "upstream": "nvidia_nim/nvidia/nemotron-3.5-super-vl-120b-a12b", "secret": "nvidia", "context_tokens": 1000000, "effort": "low"}
     ]
   },
   {
     "secret": "openrouter",
     "label": "OpenRouter",
+    "is_scarce": true,
     "key_url": "https://openrouter.ai/settings/keys",
     "limits_note": "50 free requests a day, 1000 once you have bought 10 credits; an agent uses many per task",
     "data_note": "the company behind a free model may keep and train on your prompts",
@@ -50,6 +52,7 @@
   {
     "secret": "gemini",
     "label": "Google Gemini",
+    "is_scarce": true,
     "key_url": "https://aistudio.google.com/apikey",
     "limits_note": "requests per day for each model, for example 20 for 3.8 Flash; free only without billing on the project",
     "data_note": "on the free tier Google uses your prompts to improve its products",

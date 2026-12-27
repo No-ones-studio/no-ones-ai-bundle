@@ -1,11 +1,13 @@
 """`notostack delegate` with stand-ins for claude and hermes, in a throwaway repository."""
 
+import io
 import json
 import os
 import subprocess
 import sys
 import time
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
@@ -18,6 +20,7 @@ from notostack.gateway import Status
 from notostack.ledger import load_ledger
 from notostack.manifest import OwnedBlock, update_manifest
 from notostack.secretstore import SecretsError
+from notostack.settings import save
 from test_setup import Sandbox
 
 SEPARATE_HERMES = delegate._separate_hermes
@@ -117,6 +120,40 @@ class CopyTests(DelegateSandbox):
                 self.assertEqual(self.seen(task)[0], expected)
         self.assertEqual(self.seen("review engine.py", self.repo / "calc")[0], ["engine.py"])
         self.assertEqual(self.git("status", "--porcelain", "-uall"), status)
+
+    def test_include_brings_new_files_that_the_task_does_not_name(self):
+        for name in ("new.txt", "calc/x.py", "calc/.env", ".secret/k", "sub/y.py"):
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x", encoding="utf-8")
+        cases = {(".",): ["calc/x.py", "new.txt", "sub/y.py"], ("calc", "new.txt"): ["calc/x.py", "new.txt"], ("calc/.env",): ["calc/.env"],
+                 (".secret",): [".secret/k"], ("a.txt",): []}
+        for include, expected in cases.items():
+            found = []
+            self.act = lambda cwd: found.extend(path.relative_to(cwd).as_posix() for path in cwd.rglob("*")
+                                                if path.is_file() and path.name not in (".git", "a.txt"))
+            code, _, err = self.delegate(*(word for name in include for word in ("--include", name)), "look")
+            self.assertEqual((code, sorted(found)), (0, expected), err)
+        self.calls.clear()
+        for name, why in (("gone.txt", "no such file"), ("..", "outside")):
+            code, _, err = self.delegate("--include", name, "look")
+            self.assertEqual((code, self.calls), (1, []))
+            self.assertIn(why, err)
+
+    def test_a_lock_of_another_git_command_is_waited_for(self):
+        lock = self.repo / ".git" / "index.lock"
+        lock.touch()
+        with mock.patch("notostack.delegate.time.sleep", lambda _: lock.unlink(missing_ok=True)):
+            delegate._git(self.repo, "add", "--all")
+        lock.touch()
+        with mock.patch("notostack.delegate.GIT_LOCK_SECONDS", 0), self.assertRaisesRegex(delegate.DelegateError, "Another git process"):
+            delegate._git(self.repo, "add", "--all")
+
+    def test_a_report_without_a_shell_says_that_nothing_was_run(self):
+        self.assertIn("run no test", self.delegate("look")[1])
+        self.assertNotIn("run no test", self.delegate("--shell", "look")[1])
+        self.assertNotIn("run no test", self.delegate("look", to="claude-code")[1])
+        self.assertFalse(json.loads(self.delegate("--json", "look")[1])["could_run_commands"])
 
     def test_a_repository_inside_the_project_is_named_as_missing(self):
         (self.repo / "other").mkdir()
@@ -363,8 +400,50 @@ class AgentTests(DelegateSandbox):
 
     def test_a_named_gateway_model_goes_through_the_gateway(self):
         self.use_gateway(FREE, LOCAL)
+        for name, asked in (("loc", "notostack-auto:loc"), ("notostack-auto", "notostack-auto")):
+            self.delegate("--model", name, "look")
+            self.assertEqual(self.command()[1:5], ["--provider", "notostack", "-m", asked])
+        code, _, err = self.delegate("--model", "fre", "look")
+        self.assertEqual((code, len(self.calls)), (1, 2))
+        self.assertIn("not listed for free models", err)
+        allow_project(self.home, self.repo)
         self.delegate("--model", "fre", "look")
-        self.assertEqual(self.command()[1:5], ["--provider", "notostack", "-m", "fre"])
+        self.assertEqual(self.command()[4], "notostack-auto:fre")
+
+    def break_off(self, times):
+        """The first runs write half of the work and fail."""
+        def act(cwd):
+            self.failed = len(self.calls) <= times
+            (cwd / f"part{len(self.calls)}.txt").write_text("x")
+
+        self.act = act
+
+    def test_another_model_goes_on_from_the_files_of_one_that_failed(self):
+        self.use_gateway(FREE, {**FREE, "id": "other", "upstream": "zai/y"}, LOCAL)
+        allow_project(self.home, self.repo)
+        self.break_off(1)
+        code, out, err = self.delegate("--write", "--json", "--model", "fre", "build it")
+        data = json.loads(out)
+        self.assertEqual((code, data["files"], data["tokens"]), (0, ["part1.txt", "part2.txt"], 18), err)
+        first, second = (call[0] for call in self.calls)
+        self.assertEqual(first[4], "notostack-auto:fre")
+        self.assertIn(second[4], ("notostack-auto:other", "notostack-auto:loc"))
+        self.assertTrue(second[-1].startswith("build it") and "part1.txt" in second[-1])
+        self.assertIn("goes on", err)
+        self.assertEqual(len(self.left_over()), 1)
+
+    def test_it_ends_after_three_models_or_without_time(self):
+        self.use_gateway(FREE, LOCAL)
+        self.break_off(9)
+        self.assertEqual((self.delegate("look")[0], len(self.calls)), (1, delegate.ATTEMPTS))
+        self.assertIn("left nothing behind", self.command()[-1])
+        self.calls.clear()
+        self.assertEqual((self.delegate("--timeout", "50", "look")[0], len(self.calls)), (1, 1))
+
+    def test_a_single_model_gets_no_second_try_without_the_automatic_one(self):
+        self.use_gateway(LOCAL)
+        self.break_off(1)
+        self.assertEqual((self.delegate("look")[0], len(self.calls)), (0, 2), "the same model tries again")
 
     def test_hermes_that_reports_a_failure_with_exit_0_is_a_failure(self):
         self.failed = True
@@ -435,17 +514,53 @@ class SeparateHermesTests(DelegateSandbox):
         def act(cwd):
             home = Path(self.calls[-1][2]["HERMES_HOME"])
             self.seen.append((home, (home / HERMES_PLUGIN / "__init__.py").read_text(encoding="utf-8"),
-                              (home / "config.yaml").exists()))
+                              json.loads((home / "config.yaml").read_text(encoding="utf-8"))))
 
         self.act = act
         with mock.patch("notostack.delegate.pick_gateway_model", lambda *args: Model(**LOCAL)):
             code, out, err = self.delegate("look")
         self.assertEqual(code, 0, err)
-        [(home, plugin, has_settings)] = self.seen
-        self.assertEqual((plugin, has_settings, home.exists()), ("ours", False, False))
+        [(home, plugin, settings)] = self.seen
+        self.assertEqual((plugin, settings, home.exists()), ("ours", {"compression": {"prepare_ahead": False}}, False))
         command, cwd, env, _ = self.calls[-1]
         self.assertEqual(command[:2], ["/py", "boot"])
         self.assertEqual((env["HERMES_WRITE_SAFE_ROOT"], env["HERMES_INSTALL_STATE_DIR"]), (str(cwd), str(home / "state")))
+
+    def test_it_may_use_subagents_on_the_models_of_the_setting(self):
+        self.separately()
+        plugin = self.root / "hermes" / delegate.HERMES_CHOICE
+        plugin.mkdir(parents=True)
+        (plugin / "__init__.py").write_text("choice", encoding="utf-8")
+        self.home.mkdir(exist_ok=True)
+        (self.home / "models.json").write_text(json.dumps([LOCAL, {**LOCAL, "id": "two", "upstream": "t"}, SONNET]), encoding="utf-8")
+
+        def act(cwd):
+            home = Path(self.calls[-1][2]["HERMES_HOME"])
+            self.seen.append((json.loads((home / "config.yaml").read_text()), (home / delegate.HERMES_CHOICE).exists()))
+
+        self.act = act
+        for settings, backend in (({}, "notostack"), ({"agent-picks-model": "off"}, None), ({"delegate-subagents": "off"}, None)):
+            save(self.home, settings)
+            with mock.patch("notostack.delegate.pick_gateway_model", lambda *args: Model(**LOCAL)):
+                self.assertEqual(self.delegate("look")[0], 0)
+            config, has_plugin = self.seen[-1]
+            command, is_on = self.calls[-1][0], "delegate-subagents" not in settings
+            self.assertEqual(command[command.index("-t") + 1], "file,delegation" if is_on else "file")
+            self.assertEqual(("delegate_task" in command[-1], "delegation" in config, has_plugin), (is_on, is_on, bool(backend)))
+            self.assertEqual((config.get("delegation", {}).get("backend"), "plugins" in config), (backend, bool(backend)))
+            self.assertEqual(config.get("delegation", {}).get("model"), "notostack-helper" if is_on else None)
+
+    def test_a_long_run_says_once_a_minute_what_it_does(self):
+        log = delegate.RunLog(self.home, "1", delegate.Agent("h", "hermes", "handover", model="m", now="write_file: a.py"), time.time)
+        err, polled = io.StringIO(), []
+        tell = delegate._progress(lambda: polled.append(1), log)
+        with redirect_stderr(err):
+            tell()
+            self.assertEqual(err.getvalue(), "")
+            with mock.patch("notostack.delegate.PROGRESS_SECONDS", 0):
+                tell()
+        self.assertEqual(len(polled), 2)
+        self.assertRegex(err.getvalue(), r"m, 0 tokens; last: write_file: a\.py")
 
     def test_without_the_gateway_it_is_refused(self):
         self.separately()

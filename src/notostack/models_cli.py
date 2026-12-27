@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import subprocess
 import sys
 import time
 from functools import cache
@@ -10,12 +11,13 @@ from typing import TYPE_CHECKING
 
 from notostack import gateway
 from notostack.catalog import FOUND_FILENAME, LOCAL_TIER, CatalogError, load_models, read_found
-from notostack.free_models import BUSY, QUESTIONS, check, is_due, save
+from notostack.free_models import BUSY, QUESTIONS, check, check_local, is_due, save, save_local
 from notostack.free_providers import load_free_providers
 from notostack.gateway import GatewayError
-from notostack.gateway_resume import bring_up
+from notostack.gateway_resume import bring_up, choose_options, local_models
 from notostack.manifest import ManifestError, read_manifest
 from notostack.secretstore import SecretsError, get_secret
+from notostack.settings import SettingsError, read
 
 if TYPE_CHECKING:
     from notostack.cli import Context
@@ -23,12 +25,14 @@ if TYPE_CHECKING:
 FAILURE_EXIT_CODE = 1
 HANDLED_ERRORS = (CatalogError, GatewayError, ManifestError, SecretsError, OSError, ValueError)
 NOT_TESTED = "not tested"
+LOCAL_CHECK_SECONDS = 5
 
 
 def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     parser = subcommands.add_parser("models", help="the local and free models, and how each did in the last check")
     parser.add_argument("--check", action="store_true",
-                        help="find the free models of every provider you have a key for and send each one test request")
+                        help="find the free models of every provider you have a key for, and those of a llama-swap on this "
+                             "computer, and send each one test request")
     parser.add_argument("--json", action="store_true", help="print machine-readable output")
 
 
@@ -44,6 +48,28 @@ def run_check(ctx: "Context", home: Path) -> int:
         save(home, results, ctx.epoch(), stored)
     print(f"{usable} of {len(results)} can be used" + (f" (in {home / FOUND_FILENAME})" if usable else ""), file=sys.stderr)
     return usable
+
+
+def _may_run_local(home: Path) -> bool:
+    """What the user's own command says (setting ``local-check``), as gateway_launcher.LocalCheck asks it."""
+    command = read(home)["local-check"]
+    try:
+        return not command or subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                             timeout=LOCAL_CHECK_SECONDS).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def run_local_check(home: Path) -> int:
+    """Test what llama-swap serves. Ollama's models have their real names already, and no window of their own."""
+    profile, port = choose_options(home, None, None)
+    names = local_models(port or gateway.LOCAL_PORTS[profile]) if profile == "pc" else []
+    if not names:
+        return 0
+    print(f"testing the local models: {len(names)}, one after the other", file=sys.stderr)
+    results = check_local(port or gateway.LOCAL_PORTS[profile], names, lambda: _may_run_local(home), lambda line: print(line, file=sys.stderr))
+    save_local(home, results)
+    return sum(tested.has_tools for tested in results)
 
 
 def check_when_due(ctx: "Context", home: Path) -> None:
@@ -63,15 +89,15 @@ def _result(found: dict) -> str:
 
 
 def _rows(home: Path) -> list[dict]:
-    tested = {item["model"].get("upstream"): item for item in read_found(home).get("models", ())}
+    tested = {(item["model"]["tier"], item["model"].get("upstream")): item for item in read_found(home).get("models", ())}
     health = gateway.model_health(home)
     rows = []
     for model in load_models(home):
         if model.provider != gateway.TOOL:
             continue
-        found, seen = tested.get(model.upstream) if model.tier != LOCAL_TIER else None, health.get(model.id)
+        found, seen = tested.get((model.tier, model.upstream or model.id)), health.get(model.id)
         rows.append({
-            "id": model.id, "tier": model.tier, "provider": model.secret, "context_tokens": model.context_tokens,
+            "id": model.id, "name": found.get("name") if found else None, "tier": model.tier, "provider": model.secret, "context_tokens": model.context_tokens,
             "score": found["score"] if found and found["tools"] else None, "of": len(QUESTIONS),
             "seconds": found["seconds"] if found else None,
             "result": _result(found) if found else NOT_TESTED,
@@ -87,7 +113,8 @@ def _show(home: Path) -> None:
         score = f"{row['score']} of {row['of']}" if row["score"] is not None else row["result"]
         seconds = f"{row['seconds']:.0f} s" if row["seconds"] is not None and row["score"] is not None else ""
         failing = f"  now failing: {row['failing']}" if row["failing"] else ""
-        print(f"{row['id']:<44} {row['provider'] or row['tier']:<11} {context:>9} {score:>10} {seconds:>6}{failing}")
+        name = f"{row['id']} = {row['name']}" if row["name"] else row["id"]
+        print(f"{name:<44} {row['provider'] or row['tier']:<11} {context:>9} {score:>10} {seconds:>6}{failing}")
     when = read_found(home).get("checked_at")
     print(f"\nlast check: {time.strftime('%Y-%m-%d %H:%M', time.localtime(when)) if when else 'never'}; "
           "`notostack models --check` tests again")
@@ -97,8 +124,9 @@ def run(args: argparse.Namespace, ctx: "Context") -> int:
     home = ctx.home()
     try:
         if args.check:
-            if not run_check(ctx, home):
-                print("error: no free model can be used now; `notostack keys` adds a provider", file=sys.stderr)
+            usable = run_check(ctx, home)
+            if not usable + run_local_check(home):
+                print("error: no free or local model can be used now; `notostack keys` adds a provider", file=sys.stderr)
                 return FAILURE_EXIT_CODE
             if gateway.is_usable(home):
                 done = bring_up(home, ctx.secret_store)

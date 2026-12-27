@@ -66,6 +66,7 @@ MAX_TALKS = 500
 # billion parameters answered all of them and lost the thread as leaders; one with 120 billion did not.
 LEADER_BILLIONS = 70
 MIDDLE_SIZE_MALUS = 2
+SCARCE_MALUS = 3  # so many conversations go to a provider with room before one goes to a provider with few requests a day
 ANSWER_SECONDS = 180  # a rotating model that has not begun to answer by then has failed
 
 
@@ -75,7 +76,8 @@ class Rotation:
     A conversation keeps its model until that fails, so the provider's prompt cache helps and the style stays, or until
     a clearly better one is there. ``facts`` says for each model who provides it and how it did in the last check
     (free_models.py). A new conversation gets one of the best (at most one point behind), and among those the provider with the fewest
-    conversations at the moment, so tasks that run side by side use different providers and their limits."""
+    conversations at the moment, so tasks that run side by side use different providers and their limits. A provider that
+    allows only a few requests a day comes after the others."""
 
     def __init__(self, ids, path, clock=time.time, facts=None, rest_seconds=REST_SECONDS[0], is_spread=True):
         self._rests = [rest_seconds * seconds // REST_SECONDS[0] for seconds in REST_SECONDS]
@@ -117,8 +119,9 @@ class Rotation:
 
         def place(model_id):
             facts = self._facts.get(model_id, {})
+            malus = SCARCE_MALUS if self._is_spread and facts.get("is_scarce") else 0
             return (self._retry_at(model_id) if self.rests(model_id) else 0, model_id != mine,
-                    self._score(model_id, is_lead) < good, busy[self._provider(model_id)], taken[model_id],
+                    self._score(model_id, is_lead) < good, busy[self._provider(model_id)] + malus, taken[model_id],
                     -self._score(model_id, is_lead), facts.get("seconds", 0), model_id != self._current)
 
         return sorted(self._ids, key=place)
@@ -133,10 +136,10 @@ class Rotation:
     def model_of(self, talk):
         return self._talks.get(talk, (None, 0))[0]
 
-    def is_busy(self, model_id, talk):
-        """True when another conversation used the model just now."""
+    def is_busy(self, model_ids, talk):
+        """True when another conversation used one of the models just now."""
         now = self._clock()
-        return any(used == model_id and other != talk and now - last < TALK_SECONDS
+        return any(used in model_ids and other != talk and now - last < TALK_SECONDS
                    for other, (used, last) in self._talks.items())
 
     def _retry_at(self, model_id):
@@ -268,17 +271,20 @@ class Guard:
         talk = _conversation(data)
         if model == self._rotating:
             return await self._rotate(scope, receive, send, data, self._rotation.order(talk, True), talk, True)
-        wanted = self._wanted(model)
-        if model is not None and (wanted or model in (self._auto, self._helper)):
-            rule = self._rules[model if model in self._rules else self._helper]
-            free = [] if is_local or rule == LOCAL_ONLY else self._rotation.order(talk, model == self._auto)
-            local = self._auto_local if rule != FREE_ONLY and await self._may_use_local() else []
+        own, wanted = self._named(model)
+        if own:
+            rule, is_lead = self._rules[own], own == self._auto
+            free = [] if is_local or rule == LOCAL_ONLY else self._rotation.order(talk, is_lead)
+            may_use_local = (rule != FREE_ONLY or wanted in self._local_ids) and await self._may_use_local()
+            local = (self._auto_local if rule != FREE_ONLY else [wanted]) if may_use_local else []
+            if wanted in self._local_ids and local and wanted not in local:
+                local = [*local, wanted]
             if not (free or local):
                 why = [NO_FREE] if is_local and rule != LOCAL_ONLY else []
                 why += [PAUSED] if rule != FREE_ONLY and self._auto_local else []
                 return await _refuse(send, "; ".join(why) or "no model fits the settings `lead` and `helpers`", 503)
-            order = self._order(rule, wanted, free, local, talk, is_lead=model == self._auto)
-            return await self._rotate(scope, receive, send, data, order, talk, model == self._auto)
+            order = self._order(rule, wanted, free, local, talk, is_lead)
+            return await self._rotate(scope, receive, send, data, order, talk, is_lead)
         if isinstance(model, str) and model in self._local_ids and not await self._may_use_local():
             return await _refuse(send, PAUSED, 503)
         attempt = Attempt(self._app, scope, receive, send, body, None)
@@ -287,26 +293,32 @@ class Guard:
             self._rotation.note(model, attempt.status, attempt.retry_after())
 
     def _order(self, rule, wanted, free, local, talk, is_lead):
-        """A free model that just failed comes last, then the one asked for or named in the settings comes first."""
+        """A free model that just failed comes last, then the one asked for or named in the settings comes first. When the
+        one asked for has failed in this conversation, the next one keeps it: a change costs the provider's prompt cache."""
+        mine = self._rotation.model_of(talk)
+        if wanted and mine in local or wanted and mine in free and self._rotation.is_as_good(mine, is_lead):
+            wanted = mine
         if rule not in ORDERS:
             wanted, rule = wanted or rule, LOCAL_FIRST if rule in local else FREE_FIRST
         if rule in (FREE_FIRST, FREE_ONLY):
             return sorted([*free, *local], key=lambda i: (i in free and self._rotation.rests(i), i != wanted, i in local))
-        mine = self._rotation.model_of(talk)
 
         def place(i):
             rests = i in free and self._rotation.rests(i)
-            # A task for a subagent does not queue behind another one while a free model is ready.
-            is_taken = not is_lead and i in local and self._rotation.is_busy(i, talk)
+            # A task for a subagent does not queue behind another one while a free model is ready. The local models count
+            # as one here: a computer has seldom room for two at once.
+            is_taken = not is_lead and i in local and self._rotation.is_busy(local, talk)
             return (rests, i != wanted, not is_lead and i != mine, is_taken, i not in local)
 
         return sorted([*local, *free], key=place)
 
-    def _wanted(self, model):
-        """The model behind ``notostack-helper:MODEL``: tried first, and the others when it fails."""
-        prefix = f"{self._helper}:"
-        name = model[len(prefix):] if self._helper and isinstance(model, str) and model.startswith(prefix) else None
-        return name if name in self._ids else None
+    def _named(self, model):
+        """The own model that a request is for, and the model behind ``notostack-helper:MODEL`` or ``notostack-auto:MODEL``:
+        tried first, and the others when it fails."""
+        own, _, name = model.partition(":") if isinstance(model, str) else (None, "", "")
+        if own not in (self._auto, self._helper) or own is None or model != own and name not in self._ids - {self._auto, self._helper, self._rotating}:
+            return None, None
+        return own, name or None
 
     async def _rotate(self, scope, receive, send, data, order, talk, is_lead):
         first = None
@@ -357,7 +369,7 @@ class Guard:
         if not isinstance(data, dict):
             return "the request is not a JSON object"
         model = data.get("model")
-        if not isinstance(model, str) or (model not in self._local_ids and not self._wanted(model)):
+        if not isinstance(model, str) or (model not in self._local_ids and not self._named(model)[1]):
             return (f"{model!r} is not a local model, and this project is not listed for free models; "
                     "`notostack free yes` there allows them; only the user may decide that")
         if any(name.endswith("fallbacks") for name in data):

@@ -13,6 +13,7 @@ import shutil
 import sys
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -38,14 +39,16 @@ MIN_CHARS = 40  # "yes", "go on": they mean something only in the conversation
 MAX_CHARS = 6_000  # of the message; its start says what kind of work it is
 REST_FILENAME = "sorting.rest"
 REST_SECONDS = 300
+GOOD_SCORE = 4  # of the 5 questions in free_models.py
 HAND, KEEP, FAILED = "hand", "keep", "failed"
 PROMPT = """A developer wrote the message below to a coding agent. Another agent, with a simpler model, can take work over. It
 sees the files of the project, but not the conversation. Decide who does the work.
 
+HAND, whatever the size: the message asks to use free models, local models, Hermes, or cheap subagents for the work.
 HAND: the message asks for a LARGE piece of work on the files, and says clearly enough what: something that takes a
 developer hours, such as a feature with several new modules, the same edit in more than ten files, tests for a whole
 package, or reading and summarising a large part of the project.
-KEEP: a message that says who shall do it, or not to use another agent. Anything small, such as one module, one function, tests for one file or edits in a few files, because explaining
+KEEP: a message that wants the agent itself to do it, or no other agent. Anything small, such as one module, one function, tests for one file or edits in a few files, because explaining
 it to the other agent costs more than doing it. Also: a question or an opinion, a plan or a design, a fault whose cause is unknown, security, git, releases, anything on
 other computers or services, or a message that needs the conversation to be understood ("do the second one").
 When in doubt, also about the size: KEEP.
@@ -59,14 +62,16 @@ ADVICE = """[notostack] A small model read this message and found a large piece 
 {rule} It saves
 only when the work is not done twice, so:
 
-1. Do not study the code first. `notostack delegate --to hermes --apply "TASK"`, with a 10 minute timeout: it puts the
+1. Do not study the code first. `notostack delegate --to hermes --apply "TASK"`, with run_in_background: true: it puts the
    changes into the files{check}. Hermes does not see this conversation: give the user's own words, the
-   files they name, and what you know from here. Split what takes longer than 9 minutes into separate parts, and hand over
-   all of them before you edit anything.
-2. While it runs, {meanwhile}, and read nothing meanwhile.
+   files they name, and what you know from here. When there are parts that do not touch the same files, start one
+   command for each, all at once, before you edit anything. Leave --model out: another model then takes over when one fails.
+   Put a new file that git does not know yet into the copy with `--include PATH`.
+2. While it runs, {meanwhile}, and read nothing meanwhile. It prints a line each minute, and nobody can send it a
+   message; to change the task, stop the command and start it again.
 3. Then read the change once (`git diff`, and the new files). Run the tests, and repair real faults only: what the
    user asked for and does not work. Do not write again what works, and add no limits, cases or features of your own.
-4. If the command fails or no model answers, give the same task to a subagent: model haiku for routine work, else sonnet.
+4. It has tried several models by itself. If it still fails or no model answers, give the same task to a subagent: model haiku for routine work, else sonnet.
 
 Tell the user in one short sentence that Hermes does this part."""
 
@@ -79,13 +84,17 @@ Ask = Callable[[Path, Path, str, str], str]
 
 
 def pick_model(home: Path, project: Path) -> Model | None:
-    """notostack-auto, or without it the first model of the gateway that may work here. None: nobody may read messages here."""
+    """The fastest free model that did well in the last check, for a wait of seconds. Without one notostack-auto, or the first model of the gateway that may work here. None: nobody may read messages here."""
     catalog = load_models(home)
     is_free_allowed = is_allowed(home, project, lambda _: None)
     own = [model for model in catalog if model.provider == gateway.TOOL and (is_free_allowed or model.tier == LOCAL_TIER)]
     auto = gateway.auto_model(catalog, read(home)["lead"])
     if auto and (is_free_allowed or auto.tier == LOCAL_TIER):
-        return auto
+        facts, health = gateway.free_facts(home, catalog), gateway.model_health(home)
+        quick = [model for model in own if model.tier != LOCAL_TIER and facts[model.id]["score"] >= GOOD_SCORE
+                 and not facts[model.id]["is_scarce"] and (model.id not in health or health[model.id].retry_at <= time.time())]
+        best = min(quick, key=lambda model: facts[model.id]["seconds"], default=None)
+        return replace(auto, id=f"{gateway.AUTO_MODEL}:{best.id}") if best else auto
     return next(iter(sorted(own, key=lambda model: model.tier == LOCAL_TIER)), None)
 
 

@@ -29,7 +29,7 @@ from typing import Any
 
 from notostack import gateway_docker
 from notostack.adapters import local_opener
-from notostack.catalog import CLAUDE_TIERS, LOCAL_TIER, Model, billions, is_small, read_found
+from notostack.catalog import CLAUDE_TIERS, LOCAL_TIER, CatalogError, Model, billions, is_small, read_found
 from notostack.consent import Ask, Clock, Write, grant_consent
 from notostack.fileio import atomic_write_text, make_private_dir
 from notostack.manifest import Manifest, read_manifest, update_manifest
@@ -343,6 +343,8 @@ def render_config(
         else:
             skipped.append(f"{model.id}: secret {model.secret!r} is not stored (notostack secret set {model.secret})")
             continue
+        if model.effort:  # as an extra field: LiteLLM drops or refuses its own parameter for providers it does not know it for
+            params["extra_body"] = {"reasoning_effort": model.effort}
         # Codex CLI speaks only the Responses API. LiteLLM answers it from Chat Completions, which every upstream has.
         params["use_chat_completions_api"] = True
         entries.append({"model_name": model.id, "litellm_params": params})
@@ -429,12 +431,30 @@ def served_models(
 
 
 def free_facts(home: Path, catalog: Sequence[Model]) -> dict[str, dict]:
-    """Per free model: its provider, and how it did in the last check (free_models.py)."""
+    """Per free model: its provider, whether that allows only a few requests a day, and how the model did in the last
+    check (free_models.py)."""
+    from notostack.free_providers import load_free_providers  # imported here: that module imports this one
+
+    try:
+        scarce = {provider.secret for provider in load_free_providers(home) if provider.is_scarce}
+    except CatalogError:
+        scarce = set()
     tested = {item["model"]["upstream"]: item for item in read_found(home).get("models", ())}
-    return {model.id: {"provider": model.secret,
+    return {model.id: {"provider": model.secret, "is_scarce": model.secret in scarce,
                        "score": 0 if is_small(model.upstream or model.id) else tested.get(model.upstream, {}).get("score", 0),
                        "seconds": tested.get(model.upstream, {}).get("seconds", 99), "billions": billions(model.upstream or model.id)}
             for model in catalog if model.tier == FREE_TIER}
+
+
+def _best_local(home: Path, models: Sequence[Model]) -> list[Model]:
+    """The strongest first, by size and by the last check. Without a check they stay as models.json has them."""
+    tested = {item["model"]["upstream"]: item for item in read_found(home).get("models", ()) if item["model"]["tier"] == LOCAL_TIER}
+
+    def place(model: Model) -> tuple[bool, int]:
+        found = tested.get(model.upstream or model.id, {})
+        return is_small(found.get("name") or model.upstream or model.id), -found.get("score", 0)
+
+    return sorted(models, key=place)
 
 
 def guard_settings(home: Path, catalog: Sequence[Model], rendered: GatewayConfig) -> dict:
@@ -446,7 +466,7 @@ def guard_settings(home: Path, catalog: Sequence[Model], rendered: GatewayConfig
         "models": models, "rotating": ROTATING_MODEL, "state": f"{gateway_docker.CONTAINER_STATE}/{ROTATION_FILENAME}" if settings[DOCKER_SETTING] else str(rotation_path(home)),
         "rotate": [m.id for m in _agent_sized(catalog, FREE_TIER) if m.id in served],
         "facts": free_facts(home, catalog), "auto": AUTO_MODEL, "helper": HELPER_MODEL,
-        "auto_local": [m.id for m in _agent_sized(catalog, LOCAL_TIER) if m.id in served],
+        "auto_local": [m.id for m in _best_local(home, _agent_sized(catalog, LOCAL_TIER)) if m.id in served],
         "lead": settings["lead"], "helpers": settings["helpers"], "is_spread": settings["spread"],
         "check": list(settings["local-check"]), "port": settings["gateway-port"],
         "limits": {"patience": settings["patience-seconds"], "answer": settings["answer-seconds"],

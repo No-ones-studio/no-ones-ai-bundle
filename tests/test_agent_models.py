@@ -83,6 +83,23 @@ class ContentTests(unittest.TestCase):
         self.assertIn(str(AWKWARD_HOME / "found_models.json"), texts)
         self.assertIn("\n", texts)
 
+    def test_the_agent_can_choose_local_models_with_room_by_their_real_names(self):
+        def found(name, tier="free", **more):
+            return {"model": {"id": name, "tier": tier, **more}, "name": more.get("name"), "tools": True, "score": 5, "seconds": 2}
+
+        with tempfile.TemporaryDirectory() as directory:
+            home, names = Path(directory), {}
+            (home / "found_models.json").write_text(json.dumps({"models": [
+                *(found(f"f{n}", secret="zai") for n in range(12)), found("small", "local", context_tokens=8192),
+                {**found("big", "local", context_tokens=65536), "name": "Qwen3.6-35B"}]}), encoding="utf-8")
+            fakes = {"agent": types.ModuleType("agent"), "agent.delegation_provider": types.SimpleNamespace(DelegationProvider=object)}
+            with mock.patch.dict(sys.modules, fakes):
+                exec(compile(hermes_choice(home), "plugin", "exec"), names)
+            choice = names["Choice"]()
+            shown = choice.task_parameters({})["run_on"]["enum"]
+            self.assertEqual((shown[:3], "small" in shown), (["any", "big", "f0"], False))
+            self.assertIn("big (Qwen3.6-35B): 5 of 5 in the test, 2 s, provider this computer", choice.description({}))
+
     def test_hermes_is_asked_once_to_check_its_work_and_told_of_files_outside_the_project(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -151,9 +168,9 @@ class ContentTests(unittest.TestCase):
                 remember(session_id="s", user_message="more")
                 self.assertIsNone(verify(attempt=is_checked, **call))
                 os.environ["NOTOSTACK_DELEGATED"] = "1"
-                remember(session_id="s", user_message="again")
-                self.assertIsNone(verify(attempt=is_checked, **call))
-                self.assertEqual(len(asked), 3)
+                hooks.clear()
+                names["register"](mock.Mock(register_hook=lambda name, call: hooks.setdefault(name, []).append(call)))
+                self.assertEqual((hooks, len(asked)), ({}, 3), "whoever handed a task over checks it")
 
 
     def test_a_review_ends_when_the_user_stops_hermes_or_the_time_is_over(self):

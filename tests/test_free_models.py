@@ -1,15 +1,20 @@
+import io
 import json
+import shlex
 import socket
+import sys
 import tempfile
 import threading
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from notostack import free_models
-from notostack.catalog import FOUND_FILENAME, load_models, read_found
+from notostack import free_models, gateway, models_cli
+from notostack.catalog import FOUND_FILENAME, Model, load_models, read_found
 from notostack.free_models import QUESTIONS, Tested, candidates, check, is_due, save
 from notostack.free_providers import FreeProvider, load_free_providers
+from notostack.settings import save as save_settings
 
 RIGHT = [number for _, number in QUESTIONS]
 
@@ -80,6 +85,30 @@ class CheckTests(unittest.TestCase):
         save(self.home, other, 8.0, {"two"})
         self.assertEqual([item["model"]["id"] for item in read_found(self.home)["models"]], ["two-new"], "its key is gone")
 
+    def test_a_model_that_does_not_answer_this_time_keeps_its_last_result(self):
+        save(self.home, self.run_check(), 5.0)
+        for status, expected in ((0, (True, 5)), (503, (True, 5)), (404, (False, 0))):
+            save(self.home, [(provider(), Tested("one", "x/best", status, 1.0)), (provider(), Tested("one", "x/new", 0, 1.0))], 6.0)
+            found = {item["model"]["id"]: (item["is_usable"], item["score"]) for item in read_found(self.home)["models"]}
+            self.assertEqual(found, {"one-best": expected, "one-new": (True, 0)}, status)
+
+    def test_a_provider_that_does_not_know_the_effort_field_is_asked_without_it(self):
+        one = provider()
+        one.check["effort"] = "low"
+        for statuses, efforts, status in (([200], ["low"], 200), ([400, 200], ["low", None], 200), ([422, 200], ["low", None], 200),
+                                          ([503, 200], ["low", "low"], 200), ([429], ["low"], 429), ([0], ["low"], 0)):
+            asked, left = [], list(statuses)
+
+            def ask(url, key, body, seconds):
+                asked.append(body.get("reasoning_effort"))
+                return left.pop(0), reply(RIGHT) if not left else None
+
+            with self.subTest(statuses=statuses), mock.patch("notostack.free_models.time.sleep"):
+                tested = free_models.test_model(one, "x", None, "k", ask)
+                self.assertEqual((asked, tested.status, tested.effort), (efforts, status, efforts[-1]))
+        save(self.home, [(one, Tested("one", "x", 200, 1.0, True, 5, effort="low"))], 1.0)
+        self.assertEqual(read_found(self.home)["models"][0]["model"]["effort"], "low")
+
     def test_a_key_goes_only_to_its_own_provider_and_into_no_file(self):
         save(self.home, self.run_check(), 5.0)
         self.assertEqual({(url.split("/")[2], key) for url, key in self.calls}, {("one", "key-1")})
@@ -135,11 +164,76 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(free_models.fetch("http://one/models", "k", None, 1), (0, None))
 
 
+class LocalTests(unittest.TestCase):
+    FILES = {"boss": ("/m/Qwen3.6-35B-Q4.gguf", 8192), "tiny": ("C:\\m\\gemma-4-E4B.gguf", 65536), "twin": ("/m/gemma-4-E4B.gguf", 16384),
+             "vector": ("/m/Qwen3-Embedding.gguf", 8192)}
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home, self.tested = Path(directory.name), []
+
+    def check(self, names, may_run=lambda: True, score=5):
+        def fetch(url, key, body, seconds):
+            if body is None:
+                file, window = self.FILES[url.split("/")[-2]]
+                return 200, {"model_path": file, "default_generation_settings": {"n_ctx": window}}
+            self.tested.append(body["model"])
+            return 200, reply(RIGHT[:score])
+
+        with mock.patch("notostack.free_models._fetch_local", fetch):
+            return free_models.check_local(1, names, may_run, lambda _: None)
+
+    def saved(self):
+        return [(item["model"]["id"], item["name"], item["model"]["context_tokens"], item["score"]) for item in read_found(self.home)["models"]]
+
+    def test_local_models_get_their_real_names_and_one_entry_for_each_file(self):
+        free_models.save_local(self.home, self.check(["tiny", "twin", "boss", "vector", "my-embed"]))
+        self.assertEqual(self.tested, ["tiny", "twin", "boss"])
+        self.assertEqual(self.saved(), [("boss", "Qwen3.6-35B-Q4", 8192, 5), ("tiny", "gemma-4-E4B", 65536, 5)])
+        self.assertEqual([m.id for m in load_models(self.home) if m.tier == "local"], ["boss", "tiny"])
+        free_models.save_local(self.home, self.check(["tiny"], score=3))
+        self.assertEqual({row[0]: row[3] for row in self.saved()}, {"boss": 5, "tiny": 3}, "the other keeps its result")
+        self.assertTrue(is_due(self.home, [provider()], {"one"}, 1.0), "the free models are still to be checked")
+
+    def test_a_check_of_the_free_models_keeps_them(self):
+        free_models.save_local(self.home, self.check(["boss"]))
+        save(self.home, [(provider(), Tested("one", "x/new", 200, 1.0, True, 4))], 6.0)
+        self.assertEqual({item["model"]["id"] for item in read_found(self.home)["models"]}, {"boss", "one-new"})
+
+    def test_a_game_that_starts_meanwhile_ends_the_check(self):
+        answers = [True, False]
+        self.assertEqual([t.upstream for t in self.check(["boss", "tiny"], lambda: answers.pop(0))], ["boss"])
+
+    def test_the_strongest_local_model_comes_first(self):
+        free_models.save_local(self.home, self.check(["tiny", "boss"]))
+        models = [Model(name, "local", "litellm", 65536, None, upstream=name) for name in ("tiny", "other", "boss")]
+        self.assertEqual([m.id for m in gateway._best_local(self.home, models)], ["boss", "other", "tiny"])
+
+    def test_the_command_shows_the_real_names(self):
+        rows = [mock.patch("notostack.models_cli.choose_options", lambda *_: ("pc", 1)),
+                mock.patch("notostack.models_cli.local_models", lambda port: ["boss"]),
+                mock.patch("notostack.models_cli.check_local", lambda port, names, *_: self.check(names))]
+        with rows[0], rows[1], rows[2], redirect_stderr(io.StringIO()):
+            self.assertEqual(models_cli.run_local_check(self.home), 1)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            models_cli._show(self.home)
+        self.assertRegex(out.getvalue(), r"boss = Qwen3\.6-35B-Q4 .*5 of 5")
+
+    def test_the_users_command_decides_whether_local_models_are_loaded(self):
+        for code, expected in ((None, True), ("raise SystemExit(0)", True), ("raise SystemExit(1)", False)):
+            save_settings(self.home, {"local-check": shlex.join([sys.executable, "-c", code]) if code else ""})
+            self.assertEqual(models_cli._may_run_local(self.home), expected)
+        save_settings(self.home, {"local-check": "/nowhere/at/all"})
+        self.assertFalse(models_cli._may_run_local(self.home))
+
+
 class ShippedTests(unittest.TestCase):
     def test_the_shipped_providers_can_be_checked(self):
         for item in load_free_providers(Path("/nonexistent")):
             if item.check:
-                self.assertEqual(set(item.check), {"list_url", "chat_url", "prefix", "free"})
+                self.assertEqual(set(item.check) - {"effort"}, {"list_url", "chat_url", "prefix", "free"})
                 self.assertTrue(all(item.check[name].startswith("https://") for name in ("list_url", "chat_url")))
                 self.assertTrue(all(model["upstream"].startswith(item.check["prefix"]) for model in item.models))
 
