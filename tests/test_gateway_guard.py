@@ -391,6 +391,45 @@ class RotationTests(unittest.TestCase):
             self.assertFalse(asyncio.run(check()))
         self.assertEqual(runs, [0.0, 2.5])
 
+    def repeat(self, times, note="[Tool loop steer: repeated_successful_call_steer; count=6; Not run again]"):
+        call = [{"role": "assistant", "tool_calls": [{"id": "1"}]}, {"role": "tool", "tool_call_id": "1", "content": f"done {note}"}]
+        return [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}, *call * times]
+
+    def test_a_conversation_whose_model_repeats_itself_goes_on_with_another(self):
+        for wanted in (AUTO, HELPER, "notostack-free", f"{HELPER}:a"):
+            with self.subTest(model=wanted):
+                self.setUp()
+                self.ask(wanted, messages=self.repeat(0))
+                before = self.asked[-1]
+                self.ask(wanted, messages=self.repeat(1, ""))
+                self.assertEqual(self.asked, [before], "a call that is no repeat changes nothing")
+                self.ask(wanted, messages=self.repeat(1))
+                second = self.asked[0]
+                self.ask(wanted, messages=self.repeat(2, "[hermes note: this is the 3rd consecutive call to x]"))
+                self.assertEqual(len({before, second, self.asked[0]}), 3)
+                last = self.asked[0]
+                self.ask(wanted, messages=[*self.repeat(2), {"role": "user", "content": "go on"}])
+                self.assertNotIn(self.asked[0], (before, second), "it does not go back to a model that was stuck")
+                self.assertEqual(self.asked[0], last)
+
+    def test_after_some_repeats_the_model_gets_no_tools_so_that_it_ends(self):
+        seen, app = [], self.guard._app
+
+        async def look(scope, receive, send):
+            message = await receive()
+            seen.append(set(json.loads(message["body"])))
+
+            async def again():
+                return message
+
+            await app(scope, again, send)
+
+        self.guard._app = look
+        for times, has_tools in ((3, True), (4, False)):
+            self.ask(HELPER, messages=self.repeat(times), tools=[{"type": "function"}], tool_choice="auto")
+            self.assertEqual({"tools", "tool_choice"} <= seen[-1], has_tools)
+            self.assertEqual("tools" in seen[-1], has_tools)
+
     def test_the_helper_model_tries_the_local_ones_and_then_the_free_ones(self):
         self.assertEqual((self.ask(HELPER), self.asked), ((200, b"home end"), ["home"]))
         self.replies = {"home": 500}

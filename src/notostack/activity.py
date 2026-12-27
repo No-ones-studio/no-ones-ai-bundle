@@ -414,6 +414,9 @@ class RunLog:
             except OSError:
                 pass
 
+    def helpers_at_work(self) -> list[Agent]:
+        return [agent for agent in list(self._helpers.values()) if agent.state == WORKING]
+
     def note(self, type_: str, text: str = "", ok: bool = True) -> None:
         self.add(_note(self.agent, Event(self._clock(), self.agent.id, type_, text=short(text), ok=ok, full=clip(text))))
 

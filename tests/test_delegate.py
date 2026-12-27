@@ -552,6 +552,7 @@ class SeparateHermesTests(DelegateSandbox):
 
     def test_a_long_run_says_once_a_minute_what_it_does(self):
         log = delegate.RunLog(self.home, "1", delegate.Agent("h", "hermes", "handover", model="m", now="write_file: a.py"), time.time)
+        log._helpers = {state: delegate.Agent(state, "hermes", "subagent", state=state, model=f"model-{state}") for state in ("working", "done")}
         err, polled = io.StringIO(), []
         tell = delegate._progress(lambda: polled.append(1), log)
         with redirect_stderr(err):
@@ -561,6 +562,8 @@ class SeparateHermesTests(DelegateSandbox):
                 tell()
         self.assertEqual(len(polled), 2)
         self.assertRegex(err.getvalue(), r"m, 0 tokens; last: write_file: a\.py")
+        self.assertRegex(err.getvalue(), r"subagent: model-working, 0 tokens; last: nothing yet")
+        self.assertNotIn("model-done", err.getvalue())
 
     def test_without_the_gateway_it_is_refused(self):
         self.separately()

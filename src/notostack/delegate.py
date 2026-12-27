@@ -475,9 +475,10 @@ def _progress(poll: Callable[[], None], log: RunLog) -> Callable[[], None]:
         poll()
         now = time.monotonic()
         if now - told[0] >= PROGRESS_SECONDS:
-            told[0], agent = now, log.agent
-            print(f"[{now - started:.0f} s] {agent.model or 'no model yet'}, {sum(agent.tokens.values()):,} tokens; "
-                  f"last: {agent.now[:120] or 'nothing yet'}", file=sys.stderr, flush=True)
+            told[0] = now
+            for place, agent in enumerate((log.agent, *log.helpers_at_work())):
+                print(f"[{now - started:.0f} s] {'  subagent: ' if place else ''}{agent.model or 'no model yet'}, "
+                      f"{sum(agent.tokens.values()):,} tokens; last: {agent.now[:120] or 'nothing yet'}", file=sys.stderr, flush=True)
 
     return tell
 
