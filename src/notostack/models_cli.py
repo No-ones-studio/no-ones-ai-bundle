@@ -10,8 +10,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from notostack import gateway
-from notostack.catalog import FOUND_FILENAME, LOCAL_TIER, CatalogError, load_models, read_found
-from notostack.free_models import BUSY, QUESTIONS, check, check_local, is_due, save, save_local
+from notostack.catalog import FOUND_FILENAME, LOCAL_TIER, CatalogError, load_models, parse_models, read_found
+from notostack.free_models import BUSY, MIN_CONTEXT_TOKENS, QUESTIONS, check, check_local, is_due, save, save_local
 from notostack.free_providers import load_free_providers
 from notostack.gateway import GatewayError
 from notostack.gateway_resume import bring_up, choose_options, local_models
@@ -83,6 +83,8 @@ def check_when_due(ctx: "Context", home: Path) -> None:
 
 
 def _result(found: dict) -> str:
+    if found["model"]["tier"] == LOCAL_TIER and (found["model"].get("context_tokens") or MIN_CONTEXT_TOKENS) < MIN_CONTEXT_TOKENS:
+        return "too small"
     if found["tools"]:
         return "ok"
     return {BUSY: "busy", 200: "no tools", 0: "no answer"}.get(found["status"], f"HTTP {found['status']}")
@@ -92,7 +94,11 @@ def _rows(home: Path) -> list[dict]:
     tested = {(item["model"]["tier"], item["model"].get("upstream")): item for item in read_found(home).get("models", ())}
     health = gateway.model_health(home)
     rows = []
-    for model in load_models(home):
+    catalog = load_models(home)
+    known = {model.upstream or model.id for model in catalog if model.tier == LOCAL_TIER}
+    unused = [item["model"] for item in read_found(home).get("models", ()) if item["model"]["tier"] == LOCAL_TIER
+              and not item["is_usable"] and item["model"]["upstream"] not in known]
+    for model in (*catalog, *(parse_models(json.dumps(unused)) if unused else ())):
         if model.provider != gateway.TOOL:
             continue
         found, seen = tested.get((model.tier, model.upstream or model.id)), health.get(model.id)
@@ -108,13 +114,16 @@ def _rows(home: Path) -> list[dict]:
 
 def _show(home: Path) -> None:
     print(f"{'model':<44} {'provider':<11} {'context':>9} {'test':>10} {'time':>6}")
-    for row in _rows(home):
+    rows = _rows(home)
+    for row in rows:
         context = f"{row['context_tokens'] // 1000}K" if row["context_tokens"] else "?"
         score = f"{row['score']} of {row['of']}" if row["score"] is not None else row["result"]
         seconds = f"{row['seconds']:.0f} s" if row["seconds"] is not None and row["score"] is not None else ""
         failing = f"  now failing: {row['failing']}" if row["failing"] else ""
         name = f"{row['id']} = {row['name']}" if row["name"] else row["id"]
         print(f"{name:<44} {row['provider'] or row['tier']:<11} {context:>9} {score:>10} {seconds:>6}{failing}")
+    if any(row["result"] == "too small" for row in rows):
+        print(f"\ntoo small: the context window that the model is loaded with; an agent needs {MIN_CONTEXT_TOKENS}")
     when = read_found(home).get("checked_at")
     print(f"\nlast check: {time.strftime('%Y-%m-%d %H:%M', time.localtime(when)) if when else 'never'}; "
           "`notostack models --check` tests again")

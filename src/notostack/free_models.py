@@ -218,9 +218,11 @@ def check_local(port: int, names: Iterable[str], may_run: Callable[[], bool],
         file, window = _real_name(port, name)
         if file and OTHER_KINDS.search(file):
             continue
-        tested = replace(test_local(port, name), name=file, context_tokens=window)
+        is_roomy = window is None or window >= MIN_CONTEXT_TOKENS  # a long thought does not fit into a small window
+        tested = replace(test_local(port, name) if is_roomy else Tested("local", name, 200, 0), name=file, context_tokens=window)
         write(f"local: {name} is {file or 'of an unknown file'}, {window or '?'} tokens of context: "
-              + (f"{tested.score} of {len(QUESTIONS)} right in {tested.seconds:.0f} s" if tested.has_tools else "no usable answer"))
+              + (f"{tested.score} of {len(QUESTIONS)} right in {tested.seconds:.0f} s" if tested.has_tools else "no usable answer"
+                 if is_roomy else f"not tested, since an agent needs {MIN_CONTEXT_TOKENS}"))
         results.append(tested)
     return results
 

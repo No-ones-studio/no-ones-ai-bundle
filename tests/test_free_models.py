@@ -165,8 +165,8 @@ class CheckTests(unittest.TestCase):
 
 
 class LocalTests(unittest.TestCase):
-    FILES = {"boss": ("/m/Qwen3.6-35B-Q4.gguf", 8192), "tiny": ("C:\\m\\gemma-4-E4B.gguf", 65536), "twin": ("/m/gemma-4-E4B.gguf", 16384),
-             "vector": ("/m/Qwen3-Embedding.gguf", 8192)}
+    FILES = {"boss": ("/m/Qwen3.6-35B-Q4.gguf", 131072), "tiny": ("C:\\m\\gemma-4-E4B.gguf", 65536), "twin": ("/m/gemma-4-E4B.gguf", 16384),
+             "vector": ("/m/Qwen3-Embedding.gguf", 8192), "narrow": ("/m/gemma-4-12B.gguf", 8192)}
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -189,8 +189,8 @@ class LocalTests(unittest.TestCase):
 
     def test_local_models_get_their_real_names_and_one_entry_for_each_file(self):
         free_models.save_local(self.home, self.check(["tiny", "twin", "boss", "vector", "my-embed"]))
-        self.assertEqual(self.tested, ["tiny", "twin", "boss"])
-        self.assertEqual(self.saved(), [("boss", "Qwen3.6-35B-Q4", 8192, 5), ("tiny", "gemma-4-E4B", 65536, 5)])
+        self.assertEqual(self.tested, ["tiny", "boss"])
+        self.assertEqual(self.saved(), [("boss", "Qwen3.6-35B-Q4", 131072, 5), ("tiny", "gemma-4-E4B", 65536, 5)])
         self.assertEqual([m.id for m in load_models(self.home) if m.tier == "local"], ["boss", "tiny"])
         free_models.save_local(self.home, self.check(["tiny"], score=3))
         self.assertEqual({row[0]: row[3] for row in self.saved()}, {"boss": 5, "tiny": 3}, "the other keeps its result")
@@ -220,6 +220,14 @@ class LocalTests(unittest.TestCase):
         with redirect_stdout(out):
             models_cli._show(self.home)
         self.assertRegex(out.getvalue(), r"boss = Qwen3\.6-35B-Q4 .*5 of 5")
+
+    def test_a_model_with_a_small_window_is_only_named(self):
+        free_models.save_local(self.home, self.check(["narrow"]))
+        self.assertEqual((self.tested, [m.id for m in load_models(self.home) if m.tier == "local"]), ([], []))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            models_cli._show(self.home)
+        self.assertRegex(out.getvalue(), r"narrow = gemma-4-12B .*8K +too small")
 
     def test_the_users_command_decides_whether_local_models_are_loaded(self):
         for code, expected in ((None, True), ("raise SystemExit(0)", True), ("raise SystemExit(1)", False)):
