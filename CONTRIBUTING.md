@@ -1,5 +1,9 @@
 # Contributing
 
+## What you can work on
+
+[docs/PLANS.md](docs/PLANS.md) lists what we would like to add, and what is only a suggestion so far. Open an issue before you start on something large.
+
 ## Tests
 
 ```
