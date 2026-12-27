@@ -348,7 +348,7 @@ wheels = [
 
 [[package]]
 name = "notostack"
-version = "0.13.0"
+version = "0.13.1"
 source = { editable = "." }
 
 [package.optional-dependencies]

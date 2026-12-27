@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.13.1 - 2026-12-27, patch
 
 More of the work goes to free and local models, and a handed-over task no longer ends with the first model that fails. Tried twice with real NVIDIA, Z.ai and local models on one computer (docs/STATUS.md); no saving has been measured.
 
@@ -17,6 +17,7 @@ Upgrade notes: run `notostack install` once to get the wider hook and the refres
 - `notostack delegate`: 25 minutes instead of 9 (`delegate-seconds`), so agents run it in the background; a line each minute says what the other agent and its subagents do; `--include PATH` puts files that are new to git into the copy; a note above the report says when the agent could not run anything; git's lock is waited for instead of failing.
 - While Claude's edits wait for Hermes, it can run the notostack commands that only show something.
 - `notostack observe` shows a finished Claude subagent as done. Newer Claude Code versions end one in a way that looked like work for 15 more minutes.
+- **[What we would like to add](docs/PLANS.md)**, and where you can help. CONTRIBUTING.md links to it.
 
 ## v0.13.0 - 2026-12-26, minor
 

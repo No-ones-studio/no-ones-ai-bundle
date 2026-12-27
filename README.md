@@ -77,7 +77,7 @@ The methods, with the failures: [cooperation test](docs/COOPERATION_TEST.md), [h
 
 ## Status
 
-**Status: public beta (0.13.0).** It is used and tested on Linux. macOS and Windows pass the automatic tests, but Claude Code itself has not been tried there. Commands and defaults may still change. The full list of what is proven and what is not: [docs/STATUS.md](docs/STATUS.md).
+**Status: public beta (0.13.1).** It is used and tested on Linux. macOS and Windows pass the automatic tests, but Claude Code itself has not been tried there. Commands and defaults may still change. The full list of what is proven and what is not: [docs/STATUS.md](docs/STATUS.md).
 
 ## Documentation
 
