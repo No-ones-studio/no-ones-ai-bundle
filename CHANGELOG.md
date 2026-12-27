@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+Each task gets as much thinking as it needs, and quick models lead less often. Tried with real models on one computer (docs/STATUS.md); no saving has been measured.
+
+Upgrade notes: run `notostack install` once, then restart the gateway and open Claude Code and Hermes sessions.
+
+- **Each task gets the effort it needs** (setting `thinking`: `by-task`). A small model says how hard a handed-over task is, Hermes says it for each subagent, and a second try after a failing check thinks longer. It counts for NVIDIA's models, which thought for minutes per step at their own default, and for what notostack lets Claude do. Claude's `Explore` subagents think briefly. `notostack delegate --thinking` sets it for one task.
+- **The quick edition of a model** (flash, mini, nano, lite, small, tiny) leads a whole piece of work only when no larger one is ready.
+- A handed-over Hermes without a shell tells its subagents that they cannot run tests, must not report one as passed, and must not leave trial scripts behind.
+- The short question that sorts a message or judges a task no longer makes a provider look busy, so the next task goes to the best one.
+
 ## v0.13.1 - 2026-12-27, patch
 
 More of the work goes to free and local models, and a handed-over task no longer ends with the first model that fails. Tried twice with real NVIDIA, Z.ai and local models on one computer (docs/STATUS.md); no saving has been measured.
@@ -11,8 +22,7 @@ Upgrade notes: run `notostack install` once to get the wider hook and the refres
 - **New model names `notostack-auto:MODEL`:** that model first, the others when it fails.
 - **A handed-over Hermes can use subagents** on free and local models (setting `delegate-subagents`). `notostack observe` shows them.
 - **Claude's own subagents:** when Claude wants to start a general one, a hook asks it once to give the task to Hermes; the same call again goes through (setting `agents-to-hermes`). A message that asks for free or local models is now handed over whatever its size.
-- **Each task gets the effort it needs** (setting `thinking`: `by-task`). A small model says how hard a handed-over task is, Hermes says it for each subagent, and a second try after a failing check thinks longer. It counts for NVIDIA's models, which thought for minutes per step at their own default, and for what notostack lets Claude do. Claude's `Explore` subagents think briefly. `notostack delegate --thinking` sets it for one task.
-- Providers that allow only a few requests a day (OpenRouter, Gemini) come after NVIDIA and Z.ai.
+- **NVIDIA's models think shortly before each step** (setting `thinking`), because at their own default some thought for minutes. Providers that allow only a few requests a day (OpenRouter, Gemini) come after NVIDIA and Z.ai.
 - **`notostack models --check` tests the models of a llama-swap too**, and `notostack models` shows the file behind each name. The strongest local model is tried first. While one local model works for a subagent, the next task goes to a free one.
 - A free model that did not answer in the check stays in the list, after those that did, and keeps its last good result. A model gets 150 seconds for the check instead of 60.
 - `notostack delegate`: 25 minutes instead of 9 (`delegate-seconds`), so agents run it in the background; a line each minute says what the other agent and its subagents do; `--include PATH` puts files that are new to git into the copy; a note above the report says when the agent could not run anything; git's lock is waited for instead of failing.
