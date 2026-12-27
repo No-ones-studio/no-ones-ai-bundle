@@ -346,6 +346,11 @@ class RotationTests(unittest.TestCase):
         self.now += 301
         self.assertEqual(self.talk("work", AUTO), ["b"], "back to the larger one when it is ready")
 
+    def test_the_quick_edition_of_a_model_leads_only_when_no_other_is_ready(self):
+        rotation = Rotation(["light", "large"], os.devnull + "/none", lambda: 0, {
+            "light": {"score": 5, "seconds": 1, "billions": None, "is_light": True}, "large": {"score": 5, "seconds": 9, "billions": None}})
+        self.assertEqual((rotation.order("a", True)[0], rotation.order("b")[0]), ("large", "light"))
+
     def test_the_rest_after_a_failure_follows_the_setting(self):
         rotation = Rotation(["a"], os.devnull + "/none", lambda: 0, rest_seconds=10)
         with redirect_stderr(io.StringIO()):

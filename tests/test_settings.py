@@ -8,7 +8,7 @@ from unittest import mock
 
 from notostack import agent_models, free_models, gateway, handoff, settings
 from notostack.agents import AGENTS, HERMES
-from notostack.catalog import is_small, load_models
+from notostack.catalog import is_light, is_small, load_models
 from notostack.settings import DEFAULTS, SETTINGS, SettingsError
 from test_setup import OFFERS_GATEWAY, Sandbox
 
@@ -79,6 +79,10 @@ class CatalogTests(SettingsSandbox):
     def test_the_size_in_a_name(self):
         small = ["lfm-3-1.7b", "gemma-3-4b-it", "nemotron-3.5-bolt-e4b"]
         self.assertEqual([name for name in (*small, "nemotron-30b-a3b", "gemma-4-31b-it", "glm-5.3") if is_small(name)], small)
+
+    def test_the_quick_edition_in_a_name(self):
+        light = ["glm-4.5-flash", "inkling-2-mini", "nano-omni"]
+        self.assertEqual([name for name in (*light, "nemotron-3.5-lightning-30b-a3b", "glm-5.3", "minimax-m2") if is_light(name)], light)
 
     def test_ollama_is_asked_for_the_window(self):
         self.models()

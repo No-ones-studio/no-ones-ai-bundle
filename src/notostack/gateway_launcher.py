@@ -104,7 +104,8 @@ class Rotation:
 
     def _score(self, model_id, is_lead=False):
         facts = self._facts.get(model_id, {})
-        is_middle = is_lead and (facts.get("billions") or LEADER_BILLIONS) < LEADER_BILLIONS
+        size = facts.get("billions") or (0 if facts.get("is_light") else LEADER_BILLIONS)
+        is_middle = is_lead and size < LEADER_BILLIONS
         return facts.get("score", 0) - (MIDDLE_SIZE_MALUS if is_middle else 0)
 
     def _good(self, is_lead):

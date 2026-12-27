@@ -268,6 +268,11 @@ def billions(name: str) -> float | None:
     return max(sizes, default=None)
 
 
+def is_light(name: str) -> bool:
+    """The quick edition of a larger model, as its maker names it. In our trials such models lost the thread as leaders."""
+    return re.search(r"(?<![a-z])(flash|mini|nano|lite|small|tiny)(?![a-z])", name.lower()) is not None
+
+
 def is_small(name: str) -> bool:
     """Under 8 billion parameters, as far as the name says so. Such a model can pass a short test and still not lead."""
     size = billions(name)

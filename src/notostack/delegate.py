@@ -92,7 +92,10 @@ HELPERS = (
     "directory ({cwd}), the files it may write, and the names that others rely on. Never give two of them the same file. "
     "Read what they wrote before you report."
 )
-HELPERS_NO_SHELL = " Tell each of them that it cannot run anything either and must not report a test as passed."
+HELPERS_NO_SHELL = (
+    " Tell each of them that it cannot run anything either: it must not report a test as passed, and must write no script to try "
+    "something out, because nobody here can delete a file again."
+)
 HELPERS_AT_ONCE = 3
 RETRY = """{task}
 
