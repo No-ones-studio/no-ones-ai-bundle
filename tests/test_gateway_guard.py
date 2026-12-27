@@ -451,6 +451,31 @@ class RotationTests(unittest.TestCase):
                 self.assertEqual(bodies[-1]["model"], "b")
                 self.assertEqual(bodies[-1].get("extra_body"), {"reasoning_effort": sent} if sent else None)
         self.assertTrue(all("extra_body" not in body for body in bodies if body["model"] == "a"))
+        bodies.clear()
+        self.ask("b", reasoning_effort="high")
+        self.ask("c", reasoning_effort="high")
+        self.assertEqual([(body.get("extra_body"), "reasoning_effort" in body) for body in bodies],
+                         [({"reasoning_effort": "high"}, False), (None, False)], "a model asked for by its name")
+
+    def test_a_model_that_refuses_an_effort_is_asked_without_it_and_not_again(self):
+        self.guard._efforts, asked = frozenset("a"), []
+
+        async def app(scope, receive, send):
+            body = json.loads((await receive())["body"])
+            effort = body.get("extra_body", {}).get("reasoning_effort")
+            asked.append((body["model"], effort))
+            await send({"type": "http.response.start", "status": 400 if effort == "medium" or self.is_broken else 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"x"})
+
+        self.guard._app, self.is_broken = app, True
+        with redirect_stderr(io.StringIO()):
+            self.ask(reasoning_effort="medium")
+            self.assertEqual(asked, [("a", "medium"), ("a", None), ("b", None), ("c", None)])
+            self.is_broken = False
+            asked.clear()
+            for effort in ("medium", "medium", "high"):
+                self.ask(reasoning_effort=effort, messages=[{"role": "user", "content": "another"}])
+        self.assertEqual(asked, [("a", "medium"), ("a", None), ("a", None), ("a", "high")])
 
     def test_the_helper_model_tries_the_local_ones_and_then_the_free_ones(self):
         self.assertEqual((self.ask(HELPER), self.asked), ((200, b"home end"), ["home"]))

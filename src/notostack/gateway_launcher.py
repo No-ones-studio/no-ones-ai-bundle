@@ -262,6 +262,7 @@ class Guard:
         self._whole = whole
         self._rules = {auto: lead, helper: helpers}
         self._efforts = frozenset(efforts)
+        self._refused = set()  # (model, effort): some models know only a few of the values
         self._may_use_local = may_use_local or LocalCheck(None, None)
 
     async def __call__(self, scope, receive, send):
@@ -309,6 +310,10 @@ class Guard:
             return await self._rotate(scope, receive, send, data, order, talk, is_lead)
         if isinstance(model, str) and model in self._local_ids and not await self._may_use_local():
             return await _refuse(send, PAUSED, 503)
+        if isinstance(model, str) and model in self._ids and EFFORT_FIELD in data:
+            body = json.dumps(_with_effort({**data}, self._effort(data, model))).encode()
+            headers = [pair for pair in scope["headers"] if pair[0].lower() != b"content-length"]
+            scope = {**scope, "headers": [*headers, (b"content-length", str(len(body)).encode())]}
         attempt = Attempt(self._app, scope, receive, send, body, None)
         await attempt.run()
         if isinstance(model, str) and model in self._ids and attempt.status is not None:
@@ -356,12 +361,18 @@ class Guard:
             is_other_ready = any(self._rotation.is_as_good(other, True) if is_lead and model_id not in self._local_ids
                                  else not self._rotation.rests(other) for other in order[place + 1:])
             seconds = min(self._patience, self._answer_seconds) if data.get("stream") and is_other_ready else self._answer_seconds
-            body = json.dumps(self._with_effort({**data, "model": model_id})).encode()
-            sized = {**scope, "headers": [*headers, (b"content-length", str(len(body)).encode())]}
-            attempt = Attempt(self._app, sized, receive, send, body, seconds,
-                              None if model_id in self._local_ids else self._whole)
             self._rotation.take(talk, model_id)
-            await attempt.run()
+            effort = self._effort(data, model_id)
+            for asked in (effort, None) if effort else (None,):
+                body = json.dumps(_with_effort({**data, "model": model_id}, asked)).encode()
+                sized = {**scope, "headers": [*headers, (b"content-length", str(len(body)).encode())]}
+                attempt = Attempt(self._app, sized, receive, send, body, seconds,
+                                  None if model_id in self._local_ids else self._whole)
+                await attempt.run()
+                if attempt.status not in REQUEST_FAULTS:
+                    break
+            if effort and asked is None and attempt.is_passed:
+                self._refused.add((model_id, effort))
             self._rotation.note(model_id, attempt.status, attempt.retry_after(), attempt.is_shared_limit())
             if attempt.is_passed:
                 return
@@ -377,14 +388,10 @@ class Guard:
         if not first or not first.held:
             await _reply(send, 503, {"error": {"message": "no model answered", "type": "notostack", "code": "503"}})
 
-    def _with_effort(self, data):
-        """The effort that the agent asks for reaches only the models that know such a field; others may refuse it. It goes
-        beside the fields that LiteLLM knows, because it drops or refuses this one for some providers."""
-        wanted = EFFORTS.get(str(data.pop(EFFORT_FIELD, None)))
-        if wanted and data["model"] in self._efforts:
-            more = data.get("extra_body")
-            data["extra_body"] = {**(more if isinstance(more, dict) else {}), EFFORT_FIELD: wanted}
-        return data
+    def _effort(self, data, model_id):
+        """The effort that the agent asks for, when this model knows it; others may refuse the field."""
+        wanted = EFFORTS.get(str(data.get(EFFORT_FIELD)))
+        return wanted if model_id in self._efforts and (model_id, wanted) not in self._refused else None
 
     @staticmethod
     def _key(scope):
@@ -481,6 +488,15 @@ class Attempt:
             for pending in (task, began):
                 pending.cancel()
             await asyncio.gather(task, began, return_exceptions=True)
+
+
+def _with_effort(data, effort):
+    """It goes beside the fields that LiteLLM knows, because it drops or refuses this one for some providers."""
+    data.pop(EFFORT_FIELD, None)
+    if effort:
+        more = data.get("extra_body")
+        data["extra_body"] = {**(more if isinstance(more, dict) else {}), EFFORT_FIELD: effort}
+    return data
 
 
 def _conversation(data):
