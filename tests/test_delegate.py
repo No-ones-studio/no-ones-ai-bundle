@@ -349,10 +349,10 @@ class AgentTests(DelegateSandbox):
         self.assertNotIn("--provider", self.command())
         self.assertEqual(self.command()[self.command().index("-t") + 1], "file")
         self.assertEqual(self.calls[-1][2]["HERMES_WRITE_SAFE_ROOT"], str(self.calls[-1][1]))
-        self.assertIn("You have no shell", self.command()[-1])
+        self.assertIn("there is no shell", self.command()[-1])
         self.assertEqual(self.calls[-1][2]["HERMES_VERIFY_ON_STOP"], "0")
         self.delegate("--shell", "--model", "theirs", "look")
-        self.assertNotIn("You have no shell", self.command()[-1])
+        self.assertNotIn("there is no shell", self.command()[-1])
         self.assertNotIn("HERMES_VERIFY_ON_STOP", self.calls[-1][2])
         self.assertEqual(self.command()[self.command().index("-t") + 1], "file,terminal")
         self.assertEqual(self.command()[1:3], ["-m", "theirs"])
@@ -575,6 +575,7 @@ class SeparateHermesTests(DelegateSandbox):
             config, has_plugin = self.seen[-1]
             command, is_on = self.calls[-1][0], "delegate-subagents" not in settings
             self.assertEqual(command[command.index("-t") + 1], "file,delegation" if is_on else "file")
+            self.assertEqual("cannot run anything either" in command[-1], is_on)
             self.assertEqual(("delegate_task" in command[-1], "delegation" in config, has_plugin), (is_on, is_on, bool(backend)))
             self.assertEqual((config.get("delegation", {}).get("backend"), "plugins" in config), (backend, bool(backend)))
             self.assertEqual(config.get("delegation", {}).get("model"), "notostack-helper" if is_on else None)

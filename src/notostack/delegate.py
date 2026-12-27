@@ -64,7 +64,10 @@ WRITE_RULE = (
     "changes nothing. Do not commit. Everything left there becomes part of the patch, so leave no notes or helper "
     "scripts behind."
 )
-NO_SHELL_RULE = " You have no shell, so write no script to check your work."
+NO_SHELL_RULE = (
+    " Nobody here can run anything, neither you nor a subagent: there is no shell. So write no script to check your work, ask no "
+    "subagent to run tests, and never say that a test or a command passed. Name what still has to be run."
+)
 MISSING = "\n\nThese files of the project are new and not in your copy. If you need one, say so and do not look for it: {names}"
 MAX_MISSING_NAMES = 20
 MIN_RETRY_SECONDS = 60
@@ -89,6 +92,7 @@ HELPERS = (
     "directory ({cwd}), the files it may write, and the names that others rely on. Never give two of them the same file. "
     "Read what they wrote before you report."
 )
+HELPERS_NO_SHELL = " Tell each of them that it cannot run anything either and must not report a test as passed."
 HELPERS_AT_ONCE = 3
 RETRY = """{task}
 
@@ -536,7 +540,7 @@ def ask_hermes(
     if separate is None or routed is None:
         helper = None
     if helper:
-        tools, task = f"{tools},delegation", task + HELPERS.format(cwd=cwd)
+        tools, task = f"{tools},delegation", task + HELPERS.format(cwd=cwd) + ("" if "terminal" in tools else HELPERS_NO_SHELL)
     options = [*chosen, "-t", tools, "--usage-file", str(usage), "-z", task]
     if separate is None:
         code, out, err = _run(["hermes", *options], cwd, env, timeout)
@@ -638,6 +642,8 @@ def delegate(
     log = RunLog(home, name, Agent(f"{HANDOVER}:{name}", peer, HANDOVER, _caller(peer), folder=str(project), model=model or ""), clock)
     log.note(PROMPT, task)
     thinking = thinking or effort.judge(home, project, task)
+    if thinking is None and read(home)["thinking"] == BY_TASK:
+        log.note(TEXT, "effort for this task: the default, since no model said how hard it is")
     if thinking:
         log.note(TEXT, f"effort for this task: {thinking} (for models that know such a field)")
     failure: str | None = "it was stopped"

@@ -98,13 +98,13 @@ def pick_model(home: Path, project: Path) -> Model | None:
     return next(iter(sorted(own, key=lambda model: model.tier == LOCAL_TIER)), None)
 
 
-def ask_gateway(home: Path, project: Path, model: str, prompt: str) -> str:
+def ask_gateway(home: Path, project: Path, model: str, prompt: str, seconds: float | None = None) -> str:
     """The gateway is not started for this: that takes too long for a message."""
     state = gateway.status(home)
     if not state.healthy:
         raise AdapterError("the gateway does not run")
     key = gateway.KEY_FILENAME if is_allowed(home, project, lambda _: None) else gateway.LOCAL_KEY_FILENAME
-    ask = openai_compatible(f"http://{gateway.HOST}:{state.port}/v1", read(home)["sort-seconds"], gateway_home=home, gateway_key=key)
+    ask = openai_compatible(f"http://{gateway.HOST}:{state.port}/v1", seconds or read(home)["sort-seconds"], gateway_home=home, gateway_key=key)
     return ask(model, prompt).text
 
 

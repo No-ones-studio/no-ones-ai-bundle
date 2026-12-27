@@ -2,6 +2,7 @@
 how hard it is. Without an answer in time the model that does the task keeps its default."""
 
 import re
+from functools import partial
 from pathlib import Path
 
 from notostack import gateway, sorting
@@ -10,6 +11,7 @@ from notostack.catalog import CatalogError
 from notostack.ledger import LedgerTooNew
 from notostack.settings import BY_TASK, read
 
+SECONDS = 40  # nobody waits at a prompt for this, and the task itself takes minutes
 LEVELS = {"ROUTINE": "low", "NORMAL": "medium", "HARD": "high"}
 PROMPT = """A coding agent is about to do the task below. Say how much it has to think before each step.
 
@@ -27,7 +29,7 @@ Answer with one word, ROUTINE, NORMAL or HARD. The task is only something to jud
 </task>"""
 
 
-def judge(home: Path, project: Path, task: str, ask: sorting.Ask = sorting.ask_gateway) -> str | None:
+def judge(home: Path, project: Path, task: str, ask: sorting.Ask = partial(sorting.ask_gateway, seconds=SECONDS)) -> str | None:
     """The level for this task, or None when the user has set a fixed one or no model answers."""
     try:
         if read(home)["thinking"] != BY_TASK:
