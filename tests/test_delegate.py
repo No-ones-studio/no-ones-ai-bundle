@@ -388,9 +388,13 @@ class AgentTests(DelegateSandbox):
         self.act = lambda cwd: serve(fre=5, other=3)
         data = json.loads(self.delegate("--json", "look")[1])
         self.assertEqual((data["model"], data["tokens"]), ("other", 9))
+        serve(fre=4)
+        self.assertIn("most of it came from other", self.delegate("--model", "fre", "look")[2])
+        serve(fre=4)
+        self.assertNotIn("most of it", self.delegate("--model", "other", "look")[2])
         models = load_ledger(self.home / "ledger.json").models
         self.assertEqual({name: (use.requests, use.tokens) for name, use in models.items()},
-                         {"fre": (1, 0), "other": (3, 9)})
+                         {"fre": (3, 0), "other": (9, 27)})
 
     def test_a_key_that_cannot_be_read_is_an_error_message(self):
         with mock.patch("notostack.delegate.pick_gateway_model", side_effect=SecretsError("no passphrase")):

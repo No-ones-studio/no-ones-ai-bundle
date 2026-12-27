@@ -2,11 +2,11 @@
 
 ## Unreleased
 
-More of the work goes to free and local models, and a handed-over task no longer ends with the first model that fails. The parts below have tests with stand-ins; they have not been run with real models yet, and no saving has been measured.
+More of the work goes to free and local models, and a handed-over task no longer ends with the first model that fails. Tried twice with real NVIDIA, Z.ai and local models on one computer (docs/STATUS.md); no saving has been measured.
 
 Upgrade notes: run `notostack install` once to get the wider hook and the refreshed notes, then `notostack models --check`, and restart open Claude Code and Hermes sessions.
 
-- **Another model goes on when one breaks off.** Up to three gateway models try a task handed to Hermes, in the same copy and from the files that are there. In a first real project 8 of 19 handovers had failed, each one started with `--model`, which used that model alone. `--model` now names the one that begins.
+- **Another model goes on when one breaks off.** Up to three gateway models try a task handed to Hermes, in the same copy and from the files that are there. In a first real project 8 of 19 handovers had failed, each one started with `--model`, which used that model alone. `--model` now names the one that begins, and a line says so when another one did the work.
 - **A model that repeats the same call is replaced.** When Hermes marks a call as a repeat, the gateway goes on with another model, and after four repeats in a row it takes the tools away, so that the agent ends with an answer. In a trial a subagent wrote one file again and again until the 25 minutes were over.
 - **New model names `notostack-auto:MODEL`:** that model first, the others when it fails.
 - **A handed-over Hermes can use subagents** on free and local models (setting `delegate-subagents`). `notostack observe` shows them.

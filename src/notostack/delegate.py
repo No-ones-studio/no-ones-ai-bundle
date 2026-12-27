@@ -681,6 +681,8 @@ def delegate(
                 said = f"{answered} broke off ({broken}); {routed.id.partition(':')[2] or 'another model'} goes on"
                 warn_stderr(said)
                 log.note(TEXT, said, ok=False)
+            if model and named == model and answered not in (model, routed.id):
+                warn_stderr(f"{model} did not do this, or only a part: most of it came from {answered}")
             answer = Completion(text, answered or ran, total)
         patch, files = _collect(worktree, pointer, snapshot, base / f"{name}.patch") if write else (None, ())
         log.agent.model, failure = answer.model, None
