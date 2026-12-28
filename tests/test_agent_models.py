@@ -305,6 +305,28 @@ class AgentModelsItemTests(ItemSandbox):
         self.assertIn("port 4000 is in use", err)
         self.assertTrue((self.codex / CODEX_PROFILE).exists())
 
+    def check_models(self):
+        with mock.patch("notostack.models_cli.run_check", return_value=1), mock.patch("notostack.models_cli.run_local_check", return_value=0):
+            return self.run_cli("models", "--check")
+
+    def test_a_model_check_brings_the_new_list_to_the_agents(self):
+        plugin = self.hermes / HERMES_PLUGIN / "__init__.py"
+        self.catalog(SMALL, FREE)
+        self.assertEqual(self.check_models()[0], 0)
+        self.assertFalse(plugin.exists(), "only where the item is installed")
+        self.install(*self.ONLY)
+        self.assertNotIn('"big"', plugin.read_text(encoding="utf-8"))
+        self.catalog(SMALL, FREE, BIG)
+        code, _, err = self.check_models()
+        self.assertEqual((code, "applied: agent-models (Hermes" in err), (0, True), err)
+        self.assertIn('"big"', plugin.read_text(encoding="utf-8"))
+        self.assertNotIn("applied", self.check_models()[2], "nothing changed since")
+
+    def test_a_model_check_counts_even_when_an_agent_cannot_get_the_new_list(self):
+        with mock.patch("notostack.setup_cli.refresh_agent_models", side_effect=OSError("read-only")):
+            code, _, err = self.check_models()
+        self.assertEqual((code, "still have their old list" in err), (0, True), err)
+
     def test_uninstall_keeps_another_provider_plugin(self):
         other = self.hermes / HERMES_PLUGIN.parent / "mine" / "plugin.yaml"
         other.parent.mkdir(parents=True)

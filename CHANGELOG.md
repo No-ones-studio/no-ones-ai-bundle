@@ -9,6 +9,7 @@ Upgrade notes: run `notostack install` once, then restart the gateway and open C
 - **Each task gets the effort it needs** (setting `thinking`: `by-task`). A small model says how hard a handed-over task is, Hermes says it for each subagent, and a second try after a failing check thinks longer. It counts for NVIDIA's models, which thought for minutes per step at their own default, and for what notostack lets Claude do. Claude's `Explore` subagents think briefly. `notostack delegate --thinking` sets it for one task.
 - **The quick edition of a model** (flash, mini, nano, lite, small, tiny) leads a whole piece of work only when no larger one is ready.
 - A handed-over Hermes without a shell tells its subagents that they cannot run tests, must not report one as passed, and must not leave trial scripts behind.
+- **`notostack models --check` brings the new list to Codex and Hermes** where they are connected. Before, they saw newly usable models only after another `notostack install`.
 - The short question that sorts a message or judges a task no longer makes a provider look busy, so the next task goes to the best one.
 
 ## v0.13.1 - 2026-12-27, patch

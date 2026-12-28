@@ -82,6 +82,17 @@ def check_when_due(ctx: "Context", home: Path) -> None:
         print(f"warning: the free models were not tested: {exc}\nTry it with `notostack models --check`", file=sys.stderr)
 
 
+def _refresh_agents(ctx: "Context") -> None:
+    """Codex and Hermes hold a list of the models that `install` wrote; the check may have changed which ones they can use."""
+    from notostack.setup_cli import HANDLED_ERRORS as SETUP_ERRORS, refresh_agent_models  # it imports this module
+
+    try:
+        for line in refresh_agent_models(ctx):
+            print(f"applied: {line}", file=sys.stderr)
+    except SETUP_ERRORS as exc:
+        print(f"warning: the agents still have their old list of models: {exc}\nTry it with `notostack install`", file=sys.stderr)
+
+
 def _result(found: dict) -> str:
     if found["model"]["tier"] == LOCAL_TIER and (found["model"].get("context_tokens") or MIN_CONTEXT_TOKENS) < MIN_CONTEXT_TOKENS:
         return "too small"
@@ -140,6 +151,7 @@ def run(args: argparse.Namespace, ctx: "Context") -> int:
             if gateway.is_usable(home):
                 done = bring_up(home, ctx.secret_store)
                 print(done or "the gateway already has these models", file=sys.stderr)
+            _refresh_agents(ctx)
         if args.json:
             print(json.dumps({"checked_at": read_found(home).get("checked_at"), "models": _rows(home)}, ensure_ascii=False))
         else:
