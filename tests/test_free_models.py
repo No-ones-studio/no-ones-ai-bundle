@@ -196,6 +196,15 @@ class LocalTests(unittest.TestCase):
         self.assertEqual({row[0]: row[3] for row in self.saved()}, {"boss": 5, "tiny": 3}, "the other keeps its result")
         self.assertTrue(is_due(self.home, [provider()], {"one"}, 1.0), "the free models are still to be checked")
 
+    def test_a_slow_load_does_not_drop_a_model_that_passed_before(self):
+        free_models.save_local(self.home, self.check(["boss"]))
+        for tested in (Tested("local", "boss", 0, 300.0, name="Qwen3.6-35B-Q4", context_tokens=131072),
+                       Tested("local", "boss", 502, 300.0)):
+            free_models.save_local(self.home, [tested])
+            self.assertEqual(self.saved(), [("boss", "Qwen3.6-35B-Q4", 131072, 5)])
+        free_models.save_local(self.home, [Tested("local", "boss", 0, 300.0, name="Qwen3.6-35B-Q4", context_tokens=65536)])
+        self.assertEqual([m.id for m in load_models(self.home) if m.tier == "local"], [], "another window")
+
     def test_a_check_of_the_free_models_keeps_them(self):
         free_models.save_local(self.home, self.check(["boss"]))
         save(self.home, [(provider(), Tested("one", "x/new", 200, 1.0, True, 4))], 6.0)
