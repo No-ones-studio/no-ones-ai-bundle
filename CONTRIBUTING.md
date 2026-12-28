@@ -43,6 +43,8 @@ The target is 80% overall and per new file.
 - `wheel`: builds the wheel on ubuntu-latest and checks the package data.
 - `install`: a real install, reinstall and uninstall round trip on ubuntu, macos and Windows (PowerShell 5.1 and pwsh).
 
+`macos-again.yml` starts jobs again that GitHub cancelled because no runner was free, on `main` and on release tags, up to 12 times. It never restarts a test that failed.
+
 ## Third-party notices
 
 `THIRD_PARTY_NOTICES.md` is generated. After changing a pin, run `python scripts/third_party_notices.py --fetch` (it asks PyPI for the new licences), check them, and commit both files. A test fails otherwise.
