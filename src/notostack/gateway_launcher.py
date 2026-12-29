@@ -64,6 +64,7 @@ CHECK_KEPT_SECONDS = 2
 # request does not wait for that.
 PATIENCE_SECONDS = 45
 WHOLE_ANSWER_SECONDS = 300  # some free models never stop writing
+QUIET_SECONDS = 120  # an answer that has begun and then gives nothing for so long has stalled
 TALK_SECONDS = 120  # a conversation without a request for that long does not count as running
 MAX_TALKS = 500
 # The questions of the check do not tell a good helper from a good leader. In our test projects, models of about 30
@@ -355,6 +356,9 @@ class Guard:
         if repeats >= REPEATS_WITHOUT_TOOLS:
             data = {name: value for name, value in data.items() if name not in TOOL_FIELDS}
         is_new = not self._rotation.model_of(talk) and ":" not in data["model"]
+        if is_new and order:
+            resting = sum(self._rotation.rests(i) for i in order)
+            print(f"new conversation: {order[0]} comes first; {resting} of {len(order)} models rest", file=sys.stderr)
         if is_new and EFFORTS.get(str(data.get(EFFORT_FIELD))) == "high" and order and order[0] not in self._local_ids:
             # Hard work goes to a model that can be told to think long, when one of the good ones can.
             order = sorted(order, key=lambda i: not (self._effort(data, i) and self._rotation.is_as_good(i, is_lead)))
@@ -437,6 +441,7 @@ class Attempt:
         self._began = asyncio.Event()
         self._headers = []
         self._sent_bytes = 0
+        self._last = time.monotonic()
         self.status = None
         self.is_passed = False
         self.held = []
@@ -454,6 +459,7 @@ class Attempt:
             self.is_passed = self._seconds is None or self.status < 400
             self._began.set()
         self._sent_bytes += len(message.get("body", b""))
+        self._last = time.monotonic()
         if self.is_passed:
             await self._send(message)
         else:
@@ -472,6 +478,15 @@ class Attempt:
     def _error(self):
         return b"".join(message.get("body", b"") for message in self.held).decode("utf-8", "replace")
 
+    async def _unless_quiet(self, task):
+        """A local model may think long without a word, and has no ``whole`` either."""
+        while self._whole and not task.done():
+            left = self._last + QUIET_SECONDS - time.monotonic()
+            if left <= 0:
+                raise asyncio.TimeoutError
+            await asyncio.wait({task}, timeout=left)
+        await task
+
     async def run(self):
         if self._seconds is None:
             return await self._app(self._scope, self._replay, self._relay)
@@ -480,9 +495,9 @@ class Attempt:
         try:
             await asyncio.wait({task, began}, timeout=self._seconds, return_when=asyncio.FIRST_COMPLETED)
             if self._began.is_set() or task.done():
-                await asyncio.wait_for(task, self._whole)
+                await asyncio.wait_for(self._unless_quiet(task), self._whole)
         except asyncio.TimeoutError:  # it answers without end: the agent sees a broken answer and asks again
-            print(f"a free model did not come to an end; cut after {self._sent_bytes} bytes", file=sys.stderr)
+            print(f"a free model went silent or did not come to an end; cut after {self._sent_bytes} bytes", file=sys.stderr)
             self.status = None
         except Exception as exc:
             if self.is_passed:

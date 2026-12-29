@@ -6,11 +6,13 @@ import os
 import subprocess
 import sys
 import time
+import tempfile
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
+from notostack import delegate as delegate_module
 from notostack import delegate
 from notostack.adapters import AdapterError
 from notostack.agent_models import BLOCK_ID, HERMES_PLUGIN
@@ -456,6 +458,32 @@ class AgentTests(DelegateSandbox):
         self.assertIn("error", json.loads(out))
         self.assertIn("why", err)
         self.assertEqual(self.left_over(), [])
+
+
+class StoppedRunTests(unittest.TestCase):
+    def test_a_slow_start_of_hermes_is_tried_again(self):
+        done = subprocess.CompletedProcess(["hermes"], 0, "fine", "")
+        with mock.patch("notostack.delegate.subprocess.run", side_effect=[subprocess.TimeoutExpired("hermes", 60), done]), \
+                redirect_stderr(io.StringIO()):
+            self.assertEqual(delegate_module._probe("hermes", "--version"), "fine")
+        with mock.patch("notostack.delegate.subprocess.run", side_effect=subprocess.TimeoutExpired("hermes", 60)), \
+                redirect_stderr(io.StringIO()), self.assertRaises(delegate_module.DelegateError):
+            delegate_module._probe("hermes", "--version")
+
+    @unittest.skipIf(os.name == "nt", "a process is not asked about on Windows")
+    def test_the_next_command_closes_a_run_that_was_killed(self):
+        with tempfile.TemporaryDirectory() as home:
+            home, gone = Path(home), subprocess.Popen([sys.executable, "-c", ""])
+            gone.wait()
+            (home / "runs").mkdir()
+            (home / "delegate" / "1-ab").mkdir(parents=True)
+            (home / "delegate" / "1-ab.pid").write_text(f"{gone.pid}\n{home / 'none'}", encoding="utf-8")
+            (home / "runs" / "1-ab.jsonl").write_text('{"agent": {"id": "run:1-ab", "state": "working"}}\n', encoding="utf-8")
+            left = Path(tempfile.mkdtemp(prefix="notostack-1-ab-"))
+            delegate_module.sweep(home)
+            last = [json.loads(line) for line in (home / "runs" / "1-ab.jsonl").read_text(encoding="utf-8").splitlines()][1:]
+            self.assertEqual((last[0]["agent"]["state"], last[1]["event"]["type"], left.exists(),
+                              list((home / "delegate").iterdir())), ("failed", "end", False, []))
 
 
 class RefusalTests(DelegateSandbox):

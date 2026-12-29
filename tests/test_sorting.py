@@ -91,9 +91,9 @@ class SortingTests(SortingSandbox):
             with self.subTest(answer=answer):
                 self.asked.clear()
                 (self.home / sorting.REST_FILENAME).unlink(missing_ok=True)
-                self.assertIsNone(self.respond(answer=answer))
+                self.assertIn("decide yourself", self.respond(answer=answer))
                 now = (self.home / sorting.REST_FILENAME).stat().st_mtime
-                self.assertIsNone(self.respond(now=now + 1))
+                self.assertIn("decide yourself", self.respond(now=now + 1))
                 self.assertEqual(len(self.asked), 1)
                 self.assertIsNotNone(self.respond(now=now + sorting.REST_SECONDS + 1))
 
@@ -148,7 +148,7 @@ class SortingTests(SortingSandbox):
             sorting.ask_gateway(self.home, self.repo, "loc", "x")
             allow_project(self.home, self.repo)
             sorting.ask_gateway(self.home, self.repo, "loc", "x")
-        self.assertEqual(keys, [("local.key", 10), ("master.key", 10)])
+        self.assertEqual(keys, [("local.key", 20), ("master.key", 20)])
 
 
 class InstallTests(Sandbox):

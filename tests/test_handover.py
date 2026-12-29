@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from notostack import handover
 from notostack import delegate, handover
 from notostack.claude_adapter import STARTED_ENV
 from notostack.settings import save
@@ -136,6 +137,19 @@ class HandoverTests(SortingSandbox):
         self.assertIsNone(self.edit(), "edits are not held")
         for kind in ("fork", "Plan", "my-reviewer"):
             self.assertIsNone(self.agent("new", subagent_type=kind))
+
+    def test_after_a_report_the_first_edit_is_asked_to_go_to_hermes(self):
+        edit = {"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Edit", "cwd": str(self.repo),
+                "tool_input": {"file_path": str(self.repo / "a.py")}}
+        handover.reported(self.home, "s1", self.repo, 100.0)
+        with mock.patch("notostack.handover._can_hand_over", return_value=True):
+            read = {**edit, "tool_name": "Bash", "tool_input": {"command": "git diff"}}
+            self.assertIsNone(handover.respond(read, self.home, 101.0))
+            first = handover.respond(edit, self.home, 102.0)
+            self.assertIn("--apply", first["hookSpecificOutput"]["permissionDecisionReason"])
+            self.assertIsNone(handover.respond(edit, self.home, 103.0), "the same edit again goes through")
+            handover.reported(self.home, "s1", self.repo, 100.0)
+            self.assertIsNone(handover.respond(edit, self.home, 100.0 + handover.FIX_SECONDS + 1), "long after the report")
 
     def test_after_a_handover_that_failed_subagents_start_at_once(self):
         args = argparse.Namespace(to="hermes", timeout=None)

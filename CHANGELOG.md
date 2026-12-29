@@ -11,6 +11,11 @@ Upgrade notes: run `notostack install` once, then restart the gateway and open C
 - A handed-over Hermes without a shell tells its subagents that they cannot run tests, must not report one as passed, and must not leave trial scripts behind.
 - **The check gives local models more room:** 16,000 tokens and 450 seconds, because a large one can think longer than the old limit before it answers. An answer cut off at the limit, or none in time, no longer removes a model that passed before.
 - **`notostack models --check` brings the new list to Codex and Hermes** where they are connected. Before, they saw newly usable models only after another `notostack install`.
+- **Whoever finds a fault fixes it.** After a report of Hermes, Claude's first edit is asked once to hand the fix to Hermes instead. Claude's notes and the advice say the same, and that a failed run is started once more.
+- **A slow start of Hermes is tried again**, up to 3 times, instead of ending the run.
+- **The message sorter no longer fails silently:** Claude is told, the log records the model and the reason, `notostack doctor` warns after three failures in a row, and `sort-seconds` is 20 instead of 10.
+- **A free model that goes silent in the middle of an answer is cut after 2 minutes**, and the progress line says how long nothing new came.
+- **A stopped run is closed:** it gets an end in its log and leaves no copy behind, at once or at the next `delegate`.
 - The short question that sorts a message or judges a task no longer makes a provider look busy, so the next task goes to the best one.
 - **New optional add-on `developer-toolkit`**, by [m3hd-i](https://github.com/m3hd-i): seven local MCP servers for project structure, notes, errors and data files, in Claude Code, Codex, OpenCode, VS Code and Hermes (Linux). `notostack addons on developer-toolkit`; off by default, and no saving has been measured.
 

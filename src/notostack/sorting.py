@@ -68,7 +68,8 @@ only when the work is not done twice, so:
    command for each, all at once, before you edit anything. Leave --model out: another model then takes over when one fails.
    Put a new file that git does not know yet into the copy with `--include PATH`.
 2. While it runs, {meanwhile}, and read nothing meanwhile. It prints a line each minute, and nobody can send it a
-   message; to change the task, stop the command and start it again.
+   message; to change the task, stop the command and start it again. A review or a search for faults goes with --apply
+   as well, and says to fix what it finds.
 3. Then read the change once (`git diff`, and the new files). Run the tests, and repair real faults only: what the
    user asked for and does not work. Do not write again what works, and add no limits, cases or features of your own.
 4. It has tried several models by itself. If it still fails or no model answers, give the same task to a subagent: model haiku for routine work, else sonnet.
@@ -79,6 +80,9 @@ DECIDE = "If you know from this conversation that Hermes cannot do it, or that i
 MUST = """The user has set that Hermes does such work first, whatever its size looks like to you, so you cannot edit files of this
 project until the command below has ended. If Hermes cannot do it, tell the user why in one sentence and stop: the user's
 next message lifts this."""
+
+SILENT = """[notostack] The model that sorts messages gave no answer, so decide yourself by the notostack rules whether Hermes takes
+this work."""
 
 Ask = Callable[[Path, Path, str, str], str]
 
@@ -125,21 +129,23 @@ def _is_work(payload: dict[str, Any], text: str) -> bool:
             and STARTED_ENV not in os.environ and RUNNING_ENV not in os.environ)
 
 
-def _log(home: Path, payload: dict[str, Any], answer: str, seconds: float, now: float) -> None:
+def _log(home: Path, payload: dict[str, Any], answer: str, seconds: float, now: float, model: str, why: list[str]) -> None:
     try:
         append_record(home, {
             "ts": datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="seconds"),
             "session_id": payload.get("session_id"), SORTED_FIELD: answer, "seconds": round(seconds, 1),
-            "notostack_version": __version__,
+            "notostack_version": __version__, "model": model, **({"why": why[0] if why else "no HAND or KEEP in the answer"} if answer == FAILED else {}),
         })
     except Exception:  # noqa: BLE001 - logging must never change what Claude Code gets
         pass
 
 
-def sort(home: Path, project: Path, model: str, text: str, ask: Ask) -> str:
+def sort(home: Path, project: Path, model: str, text: str, ask: Ask, why: list[str] | None = None) -> str:
     try:
         answer = ask(home, project, model, PROMPT.format(message=text[:MAX_CHARS]))
-    except (AdapterError, gateway.GatewayError, OSError):
+    except (AdapterError, gateway.GatewayError, OSError) as exc:
+        if why is not None:
+            why.append(f"{type(exc).__name__}: {str(exc)[:200]}")
         return FAILED
     words = re.findall(r"\b(HAND|KEEP)\b", answer)  # the last one: some models think aloud first
     return words[-1].lower() if words else FAILED
@@ -170,12 +176,16 @@ def respond(payload: Any, home: Path, now: float, ask: Ask = ask_gateway) -> dic
     can_hand_over = (mode != OFF and shutil.which(AGENTS[HERMES].command)
                      and (project_root(project) / ".git").exists() and not _rests(home, now))
     model = pick_model(home, project) if can_hand_over else None
+    if mode != OFF and _rests(home, now):
+        parts.append(SILENT)
     if model:
         started = time.monotonic()
-        answer = sort(home, project, model.id, text.strip(), ask)
-        _log(home, payload, answer, time.monotonic() - started, now)
+        why: list[str] = []
+        answer = sort(home, project, model.id, text.strip(), ask, why)
+        _log(home, payload, answer, time.monotonic() - started, now, model.id, why)
         if answer == FAILED:
             (home / REST_FILENAME).touch()
+            parts.append(SILENT)
         elif answer == HAND:
             is_forced = mode == FORCE and handover.begin(home, payload.get("session_id"), project_root(project), now)
             parts.append(_advice(home, project, is_forced))

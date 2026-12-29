@@ -20,12 +20,12 @@ import threading
 import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, TextIO
 
 from notostack import gateway, handover
-from notostack.activity import HANDOVER, POLL_SECONDS, PROMPT, TEXT, Agent, RunLog
+from notostack.activity import END, FAILED, HANDOVER, POLL_SECONDS, PROMPT, RUNS_DIRNAME, TEXT, Agent, Event, RunLog
 from notostack.adapters import AdapterError, Completion
 from notostack.agent_models import BLOCK_ID as GATEWAY_MODELS_BLOCK
 from notostack.agent_models import HERMES_CHOICE, HERMES_PLUGIN, PROVIDER, gateway_models
@@ -85,6 +85,8 @@ GIT_LOCKED = re.compile(r"index\.lock|another git process", re.IGNORECASE)
 PROGRESS_SECONDS = 60
 UNCHECKED = ("[notostack] Hermes had no shell in this run. It has run no test and no command, whatever the report below says, "
              "so check its claims yourself.")
+FIX_IT = ("[notostack] If this report names faults, let Hermes fix them, not yourself: `notostack delegate --to hermes --apply "
+          "\"Fix these: ...\"`, with the findings in the task.")
 HELPERS = (
     "\n\nYou can hand parts of this to subagents with `delegate_task`; they run on free and local models and cost nothing. Do so "
     "when there are two or more parts that do not depend on each other, such as modules, or groups of files to read: all of "
@@ -111,6 +113,7 @@ NO_CHANGE = "no files were changed: the report may only describe the work, so do
 LAST_SINGLE_PROCESS_HERMES = (0, 19)
 HERMES_PID_FILE = "gateway.pid"
 HERMES_PROBE_TIMEOUT_SECONDS = 60
+PROBE_ATTEMPTS = 3
 HERMES_PYTHON = """import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
@@ -120,6 +123,70 @@ print(venv_python(committed_venv(Path(sys.argv[1]))))"""
 
 class DelegateError(Exception):
     pass
+
+
+class Stopped(BaseException):
+    """Someone ended this command. Not an Exception, so that nothing tries again, and every `finally` runs."""
+
+
+def _stop(number: int, _frame: Any) -> None:
+    signal.signal(number, signal.SIG_IGN)  # a second one must not cut the cleaning up short
+    raise Stopped
+
+
+def _is_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
+def _end_log(home: Path, name: str) -> None:
+    """An end for a log whose command cannot write it any more. The same lines as activity.RunLog writes."""
+    path, states = home / RUNS_DIRNAME / f"{name}.jsonl", {}
+    if not path.is_file():
+        return
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            record = json.loads(line)
+            if record.get("event", {}).get("type") == END:
+                return
+            if "agent" in record:
+                states[record["agent"]["id"]] = record["agent"]
+        except (ValueError, AttributeError, KeyError, TypeError):
+            continue
+    if not states:
+        return
+    why = "it was stopped"
+    lines = [{"agent": {**state, "state": FAILED}} for state in states.values()]
+    lines.append({"event": asdict(Event(time.time(), next(iter(states)), END, text=why, ok=False, full=why))})
+    with open(path, "a", encoding="utf-8", newline="\n") as file:
+        file.writelines(json.dumps(line) + "\n" for line in lines)
+
+
+def sweep(home: Path) -> None:
+    """Close the runs whose command was killed: an end in their log, and no copy or Hermes home left behind."""
+    if os.name == "nt":  # asking about a process would end it there
+        return
+    for owner in (home / DIRNAME).glob("*.pid"):
+        try:
+            pid, root = owner.read_text(encoding="utf-8").split("\n", 1)
+            if _is_alive(int(pid)):
+                continue
+            name = owner.stem
+            for leftover in Path(tempfile.gettempdir()).glob(f"notostack-{name}-*"):
+                _stop_background_hermes(leftover, False)
+                shutil.rmtree(leftover, ignore_errors=True)
+            shutil.rmtree(home / DIRNAME / name, ignore_errors=True)
+            if Path(root).is_dir():
+                _git(Path(root), "worktree", "prune")
+            _end_log(home, name)
+            owner.unlink()
+        except (OSError, ValueError, DelegateError) as exc:
+            warn_stderr(f"a stopped run was not cleaned up: {exc}")
 
 
 @dataclass(frozen=True)
@@ -429,8 +496,15 @@ def _stop_background_hermes(home: Path, may_be_starting: bool) -> None:
 
 def _probe(*command: str) -> str:
     try:
-        done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=HERMES_PROBE_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL)
+        for attempt in range(1, PROBE_ATTEMPTS + 1):
+            try:  # a cold Hermes checks its own files first, and keeps the result: the next try is quick
+                done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                      timeout=HERMES_PROBE_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL)
+                break
+            except subprocess.TimeoutExpired:
+                if attempt == PROBE_ATTEMPTS:
+                    raise
+                warn_stderr("Hermes was slow to start; asking it again")
     except (OSError, subprocess.SubprocessError) as exc:
         raise DelegateError(f"cannot ask Hermes about its installation: {type(exc).__name__}") from None
     return done.stdout if done.returncode == 0 else ""
@@ -478,15 +552,20 @@ def _following(poll: Callable[[], None]) -> Iterator[None]:
 def _progress(poll: Callable[[], None], log: RunLog) -> Callable[[], None]:
     """``poll``, and once a minute a line on stderr, so that whoever waits sees that the agent is at work."""
     started, told = time.monotonic(), [time.monotonic()]
+    seen: list[Any] = [None, started]  # what the agents had done, and when that last changed
 
     def tell() -> None:
         poll()
         now = time.monotonic()
+        state = [(agent.now, sum(agent.tokens.values())) for agent in (log.agent, *log.helpers_at_work())]
+        if state != seen[0]:
+            seen[:] = state, now
         if now - told[0] >= PROGRESS_SECONDS:
             told[0] = now
             for place, agent in enumerate((log.agent, *log.helpers_at_work())):
                 print(f"[{now - started:.0f} s] {'  subagent: ' if place else ''}{agent.model or 'no model yet'}, "
-                      f"{sum(agent.tokens.values()):,} tokens; last: {agent.now[:120] or 'nothing yet'}", file=sys.stderr, flush=True)
+                      f"{sum(agent.tokens.values()):,} tokens; last: {agent.now[:120] or 'nothing yet'}"
+                      + (f"; nothing new for {now - seen[1]:.0f} s" if now - seen[1] >= PROGRESS_SECONDS else ""), file=sys.stderr, flush=True)
 
     return tell
 
@@ -506,7 +585,7 @@ def _own_settings(helper: Model | None, thinking: str | None = None) -> dict[str
 def _run_separately(command: list[str], cwd: Path, env: dict[str, str], timeout: float, log: RunLog, helper: Model | None,
                     can_choose: bool, thinking: str | None = None) -> tuple[int, str, str]:
     """Run Hermes in a home with the gateway plugin and none of the user's settings, memory or accounts."""
-    home, is_done = Path(tempfile.mkdtemp(prefix="notostack-")), False
+    home, is_done = Path(tempfile.mkdtemp(prefix=f"notostack-{log.agent.id.rpartition(':')[2]}-")), False
     try:
         shutil.copytree(AGENTS[HERMES].root() / HERMES_PLUGIN, home / HERMES_PLUGIN,
                         ignore=shutil.ignore_patterns("__pycache__"))
@@ -634,6 +713,7 @@ def delegate(
     if missing:
         warn_stderr(f"{len(snapshot.missing)} untracked files are not in the copy the other agent sees: {missing}. "
                     "To include one, name it or its folder in the task, or use --include")
+    sweep(home)
     catalog = load_models(home)
     name = f"{int(clock())}-{secrets.token_hex(3)}"
     base = home / DIRNAME
@@ -650,7 +730,9 @@ def delegate(
     if thinking:
         log.note(TEXT, f"effort for this task: {thinking} (for models that know such a field)")
     failure: str | None = "it was stopped"
+    owner = base / f"{name}.pid"
     try:
+        owner.write_text(f"{os.getpid()}\n{snapshot.root}", encoding="utf-8")
         _git(snapshot.root, "worktree", "add", "--detach", "--quiet", str(worktree), snapshot.commit)
         pointer = (worktree / ".git").read_bytes()
         cwd = worktree / project.resolve().relative_to(snapshot.root.resolve())
@@ -719,6 +801,7 @@ def delegate(
     finally:
         log.end(failure is None, failure or answer.text)
         usage.unlink(missing_ok=True)
+        owner.unlink(missing_ok=True)
         remove = ("worktree", "remove", "--force", "--force", str(worktree))
         try:
             _git(snapshot.root, *remove)
@@ -817,6 +900,7 @@ def _time_limit(home: Path) -> float:
 def run(args: argparse.Namespace, home: Path, clock: Callable[[], float]) -> int:
     session = os.environ.get(handover.SESSION_ENV)
     is_awaited = args.to == HERMES and session and not os.environ.get(RUNNING_ENV)
+    before = {number: signal.signal(number, _stop) for number in _stop_signals()}
     try:
         if is_awaited:
             handover.started(home, session, PART, args.timeout or _time_limit(home), clock())
@@ -824,9 +908,21 @@ def run(args: argparse.Namespace, home: Path, clock: Callable[[], float]) -> int
         if is_awaited and code == FAILURE_EXIT_CODE:
             handover.failed(home, session, clock())
         return code
+    except Stopped:
+        print("error: stopped", file=sys.stderr)
+        return FAILURE_EXIT_CODE
     finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
         if is_awaited:
             handover.ended(home, session, PART, clock())
+
+
+def _stop_signals() -> list[int]:
+    """Only the main thread may set them."""
+    if threading.current_thread() is not threading.main_thread():
+        return []
+    return [getattr(signal, name) for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)]
 
 
 def _run_task(args: argparse.Namespace, home: Path, clock: Callable[[], float]) -> int:
@@ -857,6 +953,9 @@ def _run_task(args: argparse.Namespace, home: Path, clock: Callable[[], float]) 
             print(json.dumps({"error": str(exc)}))
         print(f"error: {exc}", file=sys.stderr)
         return FAILURE_EXIT_CODE
+    session = os.environ.get(handover.SESSION_ENV)
+    if args.to == HERMES and session and not (args.write or args.apply) and not os.environ.get(RUNNING_ENV):
+        handover.reported(home, session, project, clock())
     text = report.text
     if len(text) > MAX_REPORT_CHARS:
         text = text[:MAX_REPORT_CHARS] + f"\n[report cut at {MAX_REPORT_CHARS} characters]"
@@ -886,6 +985,8 @@ def _run_task(args: argparse.Namespace, home: Path, clock: Callable[[], float]) 
               f"repository's top directory: git apply {shlex.quote(str(report.patch))}")
     elif args.write or args.apply:
         print(f"\n{NO_CHANGE}")
+    if args.to == HERMES and not (args.write or args.apply):
+        print(f"\n{FIX_IT}")
     print(f"{args.to}: {report.model}, {report.tokens} tokens"
           + (f", ${report.cost_usd:.4f} (list-price estimate)" if report.cost_usd > 0 else ""), file=sys.stderr)
     return 0 if is_good else FAILURE_EXIT_CODE

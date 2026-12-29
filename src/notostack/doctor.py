@@ -18,6 +18,7 @@ from notostack.catalog import LOCAL_TIER, CatalogError, Model, load_models
 from notostack.claude_adapter import CLAUDE_COMMAND, REQUIRED_FLAGS
 from notostack.claude_hooks import HooksError, remove_group
 from notostack.markers import block_style, remove_block
+from notostack.hook_log import SORTED_FIELD, read_records
 from notostack.jsonkey import JsonKeyError, parse_object
 from notostack.manifest import HookEntry, ManifestError, read_manifest
 from notostack.ollama import (
@@ -54,6 +55,9 @@ GatewayStatus = Callable[[Path], gateway.Status]
 
 class ProbeError(Exception):
     pass
+
+
+SORTINGS_SEEN = 3
 
 
 @dataclass(frozen=True)
@@ -190,6 +194,16 @@ def check_hook(home: Path) -> Check:
     return next((check for check in checks if check.status == WARN), checks[0])
 
 
+def check_sorting(home: Path) -> list[Check]:
+    """A sorter that fails says nothing in the conversation itself for long, so the last answers are looked at here."""
+    records = [record for record in read_records(home)[0] if SORTED_FIELD in record][-SORTINGS_SEEN:]
+    if len(records) < SORTINGS_SEEN or any(record[SORTED_FIELD] != "failed" for record in records):
+        return []
+    last = records[-1]
+    return [Check("message sorting", WARN, f"the last {SORTINGS_SEEN} messages were not sorted; last: {last.get('model', 'unknown model')}, "
+                  f"{last.get('why', 'no reason recorded')}. `notostack settings sort-seconds 25` waits longer")]
+
+
 def check_rules(home: Path) -> list[Check]:
     """Whether each rules block notostack recorded is still in its agent's instructions file."""
     try:
@@ -294,7 +308,7 @@ def check_local_models(home: Path, fetch: Fetch) -> list[Check]:
 def _home_checks(inputs: DoctorInputs) -> list[Check]:
     if inputs.home is None:
         return []
-    checks = [check_hook(inputs.home), *check_rules(inputs.home)]
+    checks = [check_hook(inputs.home), *check_sorting(inputs.home), *check_rules(inputs.home)]
     gateway_check = check_gateway(inputs.home, inputs.gateway_status) if gateway.is_supported() or gateway.is_usable(inputs.home) else None
     checks += [gateway_check] if gateway_check is not None else []
     return checks + check_local_models(inputs.home, inputs.fetch)

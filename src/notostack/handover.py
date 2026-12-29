@@ -25,6 +25,8 @@ SHELLS = ("Bash", "PowerShell")
 AGENTS = ("Agent", "Task")
 GENERAL_AGENTS = (None, "", "general-purpose", "Explore")  # the others have instructions of their own, or this conversation
 TOLD_SUFFIX = ".agents"
+REPORT_SUFFIX = ".report"
+FIX_SECONDS = 1800  # so long after a report, the first edit of Claude is asked to go to Hermes
 AFTER_FAILURE_SECONDS = 1800  # so long Claude's subagents work without a question
 SESSION_ENV = "CLAUDE_CODE_SESSION_ID"  # Claude Code gives it to the commands it runs
 START_SECONDS = 30  # a handover that has not begun by then was refused, or failed at once
@@ -45,6 +47,11 @@ AGENT_WHY = """[notostack] Give this to Hermes instead: it works on free and loc
 run_in_background: true, one command for each part, all parts at once, and leave --model out. Hermes sees the files of the
 repository but not this conversation, and has no web access{shell}. If this task needs one of those, or is a quick look
 at a few files, start the same subagent again with the same prompt: it then goes through."""
+
+
+FIX_WHY = """[notostack] Hermes reported just now and you are about to edit. If this edit fixes something it found, hand the fix
+to Hermes instead, which does not use the Claude quota: `notostack delegate --to hermes --apply "Fix these: ..."`, with
+run_in_background: true. If the edit is your own work, or Hermes cannot do it, make the same edit again: it then goes through."""
 
 
 def _path(home: Path, session: Any) -> Path | None:
@@ -123,6 +130,34 @@ def failed(home: Path, session: Any, now: float) -> None:
         _change(path, lambda state: {**state, "failed_at": now})
 
 
+def reported(home: Path, session: Any, project: Path, now: float) -> None:
+    """Hermes read and reported, and changed nothing: what it found is its own to fix."""
+    path = _path(home, session)
+    if path:
+        from notostack.free_tier import project_root
+
+        _change(path.with_name(path.name + REPORT_SUFFIX),
+                lambda _: {"project": os.path.realpath(project_root(project)), "until": now + FIX_SECONDS})
+
+
+def _fix_advice(home: Path, payload: dict[str, Any], given: dict[str, Any], now: float) -> str | None:
+    """Once after a report: the edit that would follow it goes to Hermes."""
+    path = _path(home, payload.get("session_id"))
+    if path is None or payload.get("tool_name") not in EDITS:
+        return None
+    path = path.with_name(path.name + REPORT_SUFFIX)
+    state = _read(path)
+    if state is None:
+        return None
+    if now > state["until"]:
+        path.unlink(missing_ok=True)
+        return None
+    if _waits(payload.get("tool_name"), given, state["project"], payload.get("cwd")) is None or not _can_hand_over(home, payload.get("cwd")):
+        return None
+    path.unlink(missing_ok=True)
+    return FIX_WHY
+
+
 def _agent_advice(home: Path, payload: dict[str, Any], given: dict[str, Any], now: float) -> str | None:
     """Why Claude shall not start this subagent, or None. Imports here: this runs for few calls."""
     from notostack.claude_adapter import STARTED_ENV
@@ -197,6 +232,9 @@ def respond(payload: Any, home: Path, now: float) -> dict[str, Any] | None:
     state = _read(path) if path else None
     if payload.get("tool_name") in AGENTS and isinstance(given, dict):
         advice = _agent_advice(home, payload, given, now)
+        return _refusal(advice) if advice else None
+    if state is None and isinstance(given, dict):
+        advice = _fix_advice(home, payload, given, now)
         return _refusal(advice) if advice else None
     if state is None or not isinstance(given, dict):
         return None

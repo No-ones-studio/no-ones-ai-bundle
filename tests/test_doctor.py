@@ -9,6 +9,7 @@ from notostack import gateway
 from notostack.claude_adapter import REQUIRED_FLAGS
 from notostack.claude_hooks import hook_group
 from notostack.doctor import (
+    check_sorting,
     FAIL,
     OK,
     WARN,
@@ -439,6 +440,15 @@ class ProbeTests(unittest.TestCase):
 
         with mock.patch("notostack.doctor.shutil.which", return_value=sys.executable):
             self.assertTrue(doctor._run_probe(["claude", "--version"]).startswith("Python"))
+
+
+class SortingCheckTests(unittest.TestCase):
+    def test_three_failed_sortings_in_a_row_are_a_warning(self):
+        failed = {"sorted": "failed", "model": "m", "why": "AdapterError: timed out"}
+        for records, expected in (([failed] * 3, 1), ([failed, failed], 0), ([failed, failed, {"sorted": "keep"}], 0)):
+            with mock.patch("notostack.doctor.read_records", return_value=(records, 0)):
+                found = check_sorting(Path("."))
+            self.assertEqual(len(found), expected)
 
 
 if __name__ == "__main__":

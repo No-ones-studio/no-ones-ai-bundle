@@ -108,7 +108,7 @@ SETTINGS = (
             "agent-picks-model is on."),
     Setting("review-model", TOGETHER, CHOICE, "sonnet", "Claude model for that review",
             "", (("haiku", "the cheapest"), ("sonnet", "in between"), ("opus", "the strongest"))),
-    Setting("sort-seconds", TOGETHER, NUMBER, 10, "Longest wait for the model that reads your message",
+    Setting("sort-seconds", TOGETHER, NUMBER, 20, "Longest wait for the model that reads your message",
             "Without an answer by then, Claude goes on as usual, and no message is sorted for the next 5 minutes.",
             minimum=2, maximum=25, is_advanced=True),
     Setting("compact-at", SESSIONS, NUMBER, 300_000, "Compact a Claude Code session at this many tokens",

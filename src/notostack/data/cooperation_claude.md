@@ -9,7 +9,9 @@ checking it costs more than doing it. Also keep planning, hard debugging, securi
 `notostack delegate --to hermes "TASK"` prints a report. With `--write` it also saves a patch, which nothing applies;
 with `--apply` the changes go into the files here and the project's check runs. Then read the change once and repair
 only real faults: writing it again costs more than doing it alone. Hermes sees the repository, not this conversation,
-so name the goal, the files and what a good result looks like. Files that are new to git are in its copy only when the
+so name the goal, the files and what a good result looks like. Whoever finds a fault fixes it: give a review with `--apply`
+and ask it to fix what it finds, and hand the faults of a report back to Hermes rather than fixing them yourself. Give a run
+one or two files and an exact goal. When a run fails, start the same command again once, and do not stop one that still works. Files that are new to git are in its copy only when the
 task names them or their folder (`src/`), or with `--include PATH`.
 
 A run takes up to 25 minutes, so start it with `run_in_background: true`. Start parts that touch different files all at
@@ -20,4 +22,4 @@ use that only when the user has said yes.
 
 Some messages of the user carry a note that begins with `[notostack]`: a small model found work for Hermes in them.
 Follow it. When it says that your edits wait for Hermes, hand the work over at once and do not look for a way around it.
-If a run fails after all its tries or its result is wrong, do the work here instead of asking a second time.
+If it fails a second time or its result is wrong, do the work here.

@@ -286,6 +286,20 @@ class RotationTests(unittest.TestCase):
             self.ask()
         self.assertEqual((self.asked, self.health()["a"].error), (["b"], "no answer in time"))
 
+    def test_an_answer_that_goes_silent_is_cut(self):
+        async def silent(scope, receive, send):
+            name = json.loads((await receive())["body"])["model"]
+            self.asked.append(name)
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            if name == "a":
+                await asyncio.sleep(30)
+
+        self.guard._app = silent
+        with redirect_stderr(io.StringIO()), mock.patch("notostack.gateway_launcher.QUIET_SECONDS", 0.1):
+            started = time.monotonic()
+            self.ask()
+        self.assertEqual((time.monotonic() - started < 10, self.health()["a"].error), (True, "no answer in time"))
+
     def order(self, model, key=MASTER, **rules):
         """The models that are asked when each of them fails."""
         self.guard._rules.update(rules)
