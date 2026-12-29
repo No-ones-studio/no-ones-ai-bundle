@@ -229,7 +229,8 @@ def check_local(port: int, names: Iterable[str], may_run: Callable[[], bool],
 
 def save_local(home: Path, results: Iterable[Tested]) -> None:
     """Write the results beside those of the free models. Of several names for one file, the largest window is kept. A
-    model that was not tested this time keeps its last result."""
+    model that was not tested this time, or that did not answer in time although it has passed before, keeps its last
+    result."""
     best: dict[str, Tested] = {}
     for tested in results:
         other = best.get(tested.name or tested.upstream)
@@ -239,14 +240,24 @@ def save_local(home: Path, results: Iterable[Tested]) -> None:
     if not ranked:
         return
     data = read_found(home) or {"checked_at": 0, "providers": [], "models": []}
+    old = {key: item for item in data["models"] if item["model"]["tier"] == LOCAL_TIER and item.get("tools")
+           for key in (item["model"]["upstream"], item.get("name")) if key}
     seen = {tested.upstream for tested in results} | {tested.name for tested in ranked}
     models = [{"model": {"id": tested.upstream, "tier": LOCAL_TIER, "provider": "litellm", "upstream": tested.upstream,
                          **({"context_tokens": tested.context_tokens} if tested.context_tokens else {})},
                "name": tested.name, "is_usable": tested.has_tools, "tools": tested.has_tools, "score": tested.score,
                "seconds": tested.seconds, "status": tested.status} for tested in ranked]
+    models = [_passed_before(old, tested) or model for tested, model in zip(ranked, models)]
     kept = [item for item in data["models"] if not (item["model"]["tier"] == LOCAL_TIER
                                                     and {item["model"]["upstream"], item.get("name")} & seen)]
     _write(home, {**data, "models": [*kept, *models]})
+
+
+def _passed_before(old: dict[str, dict], tested: Tested) -> dict | None:
+    """The last result of a model that only failed to answer this time, with the same window as then or an unknown one."""
+    before = old.get(tested.upstream) or old.get(tested.name or "")
+    is_same = before and tested.context_tokens in (None, before["model"].get("context_tokens"))
+    return before if is_same and not tested.has_tools and tested.may_recover else None
 
 
 def _write(home: Path, data: dict[str, Any]) -> None:
