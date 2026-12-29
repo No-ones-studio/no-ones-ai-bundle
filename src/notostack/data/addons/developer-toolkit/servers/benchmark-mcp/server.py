@@ -161,7 +161,8 @@ class OptimizerClient:
 
         params = StdioServerParameters(
             command=str(OPTIMIZER_PYTHON),
-            args=[str(OPTIMIZER_SERVER)]
+            args=[str(OPTIMIZER_SERVER)],
+            env=dict(os.environ),
         )
 
         read_stream, write_stream = await self.stack.enter_async_context(

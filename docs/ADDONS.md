@@ -43,6 +43,7 @@ A part with `agent` is skipped when that agent is not on the computer. It is `cl
 | `files` | `agent`, `copy` (from, to), maybe `repo` and `commit` | Copies skills or other files into the agent's folder: from GitHub, or from beside the JSON file. A file that is already there is never replaced |
 | `rules` | `agent`, and one of `text`, `file`, `template` | Text in the agent's instructions file, in a marked block. `"template": "routing"` is notostack's own advice |
 | `settings` | `values` | Sets settings of `notostack settings`, and later puts the earlier ones back |
+| `mcp` | `servers`, `clients` | Installs MCP servers of the Developer Toolkit and connects the clients that are on this computer. Only for the add-on that comes with notostack |
 | `claude-skills` | none | Switches on the Claude Code skills that are switched off now |
 
 A command is a list of words, and no shell reads it. It gets no input, so use the tool's flag that skips questions. In commands and in `check.file`, `{root}` is the agent's folder, `{user}` your home folder, and `{project}` the repository (only with `"scope": "project"`).
@@ -83,6 +84,7 @@ notostack addons remove rtk
 | `code-graph` | [code-review-graph](https://github.com/tirth8205/code-review-graph): Claude looks up callers and dependencies instead of reading files. Linux and macOS | Repositories with hundreds of code files, one at a time. In small ones it cost more than it saved in our tests |
 | `rtk` | [RTK](https://github.com/rtk-ai/rtk), Apache-2.0 edition: shortens command output, in Claude Code and Hermes | Projects whose commands print a lot. No clear difference in our test of small sessions (0.6%) |
 | `claude-skills` | Your Claude Code skills that are switched off, all at once. Shown only when some are off | When you need them again |
+| `developer-toolkit` | Seven local MCP servers with 40 tools, for Claude Code, Codex, OpenCode, VS Code and Hermes: imports between files, project notes, errors and their fixes, and a look into data files. By [m3hd-i](https://github.com/m3hd-i). Linux | To try it on a project. Takes about 320 MB; no saving has been measured. The dataset server reads CSV, Excel, JSON and Parquet files in Desktop, Documents and Downloads. What the servers saved stays after `remove` |
 | `document-skills` | Anthropic's skills for Word, Excel, PowerPoint and PDF, in Claude Code | Without a claude.ai account that brings them |
 
 **Add your own.** An add-on is one JSON file: another agent, a workflow, skills, plugins or tools. `notostack addons add my-addon.json` adds it to the list. [docs/ADDONS.md](ADDONS.md) has the format, and `examples/addons` has examples. An add-on can run commands as you: read the steps that `on` shows before you say yes.

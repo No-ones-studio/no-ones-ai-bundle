@@ -552,7 +552,7 @@ def search_related_files(
     """Find files connected to a given file in either direction."""
 
     file_path = normalize_file_path(file_path)
-    limit = max(1, min(int(limit), 100))
+    limit = max(1, min(int(limit), 1000))
 
     with get_connection() as conn:
         require_project(conn, project_id)

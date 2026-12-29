@@ -31,6 +31,9 @@ jobs:
           uv run --python 3.12 --extra secrets python -m unittest -v tests.test_secretstore.RealCryptFileTests
       - name: Observer server tests (with its locked libraries)
         run: uv run --python ${{ matrix.python }} --with-requirements src/notostack/data/observer/lock.txt python -m unittest discover -v -s tests -p test_observer.py
+      - name: Developer Toolkit server tests (with its locked libraries)
+        if: matrix.os == 'ubuntu-latest'
+        run: uv run --python ${{ matrix.python }} --with-requirements src/notostack/data/addons/developer-toolkit/servers/lock.txt python -m unittest discover -v -s tests -p test_developer_toolkit.py
 
   docker:
     name: gateway in Docker (ubuntu-latest)

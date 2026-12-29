@@ -1,3 +1,0 @@
-mcp==2.3.0
-tiktoken==0.14.0
-# tiktoken is needed by the spawned context-optimizer when no sibling .venv or MCP_PYTHON is configured.

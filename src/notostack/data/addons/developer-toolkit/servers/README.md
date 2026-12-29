@@ -26,79 +26,21 @@ project-knowledge ─┘
 
 `error-diagnostics-mcp` and `dataset-mcp` are independent.
 
-## Requirements
-
-- Python 3.10+ (tested with Python 3.14.5)
-- `mcp==2.3.0`
-- `tiktoken==0.14.0` for `context-optimizer-mcp` and `benchmark-mcp`
-- `pandas`, `openpyxl`, `pyarrow`, `xlrd` for `dataset-mcp`
-
-Each server has its own `requirements.txt`. The root `requirements.txt` combines all unique dependencies.
-
 ## Install
 
-From this folder:
-
-```powershell
-py -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+notostack addons on developer-toolkit
 ```
 
-On Linux/macOS use `.venv/bin/python`.
+It puts the servers and one Python environment for all of them in `~/.notostack/developer-toolkit` and connects the MCP clients that are on this computer. `notostack addons off developer-toolkit` disconnects them, `remove` also deletes the servers and their packages. What the servers saved in their `data` folders stays.
 
-Every server's `child_python()` helper looks for, in order:
+`requirements.txt` has the direct dependencies, `lock.txt` every package with its hash. After a change:
 
-1. the `MCP_PYTHON` environment variable,
-2. `../<server-folder>/.venv/Scripts/python.exe` or `../<server-folder>/.venv/bin/python`,
-3. the current interpreter (`sys.executable`).
-
-Using one shared root `.venv` works because the servers fall back to `sys.executable` when no per-server `.venv` exists.
-
-## Connect an MCP client
-
-All seven servers are standard **stdio MCP servers** (`server.py`). They have no dependency on any specific client and work with any client that supports stdio MCP, such as Claude Desktop, Claude Code, Cursor, Cline, Windsurf, or VS Code.
-
-Each client has its own config file location, but most accept the standard `mcpServers` shape below. Replace `C:\path\to\mcp-suite` with the absolute path where this folder is placed and use the Python executable from the environment where `requirements.txt` was installed.
-
-```json
-{
-  "mcpServers": {
-    "project-graph": {
-      "command": "C:\\path\\to\\mcp-suite\\.venv\\Scripts\\python.exe",
-      "args": ["C:\\path\\to\\mcp-suite\\project-graph-mcp\\server.py"]
-    },
-    "project-knowledge": {
-      "command": "C:\\path\\to\\mcp-suite\\.venv\\Scripts\\python.exe",
-      "args": ["C:\\path\\to\\mcp-suite\\project-knowledge-mcp\\server.py"]
-    },
-    "project-context": {
-      "command": "C:\\path\\to\\mcp-suite\\.venv\\Scripts\\python.exe",
-      "args": ["C:\\path\\to\\mcp-suite\\project-context-mcp\\server.py"]
-    },
-    "context-optimizer": {
-      "command": "C:\\path\\to\\mcp-suite\\.venv\\Scripts\\python.exe",
-      "args": ["C:\\path\\to\\mcp-suite\\context-optimizer-mcp\\server.py"]
-    },
-    "benchmark": {
-      "command": "C:\\path\\to\\mcp-suite\\.venv\\Scripts\\python.exe",
-      "args": ["C:\\path\\to\\mcp-suite\\benchmark-mcp\\server.py"]
-    },
-    "error-diagnostics": {
-      "command": "C:\\path\\to\\mcp-suite\\.venv\\Scripts\\python.exe",
-      "args": ["C:\\path\\to\\mcp-suite\\error-diagnostics-mcp\\server.py"]
-    },
-    "dataset": {
-      "command": "C:\\path\\to\\mcp-suite\\.venv\\Scripts\\python.exe",
-      "args": ["C:\\path\\to\\mcp-suite\\dataset-mcp\\server.py"]
-    }
-  }
-}
+```
+uv pip compile --universal --python-version 3.10 --generate-hashes --no-header requirements.txt -o lock.txt
 ```
 
-- On Linux/macOS use `C:/path/to/mcp-suite/.venv/bin/python`.
-- **VS Code** uses `.vscode/mcp.json` with a `"servers"` object; add `"type": "stdio"` to each entry.
-- If the client needs an environment variable, set `MCP_PYTHON` to an absolute Python executable; the servers use it for their sibling subprocesses.
-- The servers only need to be copied into the target project (or anywhere on disk); register the entries above in whichever MCP client you use.
+The first token count of `context-optimizer-mcp` downloads the word list of `cl100k_base` from openaipublic.blob.core.windows.net.
 
 ## Using with another project
 
@@ -110,19 +52,11 @@ Each client has its own config file location, but most accept the standard `mcpS
 
 ## Tests
 
-Run each server's tests with its folder as the working directory:
+`tests/test_developer_toolkit.py` in the notostack repository:
 
-```powershell
-E:\Project\mcp\.venv\Scripts\python.exe project-graph-mcp\test_contract_references.py
-E:\Project\mcp\.venv\Scripts\python.exe project-graph-mcp\test_manifest.py
-E:\Project\mcp\.venv\Scripts\python.exe context-optimizer-mcp\test_source_comparison.py
-E:\Project\mcp\.venv\Scripts\python.exe benchmark-mcp\test_source_benchmark.py
-E:\Project\mcp\.venv\Scripts\python.exe benchmark-mcp\test_server.py
-E:\Project\mcp\.venv\Scripts\python.exe context-optimizer-mcp\test_server.py
-E:\Project\mcp\.venv\Scripts\python.exe project-context-mcp\test_client.py
 ```
-
-The graph, optimizer, and benchmark tests contain optional live checks for the original `gas-test-v2` fixture. Those checks print `SKIP ... (fixture unavailable)` when the fixture's graph database or source folder is absent; all other tests use temporary fixtures and run anywhere.
+uv run --with-requirements src/notostack/data/addons/developer-toolkit/servers/lock.txt python -m unittest discover -s tests -p test_developer_toolkit.py
+```
 
 ## Scope and limitations
 

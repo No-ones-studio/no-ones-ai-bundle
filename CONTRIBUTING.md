@@ -18,6 +18,12 @@ The server of `notostack observe` needs FastAPI, so its tests are skipped above.
 uv run --with-requirements src/notostack/data/observer/lock.txt python -m unittest discover -s tests -p test_observer.py
 ```
 
+The servers of the `developer-toolkit` add-on need its packages, so their tests are skipped too. CI runs them with:
+
+```
+uv run --with-requirements src/notostack/data/addons/developer-toolkit/servers/lock.txt python -m unittest discover -s tests -p test_developer_toolkit.py
+```
+
 The `handoff-move` plugin has its own tests, which need Claude Code (no login, no model call) and do not run in CI:
 
 ```

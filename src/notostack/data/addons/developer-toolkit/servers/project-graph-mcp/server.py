@@ -1433,7 +1433,7 @@ def scan_project(
 def get_project_graph(project_id: str, limit: int = 100) -> dict:
     """Return graph overview and a bounded list of dependency edges."""
     project_id = validate_project_id(project_id)
-    limit = max(1, min(limit, 1000))
+    limit = max(1, min(limit, 100000))
 
     with get_connection() as conn:
         scan = require_scan(conn, project_id)
@@ -1504,7 +1504,7 @@ def get_project_manifest(project_id: str) -> dict:
 def get_file_dependencies(project_id: str, file_path: str, limit: int = 100) -> dict:
     """Return files imported or included by the specified file."""
     project_id = validate_project_id(project_id)
-    file_path = Path(file_path).as_posix().lstrip("./")
+    file_path = Path(file_path).as_posix()
     limit = max(1, min(limit, 1000))
 
     with get_connection() as conn:
@@ -1526,7 +1526,7 @@ def get_file_dependencies(project_id: str, file_path: str, limit: int = 100) -> 
 def get_file_dependents(project_id: str, file_path: str, limit: int = 100) -> dict:
     """Return files that import or include the specified file."""
     project_id = validate_project_id(project_id)
-    file_path = Path(file_path).as_posix().lstrip("./")
+    file_path = Path(file_path).as_posix()
     limit = max(1, min(limit, 1000))
 
     with get_connection() as conn:

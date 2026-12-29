@@ -12,6 +12,7 @@ Upgrade notes: run `notostack install` once, then restart the gateway and open C
 - **A local model that passed before is kept** when the next check gets no answer from it, for example because loading it took too long. Before, one slow load removed it.
 - **`notostack models --check` brings the new list to Codex and Hermes** where they are connected. Before, they saw newly usable models only after another `notostack install`.
 - The short question that sorts a message or judges a task no longer makes a provider look busy, so the next task goes to the best one.
+- **New optional add-on `developer-toolkit`**, by [m3hd-i](https://github.com/m3hd-i): seven local MCP servers for project structure, notes, errors and data files, in Claude Code, Codex, OpenCode, VS Code and Hermes (Linux). `notostack addons on developer-toolkit`; off by default, and no saving has been measured.
 
 ## v0.13.1 - 2026-12-27, patch
 

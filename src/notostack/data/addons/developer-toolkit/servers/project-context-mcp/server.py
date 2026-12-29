@@ -1,4 +1,4 @@
-﻿import asyncio
+import asyncio
 import json
 import os
 import sys
@@ -109,6 +109,7 @@ class MCPClients:
         params = StdioServerParameters(
             command=str(command),
             args=[str(script)],
+            env=dict(os.environ),
             cwd=config["cwd"],
             encoding="utf-8",
         )
@@ -177,7 +178,7 @@ async def sync_project(
             graph = check_success(
                 await clients.call("graph", "get_project_graph", {
                     "project_id": project_id,
-                    "limit": 10000,
+                    "limit": 100000,
                 }),
                 "get_project_graph",
             )
@@ -331,6 +332,11 @@ async def sync_project(
             file_added = 0
             file_existing = 0
 
+            dependencies_of, dependents_of = {}, {}
+            for edge in edges:
+                dependencies_of.setdefault(edge["source_file"], []).append(edge["target_file"])
+                dependents_of.setdefault(edge["target_file"], []).append(edge["source_file"])
+
             for item in files:
                 file_path = item["file_path"]
 
@@ -345,17 +351,8 @@ async def sync_project(
                     file_existing += 1
                     continue
 
-                dependencies = [
-                    edge["target_file"]
-                    for edge in edges
-                    if edge["source_file"] == file_path
-                ]
-
-                dependents = [
-                    edge["source_file"]
-                    for edge in edges
-                    if edge["target_file"] == file_path
-                ]
+                dependencies = dependencies_of.get(file_path, [])
+                dependents = dependents_of.get(file_path, [])
 
                 role = (
                     "entry point"

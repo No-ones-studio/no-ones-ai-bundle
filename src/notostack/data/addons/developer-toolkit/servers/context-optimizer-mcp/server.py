@@ -36,7 +36,6 @@ GRAPH_PYTHON = child_python("project-graph-mcp")
 GRAPH_SERVER = MCP_ROOT / "project-graph-mcp" / "server.py"
 
 ENCODING_NAME = "cl100k_base"
-ENCODING = tiktoken.get_encoding(ENCODING_NAME)
 
 SOURCE_COMPARISON_SCOPE = "source_based"
 _HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -52,7 +51,14 @@ def encode(data):
 
 
 def token_count(value: str):
-    return len(ENCODING.encode(value))
+    try:
+        encoding = tiktoken.get_encoding(ENCODING_NAME)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Cannot count tokens: the {ENCODING_NAME} word list is not on this computer yet, "
+            f"and its download from openaipublic.blob.core.windows.net failed ({type(exc).__name__})"
+        ) from exc
+    return len(encoding.encode(value, disallowed_special=()))
 
 
 def check_success(data):
@@ -178,7 +184,8 @@ class MCPClients:
 
             params = StdioServerParameters(
                 command=str(python),
-                args=[str(script)]
+                args=[str(script)],
+                env=dict(os.environ),
             )
 
             read_stream, write_stream = await self.stack.enter_async_context(

@@ -13,8 +13,8 @@ import os
 import platform
 import re
 import shutil
-import sys
 import subprocess
+import sys
 import tarfile
 import tempfile
 import zipfile
@@ -741,107 +741,159 @@ class ClaudeSkills(Kind):
             set_json_key_in_file(path, self.SYNC, False)
 
 
+class McpServers(Kind):
+    """The MCP servers of the Developer Toolkit, in one environment of their own, connected to the MCP clients found here.
 
-class MCP(Kind):
-    """The optional seven-server Developer Toolkit."""
+    What the servers save is in ``servers/NAME/data``, and stays when the rest is updated or removed.
+    """
 
-    fields = (("servers",), ("clients",))
-
-    NAMES = {
-        "project-graph-mcp",
-        "project-knowledge-mcp",
-        "project-context-mcp",
-        "context-optimizer-mcp",
-        "benchmark-mcp",
-        "error-diagnostics-mcp",
-        "dataset-mcp",
-    }
-    CLIENTS = {"claude-code", "codex", "opencode", "vscode", "hermes"}
-
-    def _target(self, env):
-        if platform.system() == "Windows":
-            base = Path(os.environ.get("LOCALAPPDATA", env.home / "AppData/Local"))
-        elif platform.system() == "Darwin":
-            base = env.home / "Library/Application Support"
-        else:
-            base = Path(os.environ.get("XDG_DATA_HOME", env.home / ".local/share"))
-        return base / "notostack" / "developer-toolkit"
-
-    def _client(self, action, client, target, servers):
-        script = SHIPPED / "developer-toolkit" / "clients.py"
-        python = target / ".venv" / (
-            "Scripts/python.exe" if platform.system() == "Windows" else "bin/python"
-        )
-        subprocess.run(
-            [str(python), str(script), action, client, str(python),
-             str(target / "servers"), *servers],
-            check=True,
-        )
+    fields = (("servers", "clients"), ())
+    FOLDER = "developer-toolkit"
+    MARK = "notostack-developer-toolkit"  # in every entry of ours, see clients.py
+    LABELS = {"claude-code": "Claude Code", "codex": "Codex CLI", "opencode": "OpenCode", "vscode": "VS Code",
+              "hermes": "Hermes"}
 
     def check(self, part, where, places):
-        servers = part["servers"]
-        clients = part.get("clients", [])
-        if (not isinstance(servers, list) or not servers
-                or len(servers) != len(set(servers))
-                or any(name not in self.NAMES for name in servers)):
-            raise AddonsError(f"{where}.servers must contain unique supported MCP server names")
-        if (not isinstance(clients, list)
-                or len(clients) != len(set(clients))
-                or any(name not in self.CLIENTS for name in clients)):
-            raise AddonsError(f"{where}.clients contains an unsupported MCP client")
+        known = {path.parent.name for path in (SHIPPED / self.FOLDER / "servers").glob("*/server.py")}
+        for key, allowed in (("servers", known), ("clients", set(self.LABELS))):
+            names = part[key]
+            if not isinstance(names, list) or not names or len(set(map(str, names))) != len(names) or not set(map(str, names)) <= allowed:
+                raise AddonsError(f"{where}.{key} must be a list with some of: {', '.join(sorted(allowed))}")
+
+    def is_foreign(self, part):
+        return True
+
+    def _target(self, env: Env) -> Path:
+        return env.home / self.FOLDER
+
+    def _python(self, env: Env) -> Path:
+        return self._target(env) / "env" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+    def _source(self) -> str:
+        found = hashlib.sha256()
+        for path in _tree(SHIPPED / self.FOLDER):
+            if "__pycache__" not in path.parts:
+                found.update(f"{path.relative_to(SHIPPED).as_posix()}\0".encode() + path.read_bytes() + b"\0")
+        return found.hexdigest()
+
+    def _configs(self, part: Json, env: Env) -> dict[str, Path]:
+        """The settings file of each client that is on this computer."""
+        user = Path.home()
+        config = Path(os.environ.get("XDG_CONFIG_HOME") or user / ".config")
+        claude = user if env.claude == user / ".claude" else env.claude
+        files = {"claude-code": (env.claude, claude / ".claude.json"),
+                 "codex": (env.root("codex"), env.root("codex") / "config.toml"),
+                 "opencode": (config / "opencode", config / "opencode" / "opencode.json"),
+                 "vscode": (config / "Code" / "User", config / "Code" / "User" / "mcp.json"),
+                 "hermes": (env.root("hermes"), env.root("hermes") / "config.yaml")}
+        return {client: files[client][1] for client in part["clients"] if files[client][0].is_dir()}
+
+    def _is_plain(self, path: Path) -> bool:
+        """Whether it can be written back without losing anything: JSON with comments cannot."""
+        if path.suffix != ".json" or not path.exists():
+            return True
+        try:
+            text = path.read_text(encoding="utf-8")
+            return not text.strip() or isinstance(json.loads(text), dict)
+        except (OSError, ValueError):
+            return False
+
+    def _is_connected(self, path: Path) -> bool:
+        try:
+            return self.MARK in path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return False
+
+    def _client(self, env: Env, action: str, client: str, path: Path, servers: Sequence[str]) -> None:
+        python = str(self._python(env))
+        env.run([python, "-I", str(SHIPPED / self.FOLDER / "clients.py"), action, client, str(path), python,
+                 str(self._target(env) / "servers"), *servers], None)
 
     def state(self, part, env, made):
-        target = self._target(env)
-        servers = target / "servers"
-        if not all((servers / name / "server.py").is_file()
-                   for name in part["servers"]):
-            return OFF
-        return ON if made and made.get("target") == str(target) else OFF
+        if not self._configs(part, env) and not made:
+            return ABSENT
+        if not made or not self._python(env).exists():
+            return MISSING
+        if made["source"] != self._source():
+            return OLD
+        return ON if any(self._is_connected(Path(path)) for path in made["configs"].values()) else OFF
 
     def plan_on(self, part, env, made):
-        return [f"install Developer Toolkit and connect {len(part.get('clients', []))} MCP clients"]
+        lines = []
+        if self.state(part, env, made) != OFF:
+            lines.append(f"install {len(part['servers'])} MCP servers and their Python packages in {self._target(env)} "
+                         "(from PyPI, about 320 MB)")
+        for client, path in self._configs(part, env).items():
+            lines.append(f"connect them to {self.LABELS[client]} ({path})" if self._is_plain(path) else
+                         f"leave {self.LABELS[client]} as it is: {path} has comments or is not valid JSON")
+        return lines
 
     def turn_on(self, part, env, made, keep):
-        target = self._target(env)
-        installer = SHIPPED / "developer-toolkit" / "install.py"
-        if not installer.is_file():
-            raise AddonsError("Developer Toolkit installer is missing")
+        target, configs = self._target(env), self._configs(part, env)
+        usable = {client: path for client, path in configs.items() if self._is_plain(path)}
+        if not usable:
+            raise AddonsError("found no MCP client whose settings can be changed")
+        done = {"source": self._source(), "configs": {**(made["configs"] if made else {}),
+                                                       **{client: str(path) for client, path in usable.items()}}}
+        if self.state(part, env, made) != OFF:
+            uv = _command("uv")
+            keep({**done, "source": None})
+            self._clear(env)
+            copy_tree(SHIPPED / self.FOLDER / "servers", target / "servers")
+            env.run([uv, "venv", "--no-project", "--python", sys.executable, str(target / "env")], None)
+            env.run([uv, "pip", "install", "--python", str(self._python(env)), "--require-hashes", "-r",
+                     str(target / "servers" / "lock.txt")], None)
+        keep(done)
+        failed = []
+        for client, path in usable.items():
+            try:
+                self._client(env, "install", client, path, part["servers"])
+            except AddonsError as exc:
+                failed.append(f"{self.LABELS[client]} was not connected: {str(exc).splitlines()[-1]}")
+        if failed:
+            raise AddonsError("; ".join(failed))
+        return done
 
-        try:
-            subprocess.run([sys.executable, str(installer), str(target)], check=True)
-            connected = []
-            for client in part.get("clients", []):
-                self._client("install", client, target, part["servers"])
-                connected.append(client)
-            result = {"target": str(target), "clients": connected}
-            keep(result)
-            return result
-        except (OSError, subprocess.CalledProcessError, ValueError) as exc:
-            for client in reversed(locals().get("connected", [])):
-                try:
-                    self._client("uninstall", client, target, part["servers"])
-                except Exception:
-                    pass
-            raise AddonsError(f"Developer Toolkit setup failed: {exc}") from exc
+    def _clear(self, env: Env) -> None:
+        """Delete everything but what the servers saved."""
+        target = self._target(env)
+        shutil.rmtree(target / "env", ignore_errors=True)
+        saved = set(self._saved(env))
+        for path in sorted((target / "servers").rglob("*"), reverse=True):
+            if path.is_dir() and not path.is_symlink():
+                if not any(path.iterdir()):
+                    path.rmdir()
+            elif path not in saved:
+                path.unlink()
+        for path in (target / "servers", target):
+            if path.is_dir() and not any(path.iterdir()):
+                path.rmdir()
+
+    def _saved(self, env: Env) -> list[Path]:
+        return [path for path in (self._target(env) / "servers").glob("*/data/*") if path.name != ".gitkeep"]
 
     def plan_off(self, part, env, made, is_removal):
-        action = "disconnect clients and remove the shared runtime" if is_removal else "disconnect MCP clients"
-        return [f"{action}: {self._target(env)}"]
+        lines = [f"disconnect {self.LABELS[client]} ({path})" for client, path in (made["configs"] if made else {}).items()
+                 if self._is_connected(Path(path))]
+        if is_removal:
+            lines.append(f"delete the servers and their Python packages in {self._target(env)}")
+            if self._saved(env):
+                lines.append(f"keep what the servers saved ({self._target(env) / 'servers'}); delete it yourself if you do not need it")
+        return lines
 
     def turn_off(self, part, env, made, is_removal):
-        target = self._target(env)
-        clients = (made or {}).get("clients", part.get("clients", []))
-        for client in reversed(clients):
-            self._client("uninstall", client, target, part["servers"])
-
+        for client, path in (made["configs"] if made else {}).items():
+            if self._is_connected(Path(path)):
+                if not self._python(env).exists():
+                    raise AddonsError(f"{self._python(env)} is gone; run `notostack addons on {self.FOLDER}` first")
+                self._client(env, "uninstall", client, Path(path), part["servers"])
         if is_removal:
-            # Keep server directories: they may contain user databases and state.
-            shutil.rmtree(target / ".venv", ignore_errors=True)
+            self._clear(env)
 
 
 KINDS: dict[str, Kind] = {
     "program": Program(), "command": Command(), "claude-plugin": ClaudePlugin(), "files": Files(), "rules": Rules(),
-    "settings": Preset(), "claude-skills": ClaudeSkills(), "mcp": MCP(),
+    "settings": Preset(), "claude-skills": ClaudeSkills(), "mcp": McpServers(),
 }
 
 
@@ -1063,7 +1115,8 @@ class Status:
         is_there = [state in (ON, OLD) for part, state in self.parts]
         can_on = self.state != ON
         can_off = kinds != {"files"} and any(there and not KINDS[part["kind"]].is_program for (part, _), there in zip(self.parts, is_there))
-        can_remove = any(is_there) and kinds != {"claude-skills"}
+        can_remove = (any(is_there) or any(part["kind"] == "mcp" and state == OFF for part, state in self.parts)) and (
+            kinds != {"claude-skills"})
         return tuple(name for name, can in (("on", can_on), ("off", can_off), ("remove", can_remove)) if can)
 
 
@@ -1166,7 +1219,7 @@ def turn_off(found: Status, env: Env, is_removal: bool) -> None:
     env = _env(found.addon, env)
     for part, made in _to_undo(found, env, is_removal):
         KINDS[part["kind"]].turn_off(part, env, made, is_removal)
-        if is_removal or part["kind"] not in ("claude-plugin", "claude-skills"):  # these remember what to switch on
+        if is_removal or part["kind"] not in ("claude-plugin", "claude-skills", "mcp"):  # these remember what to switch on
             _keep(env, found.addon.name, part, None)
 
 

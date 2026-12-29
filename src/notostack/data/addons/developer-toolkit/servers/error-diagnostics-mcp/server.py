@@ -143,10 +143,22 @@ initialize_database()
 SECRET_PATTERNS = [
     (
         re.compile(
-            r'(?i)(api[_-]?key|access[_-]?token|secret|password|'
-            r'client[_-]?secret)\s*[:=]\s*["\']?([^\s,"\']+)'
+            r'(?i)([\w-]{0,40}(?:api[_-]?key|access[_-]?key|token|secret|passwd|password)[\w-]{0,40})'
+            r'["\']?\s*[:=]\s*["\']?(?!\[REDACTED)([^\s,"\']+)'
         ),
         r'\1=[REDACTED]'
+    ),
+    (
+        re.compile(r'(?i)(authorization["\']?\s*[:=]\s*["\']?)(basic|bearer|token)\s+[^\s,"\']+'),
+        r'\1\2 [REDACTED]'
+    ),
+    (
+        re.compile(r'(?i)\b([a-z][a-z0-9+.-]{0,20}://[^\s:/@]{0,200}):[^\s/@]{1,200}@'),
+        r'\1:[REDACTED]@'
+    ),
+    (
+        re.compile(r'\b(?:gh[pousr]_|github_pat_|sk-|xox[abprs]-|AKIA)[A-Za-z0-9_-]{8,}'),
+        '[REDACTED]'
     ),
     (
         re.compile(r'(?i)Bearer\s+[A-Za-z0-9._~+/=-]+'),
@@ -387,7 +399,7 @@ def cleanup_storage(force: bool = False) -> dict:
                              AND resolution IS NOT NULL THEN 2
                         WHEN knowledge_status = 'failed' THEN 1
                         ELSE 0
-                    END DESC,
+                    END ASC,
                     CASE severity
                         WHEN 'low' THEN 0
                         WHEN 'medium' THEN 1

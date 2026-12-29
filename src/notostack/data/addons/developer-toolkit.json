@@ -1,8 +1,8 @@
 {
   "format": 1,
   "name": "developer-toolkit",
-  "title": "Developer Toolkit: seven MCP servers for project intelligence and development",
-  "about": "An optional toolkit containing project graph, project knowledge, project context, context optimizer, benchmark, error diagnostics and dataset MCP servers. Installs into a user-level shared directory and is designed for use by multiple supported MCP clients.",
+  "title": "Developer Toolkit: seven MCP servers for project structure, notes, errors and data files",
+  "about": "Claude Code, Codex, OpenCode, VS Code and Hermes get 40 tools: which file imports which, notes and decisions of a project, compact context, errors and their fixes, and a look into CSV, Excel, JSON and Parquet files. The servers run on this computer and save in their own folder. The dataset server can read such files in Desktop, Documents and Downloads. Takes about 320 MB, and the first token count downloads a word list from OpenAI. No saving has been measured.",
   "version": "1.0.0",
   "scope": "user",
   "platforms": [
@@ -30,5 +30,5 @@
     }
   ],
   "license": "MIT",
-  "license_url": "https://opensource.org/license/mit"
+  "license_url": "https://github.com/No-ones-studio/no-ones-ai-bundle/blob/main/LICENSE"
 }
