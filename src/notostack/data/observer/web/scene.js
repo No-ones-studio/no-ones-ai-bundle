@@ -21,13 +21,14 @@ const DOT = `varying vec4 vC;
 void main() { float a = pow(max(0., 1. - length(gl_PointCoord - .5) * 2.), 1.8) * vC.a; if (a < .004) discard; gl_FragColor = vec4(vC.rgb, a); }`;
 // A body ripples as far as its agent is busy (uA). Its edge is brighter than its middle.
 const BODY = `uniform float uT, uA, uP, uG, uSz; uniform vec3 uC, uD, uE; attribute float aR; attribute vec3 aN; varying vec4 vC;
+uniform float uL;
 float n(vec3 p) { return sin(p.x * 2.1 + uT * .7) * sin(p.y * 2.7 - uT * .5) * sin(p.z * 2.3 + uT * .6); }
 void main() {
   vec3 d = normalize(position); float k = n(d * 1.6 + aR * .15) + .5 * n(d * 3.7);
   vec3 p = position * (1. + k * (.03 + .13 * uA)) + aN * (aR > .9 ? (aR - .9) * (1. + 6. * uA) * abs(k) : 0.);
   vec4 m = modelViewMatrix * vec4(p * uG, 1.); vec3 nn = normalize(normalMatrix * aN); float rim = pow(1. - abs(nn.z), 2.);
   vec3 base = fract(aR * 7.) < .5 ? uC : uE;
-  vC = vec4(mix(base, uD, clamp(rim * .55 + k * .5, 0., 1.)), (.18 + .75 * rim) * (.45 + .55 * uA) * smoothstep(0., .3, uG));
+  vC = vec4(mix(base, uD, clamp(rim * .55 + k * .5, 0., 1.)), (.18 + .75 * rim) * (.45 + .55 * uA) * smoothstep(0., .3, uG) * uL);
   gl_PointSize = (uSz + rim * 1.6) * uP / -m.z * .05; gl_Position = projectionMatrix * m;
 }`;
 
@@ -140,6 +141,7 @@ export function createScene(canvas, labels, onPick) {
     node.className = kind;
     if (id) { node.type = "button"; node.addEventListener("click", () => onPick(id)); }
     node.append(document.createElement("b"), document.createElement("small"));
+    if (id) { const tag = document.createElement("em"); tag.className = "tag"; node.firstChild.after(tag); }
     labels.append(node);
     return node;
   };
@@ -151,14 +153,14 @@ export function createScene(canvas, labels, onPick) {
   function makeBody(item) {
     const isLead = item.isLead, material = new THREE.ShaderMaterial({
       vertexShader: BODY, fragmentShader: DOT, transparent: true, depthWrite: false, blending,
-      uniforms: { uT: { value: 0 }, uA: { value: 0 }, uP: { value: 1 }, uG: { value: 1 }, uSz: { value: isLead ? 1.35 : 1.1 },
+      uniforms: { uT: { value: 0 }, uA: { value: 0 }, uP: { value: 1 }, uG: { value: 1 }, uSz: { value: isLead ? 1.35 : 1.1 }, uL: { value: 1 },
         uC: { value: new Color() }, uD: { value: new Color() }, uE: { value: new Color() } },
     });
     const points = new THREE.Points((shapes[item.tool] ?? shapes.hermes)[isLead ? 0 : 1], material);
     points.frustumCulled = false;
     points.rotation.z = .3;
     scene.add(points);
-    const body = { points, material, glow: light("#fff"), at: new Vector3(), size: 0, busy: 0, idle: 0, isNew: true, label: label(isLead ? "lead" : "kid", item.id) };
+    const body = { points, material, glow: light("#fff"), at: new Vector3(), size: 0, busy: 0, over: 0, isNew: true, label: label(isLead ? "lead" : "kid", item.id) };
     if (isLead) {
       body.ring = new THREE.Line(ringLine, new THREE.LineBasicMaterial({ transparent: true, depthWrite: false, blending }));
       scene.add(body.ring);
@@ -197,6 +199,8 @@ export function createScene(canvas, labels, onPick) {
       u.uD.value.copy(raw(LIGHT[first]));
       body.glow.material.color.set(COLORS[first]);
       write(body.label, item.name, item.small);
+      const tag = body.label.children[1];
+      if (tag.textContent !== item.tag) tag.textContent = item.tag;
       body.label.classList.toggle("on", item.id === selected);
       body.label.dataset.state = item.state;
     }
@@ -233,7 +237,7 @@ export function createScene(canvas, labels, onPick) {
       const { item } = body;
       body.size += ((body.isLeaving ? 0 : 1) - body.size) * pace;
       body.busy += ((item.isBusy ? 1 : 0) - body.busy) * pace;
-      body.idle += ((item.state === "idle" ? 1 : 0) - body.idle) * pace;
+      body.over += ((["working", "waiting"].includes(item.state) ? 0 : 1) - body.over) * pace;
       if (body.isLeaving && body.size < .02) dropBody(id, body);
     }
     const ordered = [...bodies.values()].sort((x, y) => y.item.isLead - x.item.isLead || depth(x) - depth(y));
@@ -328,22 +332,20 @@ export function createScene(canvas, labels, onPick) {
     move(seconds);
     const pixels = height * renderer.getPixelRatio() / (2 * Math.tan(camera.fov * Math.PI / 360));
     dotMaterial.uniforms.uP.value = pixels;
-    for (const { points, material, glow: shine, ring, at, size, busy, idle, item } of bodies.values()) {
+    for (const { points, material, glow: shine, ring, at, size, busy, over, item } of bodies.values()) {
       const r = item.isLead ? 1.5 : .62, u = material.uniforms;
       u.uT.value = wall; u.uP.value = pixels; u.uG.value = r * size;
-      u.uA.value = Math.max(busy, idle * .12);
+      u.uA.value = busy; u.uL.value = 1 - .6 * over;
       points.position.copy(at);
       points.rotation.y = wall * (item.tool === "claude-code" ? .12 : .35);
       shine.position.copy(at);
       shine.scale.setScalar(Math.max(.001, r * 4.2 * size));
-      shine.material.opacity = (.12 + .38 * busy) * (["done", "failed", "stopped"].includes(item.state) ? .5 : 1);
+      shine.material.opacity = (.12 + .38 * busy) * (1 - .6 * over);
       if (!ring) continue;
-      // The ring calls the person when it is their move: white, and slowly breathing.
-      const breath = isStill ? .75 : .55 + .35 * Math.sin(wall * 1.8);
       ring.position.copy(at);
-      ring.scale.setScalar(Math.max(.001, size * (1 + idle * .02 * Math.sin(wall * 1.8))));
-      ring.material.color.set(COLORS[item.sources[0]]).lerp(white, idle);
-      ring.material.opacity = size * (.3 + (breath - .3) * idle);
+      ring.scale.setScalar(Math.max(.001, size));
+      ring.material.color.set(COLORS[item.sources[0]]);
+      ring.material.opacity = size * .3 * (1 - .6 * over);
     }
     if (!isStill) stars.rotation.y = wall * .008;
     drawFlows();

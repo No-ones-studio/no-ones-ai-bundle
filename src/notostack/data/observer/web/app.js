@@ -9,12 +9,13 @@ import { counts } from "./diff.js";
 import { bare, changesOf, fileNode, stepNode, stepsOf } from "./steps.js";
 
 const PROGRAMS = { "claude-code": "Claude", hermes: "Hermes" };
-const STATES = { working: "Working", waiting: "Waiting for a helper", idle: "Your turn", done: "Done", failed: "Failed", stopped: "Stopped" };
+const STATES = { working: "Working", waiting: "Waiting for a helper", idle: "Done, your turn", done: "Done", failed: "Failed", stopped: "Stopped" };
+const TAGS = { working: "Working", waiting: "Waiting", idle: "✓ Done", done: "✓ Done", failed: "✕ Failed", stopped: "■ Stopped" };
 const OVER = ["done", "failed", "stopped"];
 const PAYERS = { claude: "Claude plan", free: "Free models", local: "Local model", mixed: "Free or local", other: "Other" };
 const WELLS = { claude: ["claude"], free: ["free"], local: ["local"], mixed: ["free", "local"], other: ["other"] };
 const QUIET = 900; // seconds without a sign after which an agent does not count as working
-const STAY = { idle: 120, failed: 30, stopped: 15, done: 8 }; // seconds that an agent stays in view after its work
+const STAY = { idle: 30, failed: 30, stopped: 15, done: 8 }; // seconds that an agent stays in view after its work
 const SILENT = 60; // seconds without a step after which the page says how long it has been
 const REPLAY_SECONDS = 60; // how long the replay of any window takes
 const MAX_KIDS = 8, MAX_LANES = 22, MAX_EVENTS = 20_000;
@@ -191,9 +192,9 @@ function look() {
 
 /** The ids of those that stay in view: at work, just finished, chosen, and everyone above them. */
 function present(entries) {
-  const pace = isLive ? 1 : speed() / 4, found = new Set();
+  const found = new Set(), stay = (state) => isLive ? STAY[state] : 2 * speed();
   for (const { agent, now } of entries) {
-    if (agent.id !== chosen?.id && (!now || !now.isBusy && now.state !== "waiting" && at - now.seen > STAY[now.state] * pace)) continue;
+    if (agent.id !== chosen?.id && (!now || !now.isBusy && now.state !== "waiting" && at - now.seen > stay(now.state))) continue;
     for (let one = agent; one && !found.has(one.id); one = parentOf(one)) found.add(one.id);
   }
   return found;
@@ -221,10 +222,10 @@ function cast(entries, here) {
     if (n < MAX_KIDS || kept.has(agent.id)) { count.set(agent.parent, n + 1); there.set(agent.id, entry); }
   }
   return [...there.values()].map(({ agent, now }) => {
-    const lead = isLead(agent), title = titleOf(agent), word = ["idle", "failed", "stopped"].includes(now.state) ? STATES[now.state] : silence(now);
+    const lead = isLead(agent), title = titleOf(agent), word = silence(now);
     return {
       id: agent.id, parent: agent.parent ?? "", tool: agent.tool, isLead: lead, sources: WELLS[agent.source.kind] ?? WELLS.other,
-      state: now.state, isBusy: now.isBusy, name: lead ? PROGRAMS[agent.tool] ?? agent.tool : cut(title, 24),
+      state: now.state, tag: TAGS[now.state], isBusy: now.isBusy, name: lead ? PROGRAMS[agent.tool] ?? agent.tool : cut(title, 24),
       small: lead ? [word, cut(title, 30)].filter(Boolean).join(" · ") : word,
     };
   });
@@ -240,15 +241,17 @@ function drawRows(entries, here) {
   const nodeOf = ({ agent, now, used, wrote, depth }) => {
     let node = rows.get(agent.id);
     if (!node) {
-      node = el("button", { type: "button", className: "row" }, el("i"), el("b", { dir: "auto" }), el("span"));
+      node = el("button", { type: "button", className: "row" }, el("i"), el("b", { dir: "auto" }), el("em", { className: "tag" }), el("span"));
       node.addEventListener("click", () => pick(agent.id));
       rows.set(agent.id, node);
     }
-    const [dot, name, tokens] = node.children, title = titleOf(agent);
+    const [dot, name, tag, tokens] = node.children, title = titleOf(agent);
     dot.dataset.source = agent.source.kind;
     if (name.textContent !== title) name.textContent = title;
     const word = now ? amount(counted({ used, wrote })) : "";
     if (tokens.textContent !== word) tokens.textContent = word;
+    const state = TAGS[now?.state] ?? "";
+    if (tag.textContent !== state) tag.textContent = state;
     node.dataset.depth = Math.min(depth, 3);
     node.dataset.state = now?.state ?? "none";
     node.title = `${PROGRAMS[agent.tool] ?? agent.tool}: ${title}\n${now ? `${STATES[now.state]}, ` : ""}${amount(wrote)} tokens written, ${amount(used)} in all`;
@@ -449,6 +452,9 @@ function drawControls() {
     button.replaceChildren(icon);
   }
   $("to-live").hidden = isLive;
+  $("past").hidden = isLive;
+  const words = isPlaying ? "Replay of the past, not live" : `Paused at ${time(at)}, not live`;
+  if (!isLive && $("past-text").textContent !== words) $("past-text").textContent = words;
 }
 
 // ---- all of it ----
@@ -559,7 +565,7 @@ $("measure").addEventListener("click", () => {
   draw();
 });
 $("finished").addEventListener("click", () => { isPastOpen = !isPastOpen; draw(); });
-$("to-live").addEventListener("click", () => { goLive(); draw(); });
+for (const id of ["to-live", "past-live"]) $(id).addEventListener("click", () => { goLive(); draw(); });
 $("span").addEventListener("change", () => { span = Number($("span").value); goLive(); draw(); });
 $("closer").addEventListener("click", () => { isFollowed = !isFollowed; stage?.follow(isFollowed ? chosen.id : null); draw(); });
 $("work").addEventListener("click", () => openWork(!isOpen));

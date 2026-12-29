@@ -62,7 +62,7 @@ The first call brings the last 24 hours: every agent, and up to 5,000 events. Af
 - **A subagent of Claude Code:** its last answer, or what the conversation that started it hears: the result of the call, or the notice that a background task ended.
 - **A Claude Code window:** its file in `~/.claude/sessions` is gone, or the process named in it.
 
-On the live page an agent leaves the picture and the list 8 seconds after it is done (15 when stopped, 30 when failed, 2 minutes when it is the person's turn). The list keeps it under "Finished". An agent at work that gave no sign for a minute says for how long it has been silent.
+On the live page an agent leaves the picture and the list 8 seconds after it is done (15 when stopped, 30 when failed or when it is the person's turn). The list keeps it under "Finished". An agent at work that gave no sign for a minute says for how long it has been silent.
 
 ## What cannot be seen
 
