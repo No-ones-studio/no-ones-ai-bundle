@@ -17,6 +17,8 @@ Upgrade notes: run `notostack install` once, then restart the gateway and open C
 - **A free model that goes silent in the middle of an answer is cut after 2 minutes**, and the progress line says how long nothing new came.
 - **A stopped run is closed:** it gets an end in its log and leaves no copy behind, at once or at the next `delegate`.
 - The short question that sorts a message or judges a task no longer makes a provider look busy, so the next task goes to the best one.
+- **The live page is live.** Finished agents leave the picture and the list, which keeps them under "Finished". Before, the last one always stayed, and on a page that nobody touched for two minutes the leaving ones stood still. A stopped handover or a closed Claude Code window is shown as stopped at once, and no longer as working for 15 minutes. The page says how old the last step is, and how long an agent at work has been silent.
+- **An open page stays connected when notostack is updated.** Before, it kept the last picture until it was opened again. It also notices a connection that went silent, for example after the computer slept.
 - **New optional add-on `developer-toolkit`**, by [m3hd-i](https://github.com/m3hd-i): seven local MCP servers for project structure, notes, errors and data files, in Claude Code, Codex, OpenCode, VS Code and Hermes (Linux). `notostack addons on developer-toolkit`; off by default, and no saving has been measured.
 
 ## v0.13.1 - 2026-12-27, patch

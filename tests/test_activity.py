@@ -6,6 +6,8 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import closing
@@ -156,6 +158,27 @@ class ClaudeTests(FeedSandbox):
                 reader.take(record, START)
             self.assertEqual(reader.agent.state, "done")
 
+    def test_a_subagent_ends_when_its_starter_hears_so(self):
+        folder = self.main.with_suffix("") / "subagents"
+        self.write(self.main, heard(0, "go"), *(said(1, use("Agent", call, prompt="x"), number=n) for n, call in enumerate(("t1", "t2", "t3"))),
+                   heard(2, [result("started", "t2")], toolUseResult={"status": "async_launched"}),
+                   heard(2, [result("started", "t3")], toolUseResult={"status": "async_launched"}))
+        for call in ("t1", "t2", "t3"):
+            self.write(folder / f"agent-{call}.jsonl", heard(3, "x"), said(4, use("Bash", "b", command="x")))
+            (folder / f"agent-{call}.meta.json").write_text(json.dumps({"toolUseId": call}), encoding="utf-8")
+        states = lambda: {name[-2:]: agent["state"] for name, agent in self.news()[0].items() if "agent-" in name}
+        self.assertEqual(states(), {"t1": "working", "t2": "working", "t3": "working"})
+        ended = "<task-notification>\n<task-id>a</task-id>\n<tool-use-id>{}</tool-use-id>\n<status>{}</status>\n</task-notification>"
+        self.write(self.main, heard(5, [result("found", "t1")], toolUseResult={"status": "completed"}), heard(6, ended.format("t2", "killed")),
+                   {"type": "queue-operation", "timestamp": stamp(6), "content": ended.format("t3", "failed")})
+        self.assertEqual(states(), {"t1": "done", "t2": "stopped", "t3": "failed"})
+        self.write(folder / "agent-t2.jsonl", heard(9, "go on"))
+        self.assertEqual(states(), {"t2": "working"})
+
+    def test_an_odd_line_does_not_stop_the_others(self):
+        self.write(self.main, {"type": "assistant", "message": {"content": [], "usage": {"input_tokens": "x"}, "id": []}}, heard(1, "go"))
+        self.assertEqual(self.news()[1], [("prompt", "", "go")])
+
     def test_who_waits_for_whom(self):
         self.write(self.main, heard(0, "go"), said(1, use("Agent", prompt="x")), said(1, text("Meanwhile."), stop="end_turn"))
         path = self.main.with_suffix("") / "subagents" / "agent-a.jsonl"
@@ -165,6 +188,25 @@ class ClaudeTests(FeedSandbox):
         agents, _ = self.news()
         self.assertEqual((agents["claude-code:s1"]["state"], agents["claude-code:s1"]["ended"]), ("idle", None))
         self.assertEqual((agents["claude-code:s1:agent-a"]["state"], agents["claude-code:s1:agent-a"]["ended"]), ("done", START + 9))
+
+    @unittest.skipIf(os.name == "nt", "the file has to do there")
+    def test_a_conversation_whose_window_was_closed_is_over(self):
+        process = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+        self.addCleanup(process.stdin.close)
+        self.write(self.main, heard(0, "go"))
+        self.write(self.main.with_suffix("") / "subagents" / "agent-a.jsonl", heard(0, "x"))
+        self.write(self.main.with_name("s2.jsonl"), heard(0, "go"), said(1, text("ok"), stop="end_turn"))
+        self.write(self.main.with_name("s3.jsonl"), heard(0, "go"))
+        for name in ("s1", "s2"):
+            self.write(self.claude / "sessions" / f"{name}.json", {"pid": process.pid, "sessionId": name, "status": "busy"})
+        self.write(self.claude / "sessions" / "odd.json", [])
+        states = lambda: {name[12:]: agent["state"] for name, agent in self.news()[0].items()}
+        self.assertEqual(states(), {"s1": "working", "s1:agent-a": "working", "s2": "idle", "s3": "working"})
+        self.now += activity.QUIET_SECONDS + 1
+        self.assertEqual(states(), {"s1:agent-a": "idle", "s3": "idle"})
+        process.kill()
+        process.wait()
+        self.assertEqual(states(), {"s1": "stopped", "s1:agent-a": "stopped", "s2": "done"})
 
     def test_the_plan_pays_unless_there_is_a_key(self):
         self.write(self.main, heard(0, "go"))
@@ -344,10 +386,45 @@ class RunTests(FeedSandbox):
         (self.home / "runs").write_bytes(b"")
         self.log().end(False, "x")
 
+    def test_a_killed_task_is_shown_as_stopped(self):
+        code = ("import os, signal, sys; from pathlib import Path; from notostack.activity import *; "
+                "log = RunLog(Path(sys.argv[1]), '1-k', Agent('handover:1-k', 'hermes', 'handover', started=1.0), lambda: float(sys.argv[2])); "
+                "log.note('prompt', 'x'); print('ready', flush=True); sys.stdin.read()")
+        source = str(Path(activity.__file__).parents[1])
+        process = subprocess.Popen([sys.executable, "-c", code, str(self.home), str(self.now)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   env={**os.environ, "PYTHONPATH": source})
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.stdin.close)
+        process.stdout.readline()
+        path = self.home / "runs" / "1-k.jsonl"
+        self.assertEqual((self.news()[0]["handover:1-k"]["state"], activity.is_running(path)), ("working", True))
+        process.kill()
+        process.wait()
+        agent = self.news()[0]["handover:1-k"]
+        self.assertEqual((agent["state"], agent["ended"], activity.is_running(path)), ("stopped", self.now, False))
+        self.assertEqual([event["type"] for event in self.feed.since(0)["events"]], ["prompt"])
+
+    def test_a_task_that_was_stopped_is_not_a_failure(self):
+        log = self.log()
+        log.note("prompt", "x")
+        log.end(False, activity.STOPPED_NOTE)
+        self.assertEqual(self.news()[0]["handover:1-a"]["state"], "stopped")
+
+    def test_a_log_without_a_lock_goes_by_its_last_sign(self):
+        self.write(self.home / "runs" / "2.jsonl", {"agent": {"id": "h", "tool": "x", "kind": "handover", "updated": START}})
+        self.assertEqual(self.news()[0]["h"]["state"], "working")
+
+    def test_half_an_emoji_does_not_stop_the_task(self):
+        log = self.log()
+        log.note("text", "a\ud83d")
+        self.assertEqual(self.news()[1], [("text", "", "a\ud83d")])
+
     def test_old_logs_are_removed_and_new_ones_are_private(self):
         self.write(self.home / "runs" / "0-old.jsonl", {})
         self.now += activity.RUN_KEEP_SECONDS + 1
-        self.log().note("prompt", "x")
+        log = self.log()
+        log.note("prompt", "x")
+        log.end(True)
         self.assertEqual([path.name for path in (self.home / "runs").iterdir()], ["1-a.jsonl"])
         if os.name != "nt":
             self.assertEqual((self.home / "runs" / "1-a.jsonl").stat().st_mode & 0o777, 0o600)

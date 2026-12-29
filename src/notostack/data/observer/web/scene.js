@@ -336,7 +336,7 @@ export function createScene(canvas, labels, onPick) {
       points.rotation.y = wall * (item.tool === "claude-code" ? .12 : .35);
       shine.position.copy(at);
       shine.scale.setScalar(Math.max(.001, r * 4.2 * size));
-      shine.material.opacity = (.12 + .38 * busy) * (item.state === "done" || item.state === "failed" ? .5 : 1);
+      shine.material.opacity = (.12 + .38 * busy) * (["done", "failed", "stopped"].includes(item.state) ? .5 : 1);
       if (!ring) continue;
       // The ring calls the person when it is their move: white, and slowly breathing.
       const breath = isStill ? .75 : .55 + .35 * Math.sin(wall * 1.8);
@@ -413,5 +413,7 @@ export function createScene(canvas, labels, onPick) {
     /** How many pixels the panels cover on each side; the agents stay between them. */
     cover(sides) { if (Object.keys(sides).some((side) => sides[side] !== covered[side])) { covered = sides; resize(); } },
     get isTall() { return isTall; },
+    /** Whether an agent is still coming or leaving, so that the picture must not stand still yet. */
+    get isSettling() { return [...bodies.values()].some((body) => body.isLeaving || body.size < .98); },
   };
 }

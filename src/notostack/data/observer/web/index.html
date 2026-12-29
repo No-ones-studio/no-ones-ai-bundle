@@ -32,9 +32,13 @@
     <p id="empty-text"></p>
     <a class="link" id="empty-all" href="#live">Show all projects</a>
   </section>
+  <p id="rest" hidden>Nobody is working now. An agent shows up here as soon as it starts.</p>
   <section class="panel" id="tree" aria-label="Agents">
     <h2>Agents</h2>
-    <div id="rows"></div>
+    <div id="rows">
+      <p id="nobody">Nobody is working now.</p>
+      <button type="button" id="finished" aria-expanded="false" hidden>Finished <span id="finished-count"></span></button>
+    </div>
     <div class="paid">
       <h2>Not from Claude <button type="button" id="measure"><span>All</span><span>Written</span></button></h2>
       <strong id="share"></strong>
@@ -67,7 +71,7 @@
       <input id="scrub" type="range" min="0" max="1000" step="1" value="1000" aria-label="Point in time">
     </div>
     <div id="caption">
-      <p><b id="clock"></b> <span id="now" dir="auto"></span></p>
+      <p><b id="clock"></b> <span id="ago"></span> <span id="now" dir="auto"></span></p>
       <div id="tools">
         <button type="button" id="to-live">Back to now</button>
         <label id="span-label">Show <select id="span">

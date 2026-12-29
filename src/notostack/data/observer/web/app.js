@@ -9,10 +9,13 @@ import { counts } from "./diff.js";
 import { bare, changesOf, fileNode, stepNode, stepsOf } from "./steps.js";
 
 const PROGRAMS = { "claude-code": "Claude", hermes: "Hermes" };
-const STATES = { working: "Working", waiting: "Waiting for a helper", idle: "Your turn", done: "Done", failed: "Failed" };
+const STATES = { working: "Working", waiting: "Waiting for a helper", idle: "Your turn", done: "Done", failed: "Failed", stopped: "Stopped" };
+const OVER = ["done", "failed", "stopped"];
 const PAYERS = { claude: "Claude plan", free: "Free models", local: "Local model", mixed: "Free or local", other: "Other" };
 const WELLS = { claude: ["claude"], free: ["free"], local: ["local"], mixed: ["free", "local"], other: ["other"] };
 const QUIET = 900; // seconds without a sign after which an agent does not count as working
+const STAY = { idle: 120, failed: 30, stopped: 15, done: 8 }; // seconds that an agent stays in view after its work
+const SILENT = 60; // seconds without a step after which the page says how long it has been
 const REPLAY_SECONDS = 60; // how long the replay of any window takes
 const MAX_KIDS = 8, MAX_LANES = 22, MAX_EVENTS = 20_000;
 
@@ -84,6 +87,7 @@ class Book {
 
 const book = new Book();
 let hasNews = false;
+let heardAt = 0; // when the server was last heard
 
 // ---- time ----
 
@@ -169,7 +173,7 @@ function look() {
   }
   if (!isLive) for (const { agent, now } of here.values()) {
     const parent = now?.isBusy && here.get(agent.parent);
-    if (!parent?.now || ["done", "failed"].includes(parent.now.state)) continue;
+    if (!parent?.now || OVER.includes(parent.now.state)) continue;
     const step = book.steps.get(parent.agent.id)?.[parent.now.i];
     if (!parent.now.isBusy || step?.type === "tool") Object.assign(parent.now, { state: "waiting", isBusy: false });
   }
@@ -185,27 +189,39 @@ function look() {
   return ordered;
 }
 
-/** Who stands in the 3D view: the leads at work or lately so, and their helpers while they work. */
-function cast(entries) {
-  const linger = isLive ? 600 : span / 6, kidLinger = isLive ? 6 : speed() * 2;
-  const isOver = ({ state }) => state === "done" || state === "failed";
-  const leads = entries.filter(({ agent, now }) => now && isLead(agent));
-  const kept = new Set(); // the chosen one, and those that started it, stay in view
+/** The ids of those that stay in view: at work, just finished, chosen, and everyone above them. */
+function present(entries) {
+  const pace = isLive ? 1 : speed() / 4, found = new Set();
+  for (const { agent, now } of entries) {
+    if (agent.id !== chosen?.id && (!now || !now.isBusy && now.state !== "waiting" && at - now.seen > STAY[now.state] * pace)) continue;
+    for (let one = agent; one && !found.has(one.id); one = parentOf(one)) found.add(one.id);
+  }
+  return found;
+}
+
+/** How long an agent at work has been silent, in words; "" when it was heard just now. */
+function silence(now) {
+  const quiet = isLive && now?.isBusy ? at - now.seen : 0;
+  return quiet < SILENT ? "" : `silent for ${Math.floor(quiet / 60)} min`;
+}
+
+/** Who stands in the 3D view, of those that stay in view. */
+function cast(entries, here) {
+  const leads = entries.filter(({ agent, now }) => now && isLead(agent) && here.has(agent.id));
+  const kept = new Set();
   for (let agent = book.agents.get(chosen?.id); agent && !kept.has(agent.id); agent = parentOf(agent)) kept.add(agent.id);
   const weight = ({ agent, now }) => (kept.has(agent.id) ? 3e12 : now.isBusy ? 2e12 : now.state === "waiting" ? 1e12 : 0) + now.seen;
-  const recent = leads.filter(({ agent, now }) => now.isBusy || now.state === "waiting" || kept.has(agent.id) || at - now.seen < (isOver(now) ? linger / 5 : linger));
   const most = stage?.isTall ? 3 : 6;
-  const picked = (recent.length ? recent : [...leads].sort((a, b) => b.now.seen - a.now.seen).slice(0, 1))
-    .sort((a, b) => weight(b) - weight(a)).slice(0, most).sort((a, b) => a.agent.started - b.agent.started);
+  const picked = leads.sort((a, b) => weight(b) - weight(a)).slice(0, most).sort((a, b) => a.agent.started - b.agent.started);
   const there = new Map(picked.map((entry) => [entry.agent.id, entry])), count = new Map();
   for (const entry of entries) { // parents come before their helpers
     const { agent, now } = entry;
-    if (!now || isLead(agent) || !there.has(agent.parent) || (isOver(now) && !kept.has(agent.id) && at - agent.ended > kidLinger)) continue;
+    if (!now || isLead(agent) || !there.has(agent.parent) || !here.has(agent.id)) continue;
     const n = count.get(agent.parent) ?? 0;
     if (n < MAX_KIDS || kept.has(agent.id)) { count.set(agent.parent, n + 1); there.set(agent.id, entry); }
   }
   return [...there.values()].map(({ agent, now }) => {
-    const lead = isLead(agent), title = titleOf(agent), word = ["idle", "failed"].includes(now.state) ? STATES[now.state] : "";
+    const lead = isLead(agent), title = titleOf(agent), word = ["idle", "failed", "stopped"].includes(now.state) ? STATES[now.state] : silence(now);
     return {
       id: agent.id, parent: agent.parent ?? "", tool: agent.tool, isLead: lead, sources: WELLS[agent.source.kind] ?? WELLS.other,
       state: now.state, isBusy: now.isBusy, name: lead ? PROGRAMS[agent.tool] ?? agent.tool : cut(title, 24),
@@ -218,8 +234,10 @@ function cast(entries) {
 
 const rows = new Map();
 
-function drawRows(entries) {
-  const nodes = entries.map(({ agent, now, used, wrote, depth }) => {
+let isPastOpen = false; // the list shows the finished agents too
+
+function drawRows(entries, here) {
+  const nodeOf = ({ agent, now, used, wrote, depth }) => {
     let node = rows.get(agent.id);
     if (!node) {
       node = el("button", { type: "button", className: "row" }, el("i"), el("b", { dir: "auto" }), el("span"));
@@ -233,11 +251,16 @@ function drawRows(entries) {
     if (tokens.textContent !== word) tokens.textContent = word;
     node.dataset.depth = Math.min(depth, 3);
     node.dataset.state = now?.state ?? "none";
-    node.title = `${PROGRAMS[agent.tool] ?? agent.tool}: ${title}\n${amount(wrote)} tokens written, ${amount(used)} in all`;
+    node.title = `${PROGRAMS[agent.tool] ?? agent.tool}: ${title}\n${now ? `${STATES[now.state]}, ` : ""}${amount(wrote)} tokens written, ${amount(used)} in all`;
     node.setAttribute("aria-current", agent.id === chosen?.id);
     return node;
-  });
-  fill($("rows"), nodes);
+  };
+  const gone = entries.filter(({ agent }) => !here.has(agent.id));
+  $("finished").hidden = !gone.length;
+  $("finished").setAttribute("aria-expanded", isPastOpen);
+  if ($("finished-count").textContent !== String(gone.length)) $("finished-count").textContent = gone.length;
+  $("nobody").hidden = entries.length > gone.length;
+  fill($("rows"), [$("nobody"), ...entries.filter(({ agent }) => here.has(agent.id)).map(nodeOf), $("finished"), ...(isPastOpen ? gone.map(nodeOf) : [])]);
   for (const id of rows.keys()) if (!book.agents.has(id)) rows.delete(id);
 }
 
@@ -329,7 +352,7 @@ function drawInfo(entries) {
   $("closer").textContent = isFollowed ? "Show everyone" : "Move closer";
   $("work").textContent = isOpen ? "Close" : "Details";
   $("work").setAttribute("aria-expanded", isOpen);
-  const facts = [["State", now ? STATES[now.state] : "Not started"], ["Paid by", PAYERS[source.kind] ?? source.kind], ["Model", source.model || agent.model || "not known yet"],
+  const facts = [["State", now ? [STATES[now.state], silence(now)].filter(Boolean).join(", ") : "Not started"], ["Paid by", PAYERS[source.kind] ?? source.kind], ["Model", source.model || agent.model || "not known yet"],
     ["Tokens", `${amount(now?.wrote ?? 0)} written, ${amount(now?.tokens ?? 0)} in all`], ["Folder", isOpen ? agent.folder : lastPart(agent.folder)]].filter(([, value]) => value);
   const key = JSON.stringify(facts);
   if ($("facts").dataset.key !== key) {
@@ -392,12 +415,14 @@ function drawTime(entries) {
   $("head").style.left = `${share * 100}%`;
   if (document.activeElement !== $("scrub") || isLive || isPlaying) $("scrub").value = share * 1000;
   $("scrub").setAttribute("aria-valuetext", isLive ? "Now" : time(at));
-  $("clock").textContent = isLive ? "Now" : time(at);
+  $("clock").textContent = !isLive ? time(at) : heardAt && performance.now() - heardAt < 15_000 ? "Live" : "Not connected";
   let newest = null;
   for (const { agent, now } of entries) {
     const step = book.steps.get(agent.id)?.[now?.i ?? -1];
     if (step && step.type !== "return" && (!newest || step.time > newest.step.time)) newest = { agent, step };
   }
+  const ago = newest && isLive ? Math.max(0, Math.floor(seconds() - newest.step.time)) : 0;
+  $("ago").textContent = !newest || !isLive ? "" : ago < 5 ? "just now" : ago < 60 ? `${ago} s ago` : ago < 3600 ? `${Math.floor(ago / 60)} min ago` : `${Math.floor(ago / 3600)} h ago`;
   $("now").textContent = newest ? `${PROGRAMS[newest.agent.tool] ?? newest.agent.tool}: ${bare(tell(newest.step))}` : "";
 }
 
@@ -450,9 +475,9 @@ function covered() {
 
 function draw() {
   const entries = look();
-  const items = cast(entries);
+  const here = present(entries), items = cast(entries, here);
   drawProjects();
-  drawRows(entries);
+  drawRows(entries, here);
   const paid = drawShare(entries);
   drawInfo(entries);
   drawTime(entries);
@@ -461,6 +486,7 @@ function draw() {
   const kinds = ["claude", "free", "local", ...(items.some((item) => item.sources[0] === "other") ? ["other"] : [])];
   stage?.show(items, kinds.map((kind) => ({ kind, name: PAYERS[kind], small: `${amount(paid[kind] ?? 0)} ${isWritten ? "written" : "tokens"}` })), chosen?.id);
   $("empty").hidden = !hasNews || [...book.agents.values()].some(isShown);
+  $("rest").hidden = !hasNews || !$("empty").hidden || items.length > 0;
   return items.some((item) => item.isBusy);
 }
 
@@ -472,8 +498,8 @@ function loop(now) {
   requestAnimationFrame(loop);
   if ($("stage").hidden) { then = now; return; }
   const isMoving = isLive ? isBusy : isPlaying;
-  if (!isMoving && now - touched > REST) { // leave the graphics card alone
-    if (now - drawn > 1000) { drawn = now; isBusy = draw(); }
+  if (!isMoving && !stage?.isSettling && now - touched > REST) { // leave the graphics card alone
+    if (now - drawn > 1000) { drawn = now; tick(0); isBusy = draw(); }
     then = now;
     return;
   }
@@ -532,6 +558,7 @@ $("measure").addEventListener("click", () => {
   try { localStorage.setItem("count", isWritten ? "written" : "all"); } catch { /* it lasts until the page closes */ }
   draw();
 });
+$("finished").addEventListener("click", () => { isPastOpen = !isPastOpen; draw(); });
 $("to-live").addEventListener("click", () => { goLive(); draw(); });
 $("span").addEventListener("change", () => { span = Number($("span").value); goLive(); draw(); });
 $("closer").addEventListener("click", () => { isFollowed = !isFollowed; stage?.follow(isFollowed ? chosen.id : null); draw(); });
@@ -554,7 +581,7 @@ addEventListener("keydown", (event) => {
 $("scene").addEventListener("pointerup", () => { if (document.body.classList.contains("clean")) clean(false); });
 addEventListener("hashchange", open);
 
-const trouble = (text) => { $("problem").textContent = text; };
+const trouble = (text) => { $("problem").textContent = text; if (text) heardAt = 0; };
 try {
   stage = createScene($("scene"), $("labels"), pick);
 } catch {
@@ -574,7 +601,9 @@ try {
       draw();
       for (const event of events) if (event.to && seconds() - event.time < 30) stage?.send(event.agent, event.to);
     }
-  }, trouble);
+  }, trouble, () => { heardAt = performance.now(); }, function renew() {
+    if ($("bar").hidden) location.reload(); else setTimeout(renew, 1000); // settings that are not saved yet stay
+  });
 } catch (error) {
   trouble(error.message);
 }

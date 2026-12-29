@@ -10,9 +10,9 @@ await signIn();
 follow(({ agents, events }) => { /* agents: a Map of all by id; events: only the new ones, oldest first */ });
 ```
 
-The first call brings the last 24 hours: every agent, and up to 5,000 events. After that there is one call about every half second in which something happened. `follow` connects again by itself. Sort events by `time` for a replay: something can become known late.
+The first call brings the last 24 hours: every agent, and up to 5,000 events. After that a call comes within about a quarter of a second of each change in the logs. `follow` connects again by itself, also when the connection went silent: without news the server sends an empty line every 5 seconds. When another server took over, for example after an update, the page keeps its key for a day and loads itself again. Sort events by `time` for a replay: something can become known late.
 
-`GET /api/live?since=NUMBER` gives the same as lines of JSON: `{"number", "agents", "gone", "events"}`. `agents` holds those that changed, whole. `gone` holds ids to remove.
+`GET /api/live?since=NUMBER` gives the same as lines of JSON: `{"number", "agents", "gone", "events", "server"}`. `agents` holds those that changed, whole. `gone` holds ids to remove. `server` is another word for each server; numbers of one mean nothing to another.
 
 `app.js` holds the views, the panels and the timeline, `scene.js` the 3D view, `steps.js` the details of a step, `diff.js` changed files as git shows them, `settings.js` the settings, `setup.js` API keys, projects and add-ons. The page loads nothing from other servers: Three.js and the fonts are beside it.
 
@@ -27,8 +27,8 @@ The first call brings the last 24 hours: every agent, and up to 5,000 events. Af
 | `folder`, `model` | where it works, and on which model |
 | `project` | the git repository around `folder` (for a worktree, the repository it belongs to), else `folder` |
 | `source` | who pays: `{"kind", "provider", "model"}`, see below |
-| `state` | `working`, `waiting` (for an agent it started), `idle` (finished its turn), `done`, `failed` |
-| `started`, `updated`, `ended` | seconds since 1970; `ended` is null until `done` or `failed` |
+| `state` | `working`, `waiting` (for an agent it started), `idle` (finished its turn), `done`, `failed`, `stopped` (ended from outside, without a result) |
+| `started`, `updated`, `ended` | seconds since 1970; `ended` is null until `done`, `failed` or `stopped` |
 | `now` | the last thing it did, one line |
 | `tokens` | `input`, `output`, `cache_read`, `cache_write` so far |
 
@@ -56,11 +56,20 @@ The first call brings the last 24 hours: every agent, and up to 5,000 events. Af
 - **Hermes:** its database `state.db`, opened read-only, also those of its profiles.
 - **`notostack delegate`:** logs in `<home>/runs`, since neither agent keeps one of these runs. They hold each text, tool call and result up to 20,000 characters, are readable by you only, and are removed by the next `delegate` after 7 days.
 
+## How the page knows that an agent has ended
+
+- **`notostack delegate`:** the log's `end` line. The process also holds a lock on `<home>/runs/NAME.lock`, which the system frees when it is killed, so a log without its end and without the lock is `stopped`.
+- **A subagent of Claude Code:** its last answer, or what the conversation that started it hears: the result of the call, or the notice that a background task ended.
+- **A Claude Code window:** its file in `~/.claude/sessions` is gone, or the process named in it.
+
+On the live page an agent leaves the picture and the list 8 seconds after it is done (15 when stopped, 30 when failed, 2 minutes when it is the person's turn). The list keeps it under "Finished". An agent at work that gave no sign for a minute says for how long it has been silent.
+
 ## What cannot be seen
 
 - That Claude Code waits for a permission. The agent stays `working`.
 - Which model answered behind `mixed`, for a session of Hermes. For a handed-over task it is known at the end.
 - For Hermes, the tokens at a past moment: it keeps only the total, so events from before the observer started carry today's total.
-- An agent that was killed. It counts as `working` until it was quiet for 15 minutes.
+- That Hermes itself, or a Claude Code window closed while no page server ran, was killed. Such an agent counts as `working` until it was quiet for 15 minutes.
+- A thought of Claude Code before it is finished: the transcript gets it as a whole, some lines up to 15 seconds late.
 - A handover's parent when a subagent of Claude Code made it: it is shown under the main conversation.
 - Codex. It is not read yet.

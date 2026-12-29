@@ -78,6 +78,36 @@ def file_lock(
         os.close(fd)
 
 
+def hold_lock(path: Path) -> int | None:
+    """Lock a file until `release_lock`, or until this process ends in whatever way. None when another one has it."""
+    make_private_dir(path.parent)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, LOCK_FILE_MODE)
+    if _try_lock(fd):
+        return fd
+    os.close(fd)
+    return None
+
+
+def release_lock(fd: int) -> None:
+    try:
+        _unlock(fd)
+    finally:
+        os.close(fd)
+
+
+def is_locked(path: Path) -> bool | None:
+    """Whether a process holds the lock now; None when there is no such file."""
+    try:
+        fd = os.open(path, os.O_RDWR)
+    except OSError:
+        return None
+    if not _try_lock(fd):
+        os.close(fd)
+        return True
+    release_lock(fd)
+    return False
+
+
 def replace_with_retry(
     source: str,
     target: Path,

@@ -24,27 +24,34 @@ from typing import Any
 from notostack.agent_models import PROVIDER
 from notostack.agents import CLAUDE_CODE, HERMES
 from notostack.catalog import LOCAL_TIER, CatalogError, load_models
-from notostack.fileio import make_private_dir
+from notostack.fileio import hold_lock, is_locked, release_lock
 from notostack.free_tier import main_repository
 from notostack.gateway import AUTO_MODEL, HELPER_MODEL, OWN_MODELS, ROTATING_MODEL
 from notostack.gateway import TOOL as GATEWAY
 from notostack.transcripts import META_SUFFIX, SUBAGENT_DIRNAME, model_name, parse_timestamp, transcript_paths, usage_counts
 
 RUNS_DIRNAME = "runs"
+LOCK_SUFFIX = ".lock"
 RUN_KEEP_SECONDS = 7 * 86_400
 RECENT_SECONDS = 86_400  # what the page shows
 QUIET_SECONDS = 900  # an agent that wrote nothing for this long is not called working any more
-SEARCH_SECONDS = 2.0  # between two looks for new files
-POLL_SECONDS = 0.5
+SEARCH_SECONDS = 1.0  # between two looks for new files
+POLL_SECONDS = 0.25
+SESSIONS_DIRNAME = "sessions"  # one file for each Claude Code process that runs
+BUSY = "busy"
+STOPPED_NOTE = "it was stopped"  # how `delegate` ends the log of a task that someone stopped
 MAX_EVENTS = 5000
+ODD = (TypeError, ValueError, AttributeError, KeyError, IndexError)  # what a log of an unknown form can raise
 MAX_TEXT = 300
 MAX_TITLE = 120
 MAX_FULL = 20_000  # characters of one text that the page can open
 
 SESSION, SUBAGENT, HANDOVER = "session", "subagent", "handover"
 # WAITING: for an agent it started. IDLE: it finished its turn, and the next one is the person's.
+# STOPPED: its process or its turn was ended from outside, so it never told a result.
 HAND_BACK = "SubagentHandback"  # the last thing a subagent of newer Claude Code versions does
-WORKING, WAITING, IDLE, DONE, FAILED = "working", "waiting", "idle", "done", "failed"
+WORKING, WAITING, IDLE, DONE, FAILED, STOPPED = "working", "waiting", "idle", "done", "failed", "stopped"
+OVER = (DONE, FAILED, STOPPED)
 PROMPT, TEXT, TOOL, RESULT, END = "prompt", "text", "tool", "result", "end"
 HANDOFF, RETURN = "handoff", "return"  # one agent started another, and that one ended
 # Who pays for the tokens. MIXED: a gateway model that picks free or local ones by itself; the logs do not say which.
@@ -52,8 +59,12 @@ CLAUDE_PLAN, FREE, LOCAL, MIXED, OTHER = "claude", "free", "local", "mixed", "ot
 API_KEY = "api-key"
 
 SPAWN_TOOLS = ("Agent", "Task")
+LAUNCHED = ("async_launched", "remote_launched", "teammate_spawned")  # the subagent goes on after the call has answered
 PATCHED_FILE = re.compile(r"^\*\*\* (?:Update|Add|Delete) File: (.+)$", re.MULTILINE)
 INTERRUPTED = "[Request interrupted"
+NOTIFICATION = b"<task-notification>"  # Claude Code tells a conversation that something it started in the background ended
+NOTIFIED = re.compile(r"<tool-use-id>([^<]+)</tool-use-id>.*?<status>([^<]+)</status>", re.DOTALL)
+NOTIFIED_STATES = {"completed": DONE, "failed": FAILED, "killed": STOPPED, "stopped": STOPPED}
 # The argument that says best what a tool call is about, for both agents' tools.
 TELLING = ("file_path", "path", "command", "pattern", "query", "url", "goal", "description", "skill", "name", "prompt")
 HERMES_FAILED = ("error", "agent_error", "content_filter")
@@ -164,6 +175,15 @@ def _plain(content: Any) -> str:
     return " ".join(str(part.get("text") or "") for part in parts if isinstance(part, dict) and part.get("type") == "text")
 
 
+def _texts(record: Mapping[str, Any]) -> Iterable[str]:
+    """The texts of a line that Claude Code itself adds to a conversation, and not those that a tool answered."""
+    message, attached = record.get("message"), record.get("attachment")
+    if isinstance(message, dict):
+        yield _plain(message.get("content"))
+    for part in (record.get("content"), *(attached.values() if isinstance(attached, dict) else ())):
+        yield _plain(part)
+
+
 def _note(agent: Agent, event: Event) -> Event:
     """Bring the agent up to date with something it did."""
     agent.started = agent.started or event.time
@@ -184,12 +204,14 @@ class ClaudeReader:
     def __init__(self, agent: Agent) -> None:
         self.agent = agent
         self.spawned: set[str] = set()  # ids of the tool calls that started subagents
+        self.returned: dict[str, tuple[float, str]] = {}  # such a call -> when its subagent ended, and how
         self._tools: dict[str, str] = {}
         self._usage: dict[Any, tuple[int, int, int, int]] = {}
         self._is_named = False
 
     def take(self, record: Mapping[str, Any], now: float) -> list[Event]:
         kind = record.get("type")
+        self._hear(record, now)
         if kind in ("ai-title", "custom-title"):
             title = record.get("customTitle") or record.get("aiTitle")
             if title and (kind == "custom-title" or not self._is_named):
@@ -210,6 +232,14 @@ class ClaudeReader:
             return self._user(record, content, blocks, moment)
         return self._assistant(record, message, blocks, moment)
 
+    def _hear(self, record: Mapping[str, Any], now: float) -> None:
+        """A background subagent ended. The kind of line that says so differs, the words in it do not."""
+        words = next((text for text in _texts(record) if NOTIFICATION.decode() in text), "")
+        for call, status in NOTIFIED.findall(words):
+            if call in self.spawned and status in NOTIFIED_STATES:
+                moment = parse_timestamp(record.get("timestamp"))
+                self.returned[call] = (now if moment is None else moment, NOTIFIED_STATES[status])
+
     def _user(self, record: Mapping[str, Any], content: Any, blocks: list[dict[str, Any]], moment: float) -> list[Event]:
         found = []
         change, added, removed = _claude_change(record)
@@ -217,6 +247,9 @@ class ClaudeReader:
             if block.get("type") == "tool_result":
                 call, text = str(block.get("tool_use_id")), _plain(block.get("content"))
                 is_over = self._tools.get(call) == HAND_BACK
+                launched = record.get("toolUseResult")
+                if call in self.spawned and not (isinstance(launched, dict) and launched.get("status") in LAUNCHED):
+                    self.returned[call] = (moment, STOPPED if block.get("is_error") is True else DONE)
                 found.append(_note(self.agent, Event(moment, self.agent.id, RESULT, self._tools.pop(call, ""), short(text),
                                                      block.get("is_error") is not True, call=call, added=added, removed=removed,
                                                      full=clip({"output": text, **change} if change else text))))
@@ -304,7 +337,10 @@ class HermesReader:
         found: list[Event] = []
         for row in rows:
             if row["session_id"] in self.agents and row["active"] != 0 and not row["_compressed_summary"]:
-                found += self._message(row)
+                try:
+                    found += self._message(row)
+                except ODD:
+                    continue
         for session in sessions:
             if session["id"] in self.agents:
                 self._state(session)
@@ -393,10 +429,12 @@ class RunLog:
         self.agent, self._clock, self._path = agent, clock, home / RUNS_DIRNAME / f"{name}.jsonl"
         self._lock, self._last = threading.Lock(), {}
         self._helpers: dict[str, Agent] = {}  # the subagents that the agent itself started
+        self._held: int | None = None
         try:
-            make_private_dir(self._path.parent)
+            self._held = hold_lock(self._path.with_suffix(LOCK_SUFFIX))
             for old in self._path.parent.glob("*.jsonl"):
                 if clock() - old.stat().st_mtime > RUN_KEEP_SECONDS:
+                    old.with_suffix(LOCK_SUFFIX).unlink(missing_ok=True)
                     old.unlink()
         except OSError:
             pass
@@ -404,8 +442,8 @@ class RunLog:
     def add(self, *events: Event) -> None:
         with self._lock:
             states = [asdict(agent) for agent in (self.agent, *self._helpers.values())]
-            lines = [json.dumps({"agent": state}, ensure_ascii=False) for state in states if state != self._last.get(state["id"])]
-            lines += [json.dumps({"event": asdict(event)}, ensure_ascii=False) for event in events]
+            lines = [json.dumps({"agent": state}) for state in states if state != self._last.get(state["id"])]
+            lines += [json.dumps({"event": asdict(event)}) for event in events]
             self._last = {state["id"]: state for state in states}
             try:
                 with open(self._path, "a", encoding="utf-8", newline="\n",
@@ -467,6 +505,48 @@ class RunLog:
         for agent in self._helpers.values():  # they end with it
             agent.state = DONE if agent.state in (DONE, IDLE) else FAILED
         self.add(event)
+        if self._held is not None:
+            try:
+                release_lock(self._held)
+                self._path.with_suffix(LOCK_SUFFIX).unlink(missing_ok=True)
+            except OSError:
+                pass
+            self._held = None
+
+
+def _is_alive(pid: Any, started: Any) -> bool:
+    """Whether the process that wrote a file still runs. On Windows the file itself has to do: asking there would end the process."""
+    if os.name == "nt" or not isinstance(pid, int) or pid <= 0:
+        return os.name == "nt"
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except (OSError, OverflowError):
+        return False
+    try:
+        now = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace").rpartition(")")[2].split()[19]
+    except (OSError, IndexError):
+        return True
+    return not str(started).isdigit() or str(started) == now  # else another program has the number now
+
+
+def open_sessions(claude: Path) -> dict[str, str]:
+    """The conversations that a Claude Code process has open, with what it says of them: busy, idle or nothing."""
+    found = {}
+    for path in (claude / SESSIONS_DIRNAME).glob("*.json"):
+        try:
+            data = _loads(path.read_text(encoding="utf-8"), dict)
+        except (OSError, ValueError):
+            continue
+        if isinstance(data.get("sessionId"), str) and _is_alive(data.get("pid"), data.get("procStart")):
+            found[data["sessionId"]] = str(data.get("status") or "")
+    return found
+
+
+def is_running(log: Path) -> bool | None:
+    """Whether the process of a handed-over task still lives; None when its log does not tell, or when it ended by itself."""
+    return is_locked(log.with_suffix(LOCK_SUFFIX))
 
 
 @dataclass
@@ -505,7 +585,11 @@ class Feed:
         self._claudes: dict[Path, tuple[_Tail, ClaudeReader]] = {}
         self._parents: dict[Path, tuple[str, str]] = {}  # subagent file -> its session and the call that started it
         self._runs: dict[Path, tuple[_Tail, dict[str, Agent]]] = {}
+        self._killed: set[Path] = set()  # runs whose process is gone
+        self._ran: set[Path] = set()  # runs that were seen alive
         self._databases: dict[Path, HermesReader] = {}
+        self._open: dict[str, str] = {}
+        self._were_open: set[str] = set()
         self._handed: dict[str, bool] = {}  # started agents already told about -> whether their return was told too
         self._sources: dict[str, dict[str, str]] = {}
         self._searched = self._polled = float("-inf")
@@ -553,7 +637,7 @@ class Feed:
             state["source"], state["project"] = self._source(agent), project_of(agent.folder)
             is_waiting = name in busy and (states[name] == IDLE or states[name] == WORKING and agent.last == TOOL)
             state["state"] = WAITING if is_waiting else states[name]
-            state["ended"] = agent.updated if states[name] in (DONE, FAILED) else None
+            state["ended"] = agent.updated if states[name] in OVER else None
             if name not in self._sent or self._sent[name][1] != state:
                 self._number += 1
                 self._sent[name] = (self._number, state)
@@ -563,8 +647,13 @@ class Feed:
             self._gone[name] = self._number
             del self._sent[name]
 
-    @staticmethod
-    def _state(agent: Agent, now: float) -> str:
+    def _state(self, agent: Agent, now: float) -> str:
+        if agent.tool == CLAUDE_CODE and agent.kind != HANDOVER:
+            session = agent.id.split(":")[1]
+            if session in self._were_open and session not in self._open:  # its window was closed
+                return {WORKING: STOPPED, IDLE: DONE}.get(agent.state, agent.state)
+            if agent.kind == SESSION and agent.state == WORKING and self._open.get(session) == BUSY:
+                return WORKING  # however long one step takes
         return IDLE if agent.state == WORKING and now - agent.updated > QUIET_SECONDS else agent.state
 
     def _source(self, agent: Agent) -> dict[str, str]:
@@ -594,7 +683,7 @@ class Feed:
     def _handoffs(self, agents: Mapping[str, Agent], states: Mapping[str, str]) -> Iterable[Event]:
         unnamed = {reader.agent.id for path, (_, reader) in self._claudes.items() if self._parents.get(path, ("", "x"))[1] == ""}
         for name, agent in agents.items():
-            is_over = states[name] in (DONE, FAILED)
+            is_over = states[name] in OVER
             if agent.parent is None or (name in unnamed and not is_over):  # its parent can still change
                 continue
             if name not in self._handed:
@@ -607,16 +696,31 @@ class Feed:
 
     def _agents(self) -> Iterable[Agent]:
         owners = {call: reader.agent.id for _, reader in self._claudes.values() for call in reader.spawned}
+        returned = {call: end for _, reader in self._claudes.values() for call, end in reader.returned.items()}
         for path, (_, reader) in self._claudes.items():
             if path in self._parents:
                 session, call = self._parents[path]
                 reader.agent.parent = owners.get(call, session)
+                ended, state = returned.get(call, (0.0, ""))
+                if reader.agent.state not in OVER and ended >= reader.agent.updated:  # later signs: it was given more to do
+                    reader.agent.state, reader.agent.updated = state, ended
             if reader.agent.updated:
                 yield reader.agent
         for database in self._databases.values():
             yield from database.agents.values()
-        for _, agents in self._runs.values():
-            yield from agents.values()
+        for path, (_, agents) in self._runs.items():
+            if path not in self._killed and any(agent.state not in OVER for agent in agents.values()):
+                lives = is_running(path)
+                if lives:
+                    self._ran.add(path)
+                elif lives is False:
+                    self._killed.add(path)
+            for agent in agents.values():
+                if path in self._killed and agent.state not in OVER:
+                    agent.state = STOPPED
+                    if path in self._ran:  # it ended just now, not at its last sign
+                        agent.updated = self._clock()
+                yield agent
 
     def _search(self, oldest: float) -> None:
         def is_recent(path: Path) -> bool:
@@ -626,6 +730,8 @@ class Feed:
                 return False
 
         self._sources = self._read_sources()
+        self._open = open_sessions(self._claude)
+        self._were_open |= self._open.keys()
         for path in transcript_paths(self._claude):
             if path not in self._claudes and is_recent(path):
                 self._claudes[path] = (_Tail(path), ClaudeReader(self._claude_agent(path)))
@@ -661,8 +767,11 @@ class Feed:
         found = []
         for line in tail.lines():
             # Most of a transcript is other kinds of lines, some of them large.
-            if b'"user"' in line or b'"assistant"' in line or b'-title"' in line or b'"api-request-route"' in line:
-                found += reader.take(_loads(line, dict), now)
+            if b'"user"' in line or b'"assistant"' in line or b'-title"' in line or b'"api-request-route"' in line or NOTIFICATION in line:
+                try:
+                    found += reader.take(_loads(line, dict), now)
+                except ODD:  # one odd line must not stop the page
+                    continue
         return found
 
     @staticmethod
@@ -675,7 +784,11 @@ class Feed:
                     agent = Agent(**{name: value for name, value in record["agent"].items() if name in names})
                     agents[agent.id] = agent
                 elif "event" in record:
-                    found.append(Event(**record["event"]))
+                    event = Event(**record["event"])
+                    found.append(event)
+                    if event.type == END and event.text == STOPPED_NOTE and event.agent in agents:
+                        for agent in agents.values():
+                            agent.state = STOPPED if agent.state == FAILED else agent.state
             except (TypeError, AttributeError):
                 continue
         return found

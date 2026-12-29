@@ -53,6 +53,7 @@ HEADERS = {
 
 REST_SECONDS = 600  # without an open page, a server in the background ends
 REST_POLL_SECONDS = 15
+SIGN_SECONDS = 5  # after so long without news the stream sends an empty line, so that the page knows it is still connected
 
 
 class Pages:
@@ -66,8 +67,8 @@ class Pages:
 
 
 class Keys:
-    def __init__(self) -> None:
-        self.session = secrets.token_urlsafe(32)
+    def __init__(self, session: str | None = None) -> None:
+        self.session = session or secrets.token_urlsafe(32)
         self._once: str | None = None
 
     def once(self) -> str:
@@ -123,7 +124,7 @@ def create_app(
 ) -> FastAPI:
     app = FastAPI(title="notostack observer", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
-    lock, pages = threading.Lock(), pages or Pages()
+    lock, pages, name = threading.Lock(), pages or Pages(), secrets.token_hex(8)
     feed = Feed(ctx.home(), claude_dir(), AGENTS[HERMES].root())
 
     def answer(request: Request) -> Response | None:
@@ -231,13 +232,17 @@ def create_app(
             return apply_changes(ctx, changes)
 
     async def follow(number: int) -> AsyncIterator[str]:
-        is_first = True
+        is_first, told = True, time.monotonic()
         pages.streams += 1
         try:
             while not is_stopping():  # else the open stream would hold up the end
                 news = await asyncio.to_thread(feed.since, number)
                 if is_first or news["number"] > number:
-                    yield json.dumps(news, ensure_ascii=False) + "\n"
+                    told = time.monotonic()
+                    yield json.dumps({**news, "server": name}) + "\n"  # only ASCII: a log can hold half an emoji, which UTF-8 cannot
+                elif time.monotonic() - told >= SIGN_SECONDS:
+                    told = time.monotonic()
+                    yield "\n"
                 is_first, number = False, news["number"]
                 await asyncio.sleep(POLL_SECONDS)
         finally:
@@ -267,7 +272,8 @@ def create_app(
 
 def serve(ctx: "Context", listener: socket, open_browser: Callable[[str], bool] | None, ends_alone: bool = False, view: str = "") -> None:
     """``ends_alone``: it runs in the background, so it says nothing and ends when nobody uses the page any more."""
-    port, keys, pages, home = listener.getsockname()[1], Keys(), Pages(), ctx.home()
+    port, pages, home = listener.getsockname()[1], Pages(), ctx.home()
+    keys = Keys(observer_app.kept_key(home) if ends_alone else None)
 
     def stop() -> None:
         server.should_exit = True
@@ -282,6 +288,7 @@ def serve(ctx: "Context", listener: socket, open_browser: Callable[[str], bool] 
                                            timeout_graceful_shutdown=1))
     base = f"http://127.0.0.1:{port}/#"
     if ends_alone:
+        observer_app.keep_key(home, keys.session)
         threading.Thread(target=rest, daemon=True).start()
     else:
         print(f"observer: {base}key={keys.session}{view}\nThis address opens your settings, so do not share it. Ctrl+C stops the observer.", flush=True)
@@ -293,4 +300,6 @@ def serve(ctx: "Context", listener: socket, open_browser: Callable[[str], bool] 
     except KeyboardInterrupt:  # uvicorn raises it again after a clean stop
         pass
     finally:
+        if ends_alone and (home / observer_app.DIRNAME).is_dir():
+            observer_app.keep_key(home, keys.session)
         observer_app.note_stopped(home, keys.session)

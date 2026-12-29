@@ -230,7 +230,25 @@ class ServerTests(ObserverSandbox):
             await asyncio.wait_for(self.app(scope, receive, send), 20)
 
         asyncio.run(listen())
-        self.assertEqual(json.loads(lines[0]).keys(), {"number", "agents", "gone", "events"})
+        self.assertEqual(json.loads(lines[0]).keys(), {"number", "agents", "gone", "events", "server"})
+
+    def test_the_live_stream_gives_a_sign_and_takes_half_an_emoji(self):
+        import asyncio
+
+        news = [{"number": 1, "agents": [], "gone": [], "events": [{"text": "a\ud83d"}]}] + [{"number": 1}] * 3
+        with mock.patch.object(self.module, "Feed") as feed, mock.patch.object(self.module, "SIGN_SECONDS", 0), \
+                mock.patch.object(self.module, "POLL_SECONDS", 0):
+            feed.return_value.since.side_effect = lambda _: news.pop(0)
+            app = self.module.create_app(self.module.without_terminal(self.context()), self.keys, 4600, lambda: not news)
+        route = next(route for route in app.routes if getattr(route, "path", "") == "/api/live")
+
+        async def read():
+            with mock.patch.object(self.module, "SIGN_SECONDS", 0), mock.patch.object(self.module, "POLL_SECONDS", 0):
+                return [part async for part in route.endpoint(0).body_iterator]
+
+        lines = asyncio.run(read())
+        self.assertEqual(json.loads(lines[0].encode())["events"], [{"text": "a\ud83d"}])
+        self.assertEqual(lines[1:], ["\n"] * 3)
 
     def test_a_step_that_is_not_kept_is_said(self):
         status, _, body = self.call("GET", "/api/step/12345")

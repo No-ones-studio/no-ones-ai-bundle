@@ -39,7 +39,10 @@ LOG_FILENAME = "server.log"
 PROBLEM_FILENAME = "problem.html"
 LOCK_FILENAME = "start.lock"
 KEPT_ENV = ("PATH", "HERMES_HOME", "CODEX_HOME")  # an app menu starts programs without what the shell sets up
+KEY_FILENAME = "page.key"
+KEY_SECONDS = 86_400  # so long after the last server a page that is still open can go on with the next one
 START_SECONDS = 20.0
+KEY_LENGTH = 43  # of token_urlsafe(32)
 CALL_SECONDS = 3.0
 POLL_SECONDS = 0.1
 
@@ -63,6 +66,20 @@ def build() -> str:
 def note_running(home: Path, port: int, key: str) -> None:
     atomic_write_text(home / DIRNAME / STATE_FILENAME, json.dumps(
         {"port": port, "key": key, "build": build(), "pid": os.getpid()}))
+
+
+def keep_key(home: Path, key: str) -> None:
+    atomic_write_text(home / DIRNAME / KEY_FILENAME, key)
+
+
+def kept_key(home: Path) -> str | None:
+    """The key of the server before this one: a page stays connected when a new version replaces the server."""
+    path = home / DIRNAME / KEY_FILENAME
+    try:
+        key = path.read_text(encoding="ascii") if time.time() - path.stat().st_mtime < KEY_SECONDS else ""
+    except (OSError, ValueError):
+        return None
+    return key if len(key) >= KEY_LENGTH else None
 
 
 def note_stopped(home: Path, key: str) -> None:

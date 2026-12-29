@@ -159,6 +159,19 @@ class RunningTests(AppSandbox):
             observer_app.open_page(self.home, open_browser=lambda _: True)
         self.assertEqual([path for path, _ in calls], ["/api/quit", "/api/once"])
 
+    def test_a_page_goes_on_with_the_next_server(self):
+        self.assertIsNone(observer_app.kept_key(self.home))
+        key = "k" * observer_app.KEY_LENGTH
+        observer_app.keep_key(self.home, key)
+        self.assertEqual(observer_app.kept_key(self.home), key)
+        path = self.home / observer_app.DIRNAME / observer_app.KEY_FILENAME
+        if os.name != "nt":
+            self.assertEqual(path.stat().st_mode & 0o077, 0)
+        os.utime(path, (1, 1))
+        self.assertIsNone(observer_app.kept_key(self.home))
+        observer_app.keep_key(self.home, "short")
+        self.assertIsNone(observer_app.kept_key(self.home))
+
     def test_another_server_keeps_its_note(self):
         observer_app.note_running(self.home, 1, "new")
         observer_app.note_stopped(self.home, "old")
