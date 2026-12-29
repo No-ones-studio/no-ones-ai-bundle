@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.log
+*.bak
+*.bak-*
+*.backup
+*.backup-*
+
+# Runtime databases (keep .gitkeep)
+**/data/*.db
+**/data/*.db-wal
+**/data/*.db-shm
+**/data/*.db-journal
+**/data/*.bak
+**/data/*.backup
+**/data/*.before_*

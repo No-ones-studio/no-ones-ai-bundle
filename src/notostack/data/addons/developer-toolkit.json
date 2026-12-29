@@ -1,0 +1,34 @@
+{
+  "format": 1,
+  "name": "developer-toolkit",
+  "title": "Developer Toolkit: seven MCP servers for project intelligence and development",
+  "about": "An optional toolkit containing project graph, project knowledge, project context, context optimizer, benchmark, error diagnostics and dataset MCP servers. Installs into a user-level shared directory and is designed for use by multiple supported MCP clients.",
+  "version": "1.0.0",
+  "scope": "user",
+  "platforms": [
+    "linux"
+  ],
+  "parts": [
+    {
+      "kind": "mcp",
+      "servers": [
+        "project-graph-mcp",
+        "project-knowledge-mcp",
+        "project-context-mcp",
+        "context-optimizer-mcp",
+        "benchmark-mcp",
+        "error-diagnostics-mcp",
+        "dataset-mcp"
+      ],
+      "clients": [
+        "claude-code",
+        "codex",
+        "opencode",
+        "vscode",
+        "hermes"
+      ]
+    }
+  ],
+  "license": "MIT",
+  "license_url": "https://opensource.org/license/mit"
+}

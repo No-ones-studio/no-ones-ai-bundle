@@ -52,6 +52,11 @@ secrets = [
     "zipp==4.1.2 ; python_full_version < '3.12'",
 ]
 
+developer-toolkit = [
+    "ruamel.yaml==0.19.1",
+    "tomlkit==0.15.3",
+]
+
 [project.urls]
 Homepage = "https://github.com/No-ones-studio/no-ones-ai-bundle"
 Repository = "https://github.com/No-ones-studio/no-ones-ai-bundle"

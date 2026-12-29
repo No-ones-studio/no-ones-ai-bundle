@@ -13,6 +13,7 @@ import os
 import platform
 import re
 import shutil
+import sys
 import subprocess
 import tarfile
 import tempfile
@@ -740,9 +741,107 @@ class ClaudeSkills(Kind):
             set_json_key_in_file(path, self.SYNC, False)
 
 
+
+class MCP(Kind):
+    """The optional seven-server Developer Toolkit."""
+
+    fields = (("servers",), ("clients",))
+
+    NAMES = {
+        "project-graph-mcp",
+        "project-knowledge-mcp",
+        "project-context-mcp",
+        "context-optimizer-mcp",
+        "benchmark-mcp",
+        "error-diagnostics-mcp",
+        "dataset-mcp",
+    }
+    CLIENTS = {"claude-code", "codex", "opencode", "vscode", "hermes"}
+
+    def _target(self, env):
+        if platform.system() == "Windows":
+            base = Path(os.environ.get("LOCALAPPDATA", env.home / "AppData/Local"))
+        elif platform.system() == "Darwin":
+            base = env.home / "Library/Application Support"
+        else:
+            base = Path(os.environ.get("XDG_DATA_HOME", env.home / ".local/share"))
+        return base / "notostack" / "developer-toolkit"
+
+    def _client(self, action, client, target, servers):
+        script = SHIPPED / "developer-toolkit" / "clients.py"
+        python = target / ".venv" / (
+            "Scripts/python.exe" if platform.system() == "Windows" else "bin/python"
+        )
+        subprocess.run(
+            [str(python), str(script), action, client, str(python),
+             str(target / "servers"), *servers],
+            check=True,
+        )
+
+    def check(self, part, where, places):
+        servers = part["servers"]
+        clients = part.get("clients", [])
+        if (not isinstance(servers, list) or not servers
+                or len(servers) != len(set(servers))
+                or any(name not in self.NAMES for name in servers)):
+            raise AddonsError(f"{where}.servers must contain unique supported MCP server names")
+        if (not isinstance(clients, list)
+                or len(clients) != len(set(clients))
+                or any(name not in self.CLIENTS for name in clients)):
+            raise AddonsError(f"{where}.clients contains an unsupported MCP client")
+
+    def state(self, part, env, made):
+        target = self._target(env)
+        servers = target / "servers"
+        if not all((servers / name / "server.py").is_file()
+                   for name in part["servers"]):
+            return OFF
+        return ON if made and made.get("target") == str(target) else OFF
+
+    def plan_on(self, part, env, made):
+        return [f"install Developer Toolkit and connect {len(part.get('clients', []))} MCP clients"]
+
+    def turn_on(self, part, env, made, keep):
+        target = self._target(env)
+        installer = SHIPPED / "developer-toolkit" / "install.py"
+        if not installer.is_file():
+            raise AddonsError("Developer Toolkit installer is missing")
+
+        try:
+            subprocess.run([sys.executable, str(installer), str(target)], check=True)
+            connected = []
+            for client in part.get("clients", []):
+                self._client("install", client, target, part["servers"])
+                connected.append(client)
+            result = {"target": str(target), "clients": connected}
+            keep(result)
+            return result
+        except (OSError, subprocess.CalledProcessError, ValueError) as exc:
+            for client in reversed(locals().get("connected", [])):
+                try:
+                    self._client("uninstall", client, target, part["servers"])
+                except Exception:
+                    pass
+            raise AddonsError(f"Developer Toolkit setup failed: {exc}") from exc
+
+    def plan_off(self, part, env, made, is_removal):
+        action = "disconnect clients and remove the shared runtime" if is_removal else "disconnect MCP clients"
+        return [f"{action}: {self._target(env)}"]
+
+    def turn_off(self, part, env, made, is_removal):
+        target = self._target(env)
+        clients = (made or {}).get("clients", part.get("clients", []))
+        for client in reversed(clients):
+            self._client("uninstall", client, target, part["servers"])
+
+        if is_removal:
+            # Keep server directories: they may contain user databases and state.
+            shutil.rmtree(target / ".venv", ignore_errors=True)
+
+
 KINDS: dict[str, Kind] = {
     "program": Program(), "command": Command(), "claude-plugin": ClaudePlugin(), "files": Files(), "rules": Rules(),
-    "settings": Preset(), "claude-skills": ClaudeSkills(),
+    "settings": Preset(), "claude-skills": ClaudeSkills(), "mcp": MCP(),
 }
 
 
