@@ -48,9 +48,10 @@ MAX_FULL = 20_000  # characters of one text that the page can open
 
 SESSION, SUBAGENT, HANDOVER = "session", "subagent", "handover"
 # WAITING: for an agent it started. IDLE: it finished its turn, and the next one is the person's.
+# QUIET: it gave no sign for long, and nothing tells whether it still works.
 # STOPPED: its process or its turn was ended from outside, so it never told a result.
 HAND_BACK = "SubagentHandback"  # the last thing a subagent of newer Claude Code versions does
-WORKING, WAITING, IDLE, DONE, FAILED, STOPPED = "working", "waiting", "idle", "done", "failed", "stopped"
+WORKING, WAITING, IDLE, DONE, FAILED, STOPPED, QUIET = "working", "waiting", "idle", "done", "failed", "stopped", "quiet"
 OVER = (DONE, FAILED, STOPPED)
 PROMPT, TEXT, TOOL, RESULT, END = "prompt", "text", "tool", "result", "end"
 HANDOFF, RETURN = "handoff", "return"  # one agent started another, and that one ended
@@ -257,7 +258,7 @@ class ClaudeReader:
                     self.agent.state = DONE
         text = _plain(content).strip()
         if text.startswith(INTERRUPTED):
-            self.agent.state = IDLE
+            self.agent.state = STOPPED
         elif text and not found and not record.get("isCompactSummary") and not text.startswith("<"):  # < starts what Claude Code itself adds
             found.append(_note(self.agent, Event(moment, self.agent.id, PROMPT, text=short(text), full=clip(text))))
         return found
@@ -635,7 +636,7 @@ class Feed:
             state = asdict(agent)
             del state["provider"], state["last"]
             state["source"], state["project"] = self._source(agent), project_of(agent.folder)
-            is_waiting = name in busy and (states[name] == IDLE or states[name] == WORKING and agent.last == TOOL)
+            is_waiting = name in busy and (states[name] in (IDLE, QUIET) or states[name] == WORKING and agent.last == TOOL)
             state["state"] = WAITING if is_waiting else states[name]
             state["ended"] = agent.updated if states[name] in OVER else None
             if name not in self._sent or self._sent[name][1] != state:
@@ -654,7 +655,7 @@ class Feed:
                 return {WORKING: STOPPED, IDLE: DONE}.get(agent.state, agent.state)
             if agent.kind == SESSION and agent.state == WORKING and self._open.get(session) == BUSY:
                 return WORKING  # however long one step takes
-        return IDLE if agent.state == WORKING and now - agent.updated > QUIET_SECONDS else agent.state
+        return QUIET if agent.state == WORKING and now - agent.updated > QUIET_SECONDS else agent.state
 
     def _source(self, agent: Agent) -> dict[str, str]:
         if agent.tool == CLAUDE_CODE:

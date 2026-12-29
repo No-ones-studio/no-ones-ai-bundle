@@ -9,13 +9,13 @@ import { counts } from "./diff.js";
 import { bare, changesOf, fileNode, stepNode, stepsOf } from "./steps.js";
 
 const PROGRAMS = { "claude-code": "Claude", hermes: "Hermes" };
-const STATES = { working: "Working", waiting: "Waiting for a helper", idle: "Done, your turn", done: "Done", failed: "Failed", stopped: "Stopped" };
-const TAGS = { working: "Working", waiting: "Waiting", idle: "✓ Done", done: "✓ Done", failed: "✕ Failed", stopped: "■ Stopped" };
+const STATES = { working: "Working", waiting: "Waiting for a helper", idle: "Done, your turn", done: "Done", failed: "Failed", stopped: "Stopped", quiet: "No sign for a long time" };
+const TAGS = { working: "Working", waiting: "Waiting", idle: "✓ Done", done: "✓ Done", failed: "✕ Failed", stopped: "■ Stopped", quiet: "? No sign" };
 const OVER = ["done", "failed", "stopped"];
 const PAYERS = { claude: "Claude plan", free: "Free models", local: "Local model", mixed: "Free or local", other: "Other" };
 const WELLS = { claude: ["claude"], free: ["free"], local: ["local"], mixed: ["free", "local"], other: ["other"] };
 const QUIET = 900; // seconds without a sign after which an agent does not count as working
-const STAY = { idle: 30, failed: 30, stopped: 15, done: 8 }; // seconds that an agent stays in view after its work
+const STAY = { idle: 30, quiet: 0, failed: 30, stopped: 15, done: 8 }; // seconds that an agent stays in view after its work
 const SILENT = 60; // seconds without a step after which the page says how long it has been
 const REPLAY_SECONDS = 60; // how long the replay of any window takes
 const MAX_KIDS = 8, MAX_LANES = 22, MAX_EVENTS = 20_000;
@@ -71,7 +71,8 @@ class Book {
     const step = list[i], next = list[i + 1], isOver = agent.ended !== null && at >= agent.ended;
     const isBusy = !isOver && (next ? next.type !== "prompt" && next.time - (step?.time ?? agent.started) < QUIET
       : ["working", "waiting"].includes(agent.state) && at - (step?.time ?? agent.started) < QUIET);
-    return { state: isOver ? agent.state : isBusy ? "working" : "idle", isBusy, tokens: step?.tokens ?? 0, wrote: step?.output ?? 0, seen: step?.time ?? agent.started, i };
+    const isAnswered = next ? next.type === "prompt" : agent.state === "idle";
+    return { state: isOver ? agent.state : isBusy ? "working" : isAnswered ? "idle" : "quiet", isBusy, tokens: step?.tokens ?? 0, wrote: step?.output ?? 0, seen: step?.time ?? agent.started, i };
   }
 
   /** The stretches in which an agent worked, as [from, to]. */

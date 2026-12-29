@@ -610,6 +610,7 @@ class SeparateHermesTests(DelegateSandbox):
 
     def test_a_long_run_says_once_a_minute_what_it_does(self):
         log = delegate.RunLog(self.home, "1", delegate.Agent("h", "hermes", "handover", model="m", now="write_file: a.py"), time.time)
+        self.addCleanup(log.end, True)  # Windows deletes no file that is still locked
         log._helpers = {state: delegate.Agent(state, "hermes", "subagent", state=state, model=f"model-{state}") for state in ("working", "done")}
         err, polled = io.StringIO(), []
         tell = delegate._progress(lambda: polled.append(1), log)

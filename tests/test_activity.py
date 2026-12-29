@@ -203,7 +203,7 @@ class ClaudeTests(FeedSandbox):
         states = lambda: {name[12:]: agent["state"] for name, agent in self.news()[0].items()}
         self.assertEqual(states(), {"s1": "working", "s1:agent-a": "working", "s2": "idle", "s3": "working"})
         self.now += activity.QUIET_SECONDS + 1
-        self.assertEqual(states(), {"s1:agent-a": "idle", "s3": "idle"})
+        self.assertEqual(states(), {"s1:agent-a": "quiet", "s3": "quiet"})
         process.kill()
         process.wait()
         self.assertEqual(states(), {"s1": "stopped", "s1:agent-a": "stopped", "s2": "done"})
@@ -225,7 +225,7 @@ class ClaudeTests(FeedSandbox):
         reader.take({"type": "custom-title", "customTitle": "Mine"}, START)
         reader.take({"type": "ai-title", "aiTitle": "Other"}, START)
         reader.take(heard(2, [text("[Request interrupted by user]")]), START)
-        self.assertEqual((reader.agent.title, reader.agent.state), ("Mine", "idle"))
+        self.assertEqual((reader.agent.title, reader.agent.state), ("Mine", "stopped"))
 
     def test_an_error_that_ends_the_turn_is_a_failure(self):
         reader = ClaudeReader(Agent("x", "claude-code", "session", model="m"))
@@ -236,7 +236,7 @@ class ClaudeTests(FeedSandbox):
         self.write(self.main, heard(0, "go"))
         self.assertEqual(self.news()[0]["claude-code:s1"]["state"], "working")
         self.now += activity.QUIET_SECONDS + 1
-        self.assertEqual(self.news()[0]["claude-code:s1"]["state"], "idle")
+        self.assertEqual(self.news()[0]["claude-code:s1"]["state"], "quiet")
         self.now += activity.RECENT_SECONDS
         self.assertEqual(self.feed.since(self.number)["gone"], ["claude-code:s1"])
         self.assertEqual(Feed(self.home, self.claude, self.hermes, lambda: self.now).since(0)["agents"], [])

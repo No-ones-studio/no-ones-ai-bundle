@@ -27,7 +27,7 @@ The first call brings the last 24 hours: every agent, and up to 5,000 events. Af
 | `folder`, `model` | where it works, and on which model |
 | `project` | the git repository around `folder` (for a worktree, the repository it belongs to), else `folder` |
 | `source` | who pays: `{"kind", "provider", "model"}`, see below |
-| `state` | `working`, `waiting` (for an agent it started), `idle` (finished its turn), `done`, `failed`, `stopped` (ended from outside, without a result) |
+| `state` | `working`, `waiting` (for an agent it started), `idle` (finished its turn), `done`, `failed`, `stopped` (ended from outside, without a result), `quiet` (was at work, but gave no sign for 15 minutes) |
 | `started`, `updated`, `ended` | seconds since 1970; `ended` is null until `done`, `failed` or `stopped` |
 | `now` | the last thing it did, one line |
 | `tokens` | `input`, `output`, `cache_read`, `cache_write` so far |
