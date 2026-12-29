@@ -232,6 +232,25 @@ class ServerTests(ObserverSandbox):
         asyncio.run(listen())
         self.assertEqual(json.loads(lines[0]).keys(), {"number", "agents", "gone", "events", "server"})
 
+    def test_each_server_has_an_id_of_its_own_in_the_stream(self):
+        import asyncio
+
+        def server_id():
+            with mock.patch.object(self.module, "Feed") as feed:
+                feed.return_value.since.return_value = {"number": 1}
+                app = self.module.create_app(self.module.without_terminal(self.context()), self.keys, 4600)
+            route = next(route for route in app.routes if getattr(route, "path", "") == "/api/live")
+
+            async def first():
+                stream = route.endpoint(0).body_iterator
+                line = await stream.__anext__()
+                await stream.aclose()
+                return line
+
+            return json.loads(asyncio.run(first()))["server"]
+
+        self.assertNotEqual(server_id(), server_id())
+
     def test_the_live_stream_gives_a_sign_and_takes_half_an_emoji(self):
         import asyncio
 

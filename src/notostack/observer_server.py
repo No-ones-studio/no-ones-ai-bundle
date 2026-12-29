@@ -124,7 +124,7 @@ def create_app(
 ) -> FastAPI:
     app = FastAPI(title="notostack observer", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
-    lock, pages, name = threading.Lock(), pages or Pages(), secrets.token_hex(8)
+    lock, pages, own_id = threading.Lock(), pages or Pages(), secrets.token_hex(8)
     feed = Feed(ctx.home(), claude_dir(), AGENTS[HERMES].root())
 
     def answer(request: Request) -> Response | None:
@@ -239,7 +239,7 @@ def create_app(
                 news = await asyncio.to_thread(feed.since, number)
                 if is_first or news["number"] > number:
                     told = time.monotonic()
-                    yield json.dumps({**news, "server": name}) + "\n"  # only ASCII: a log can hold half an emoji, which UTF-8 cannot
+                    yield json.dumps({**news, "server": own_id}) + "\n"  # only ASCII: a log can hold half an emoji, which UTF-8 cannot
                 elif time.monotonic() - told >= SIGN_SECONDS:
                     told = time.monotonic()
                     yield "\n"
