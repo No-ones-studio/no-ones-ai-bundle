@@ -205,6 +205,19 @@ class LocalTests(unittest.TestCase):
         free_models.save_local(self.home, [Tested("local", "boss", 0, 300.0, name="Qwen3.6-35B-Q4", context_tokens=65536)])
         self.assertEqual([m.id for m in load_models(self.home) if m.tier == "local"], [], "another window")
 
+    def test_an_answer_cut_off_at_its_limit_keeps_an_earlier_pass(self):
+        free_models.save_local(self.home, self.check(["boss"]))
+        sent = []
+
+        def fetch(url, key, body, seconds):
+            sent.append((body["max_tokens"], seconds))
+            return 200, {"choices": [{"finish_reason": "length", "message": {"content": "hm"}}]}
+
+        with mock.patch("notostack.free_models._fetch_local", fetch):
+            cut = free_models.test_local(1, "boss")
+        free_models.save_local(self.home, [cut])
+        self.assertEqual((sent, cut.is_unfinished, self.saved()), ([(16000, 450)], True, [("boss", "Qwen3.6-35B-Q4", 131072, 5)]))
+
     def test_a_check_of_the_free_models_keeps_them(self):
         free_models.save_local(self.home, self.check(["boss"]))
         save(self.home, [(provider(), Tested("one", "x/new", 200, 1.0, True, 4))], 6.0)

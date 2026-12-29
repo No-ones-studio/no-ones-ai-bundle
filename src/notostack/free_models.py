@@ -27,7 +27,9 @@ from notostack.free_providers import FreeProvider
 from notostack.settings import read
 
 ANSWER_SECONDS = 150  # NVIDIA itself gives up after 125
-LOCAL_SECONDS = 300
+LOCAL_SECONDS = 450
+ANSWER_TOKENS = 8000
+LOCAL_ANSWER_TOKENS = 16000  # a local model may think long first; a 35B writes these in about 5 minutes
 LIST_SECONDS = 20
 AT_ONCE = 3  # requests per provider
 MAX_CANDIDATES = 24  # per provider
@@ -73,6 +75,7 @@ class Tested:
     context_tokens: int | None = None
     effort: str | None = None  # the field that it was tested with
     name: str | None = None  # of a local model: the file it is in
+    is_unfinished: bool = False  # the answer was cut off at its token limit
 
     @property
     def is_usable(self) -> bool:
@@ -82,7 +85,7 @@ class Tested:
     @property
     def may_recover(self) -> bool:
         """It did not answer this time only. It stays in the catalog, after every model that did."""
-        return self.has_tools or self.status in PASSING
+        return self.has_tools or self.status in PASSING or self.is_unfinished
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -151,6 +154,13 @@ def _answer(data: Any) -> tuple[bool, int]:
         return False, 0
 
 
+def _is_cut_off(data: Any) -> bool:
+    try:
+        return data["choices"][0]["finish_reason"] == "length"
+    except (KeyError, IndexError, TypeError):
+        return False
+
+
 def test_model(provider: FreeProvider, name: str, window: int | None, key: str, ask: Fetch) -> Tested:
     def test(effort: str | None) -> Tested:
         return _test(provider.check["chat_url"], provider.secret, name, window, key, ask, ANSWER_SECONDS, effort)
@@ -167,14 +177,15 @@ def test_model(provider: FreeProvider, name: str, window: int | None, key: str, 
 
 
 def _test(url: str, provider: str, name: str, window: int | None, key: str, ask: Fetch, seconds: float,
-          effort: str | None = None) -> Tested:
+          effort: str | None = None, tokens: int = ANSWER_TOKENS) -> Tested:
     started = time.monotonic()
     status, data = ask(url, key, {
-        "model": name, "messages": [{"role": "user", "content": TASK}], "tools": [TOOL], "max_tokens": 8000,
+        "model": name, "messages": [{"role": "user", "content": TASK}], "tools": [TOOL], "max_tokens": tokens,
         **({"reasoning_effort": effort} if effort else {}),
     }, seconds)
     has_tools, score = _answer(data)
-    return Tested(provider, name, status, round(time.monotonic() - started, 1), has_tools, score if has_tools else 0, window, effort)
+    return Tested(provider, name, status, round(time.monotonic() - started, 1), has_tools, score if has_tools else 0, window, effort,
+                  is_unfinished=not has_tools and _is_cut_off(data))
 
 
 def _fetch_local(url: str, key: str, body: dict | None, seconds: float) -> tuple[int, Any]:
@@ -190,7 +201,8 @@ def _fetch_local(url: str, key: str, body: dict | None, seconds: float) -> tuple
 
 def test_local(port: int, name: str) -> Tested:
     """The same questions for a model that a program on this computer serves. It has to be loaded first."""
-    return _test(f"http://127.0.0.1:{port}/v1/chat/completions", "local", name, None, "", _fetch_local, LOCAL_SECONDS)
+    return _test(f"http://127.0.0.1:{port}/v1/chat/completions", "local", name, None, "", _fetch_local, LOCAL_SECONDS,
+                 tokens=LOCAL_ANSWER_TOKENS)
 
 
 def _real_name(port: int, name: str) -> tuple[str | None, int | None]:
