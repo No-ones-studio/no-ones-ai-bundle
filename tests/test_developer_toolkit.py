@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from notostack import addons
 from notostack.addons import AddonsError
@@ -40,8 +41,11 @@ class ToolkitSandbox(AddonSandbox):
     def setUp(self):
         super().setUp()
         self.target = self.home / NAME
-        self.config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+        self.config = Path.home() / ".config"
         self.assertTrue(self.config.is_relative_to(self.root), "the settings are outside the sandbox")
+        patch = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.config)})
+        patch.start()
+        self.addCleanup(patch.stop)
         self.claude_json = Path.home() / ".claude.json"
         self.vscode = self.config / "Code" / "User" / "mcp.json"
 
