@@ -249,7 +249,7 @@ Done when: a task routed to a local model returns a result, the ledger records i
 
 ### Hardening (from 2026-12-30)
 
-The proposed order of work, in full in `docs/HARDENING.md` (DECISIONS ht to hw): 1. Claude reads less; 2. parallel handovers that cannot damage each other; 3. honest numbers about limits; 4. a plan that can be checked; 5. a small decision model (Laya), as an observer first; 6. privacy and a sandbox; 7. more agents with a limit of their own; 8. local servers and pacing; 9. proof from real use. Each part has its own "done when". No feature outside this list starts before it, unless the owner says so.
+The proposed order of work, in full in `docs/HARDENING.md` (DECISIONS ht to hw): 1. Claude reads less; 2. parallel handovers that cannot damage each other; 3. honest numbers about limits; 4. a plan that can be checked; 5. a small decision model (Laya), as an observer first; 6. privacy and a sandbox; 7. more agents with a limit of their own; 8. local servers and pacing; 9. proof from real use; 10. a browser for the agents (Obscura), as an optional add-on. Each part has its own "done when". No feature outside this list starts before it, unless the owner says so.
 
 ### Phase 1.x: after V1
 

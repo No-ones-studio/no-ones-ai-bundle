@@ -6,7 +6,7 @@ Decided by the owner on 2026-12-30: before notostack grows, what it has becomes 
 
 **Why now.** In the hand test four ordinary messages, none of which named notostack, led to four handovers where they were wanted and none where it was not. A free model wrote 91% of the new text and repaired all six planted faults. But Claude still used 82% of all tokens. Handing over works, once, on a small project. Making it save something, every time, is what is left.
 
-**v1.0.0 waits for this phase** (owner, 2026-12-30). Until then releases stay betas. The phase holds what version 2 of the plan puts before v1.0.0: parts 1 to 9 below.
+**v1.0.0 waits for this phase** (owner, 2026-12-30). Until then releases stay betas. The phase holds what version 2 of the plan puts before v1.0.0: parts 1 to 9 below, and part 10, which the owner added.
 
 ## Goals, in this order
 
@@ -34,7 +34,7 @@ Programming comes first. New work is made and tried on Linux first; what runs on
 
 ## The work, in order
 
-Parts 1 to 6 make what exists reliable. Parts 7 to 9 add what both plans want in v1.0.0. Each part is its own branch, with tests, and is tried with real agents before the next one starts. The hand test (four messages, a small project with planted faults and hidden checks) is the common measure: it runs before and after each part that should save something.
+Parts 1 to 6 make what exists reliable. Parts 7 to 9 add what both plans want in v1.0.0, and part 10 is the owner's addition. Each part is its own branch, with tests, and is tried with real agents before the next one starts. The hand test (four messages, a small project with planted faults and hidden checks) is the common measure: it runs before and after each part that should save something.
 
 ### 1. Claude reads less
 
@@ -126,6 +126,19 @@ It stands before parts 7 to 9, because it must be finished before notostack hand
 - [ ] Report finished tasks, time, repairs, how often you stepped in, and limit saved after every cost, each number marked as reported or estimated.
 
 *Done when* the numbers are published, also if they show no saving, and the defaults are set from them.
+
+### 10. A browser for the agents: Obscura
+
+Added by the owner (2026-12-30); neither plan has it. [Obscura](https://github.com/h4ckf0r0day/obscura) is a headless browser written in Rust (Apache-2.0), with a command line, an MCP server and a connection that Puppeteer and Playwright can use. Its project says that it needs far less memory than headless Chrome; we have not tried it. It also says that its page rendering can differ from Chromium.
+
+- [ ] Try it first: can an agent read a page, and check a page that it built? Compare with headless Chrome for memory, time and correct results.
+- [ ] Set it up as an optional add-on with a pinned version, removed by `uninstall`. It is not a dependency of the core.
+- [ ] Keep its stealth mode off, obey `robots.txt` (off by default), and keep its block on private network addresses. A page on this computer is opened only when you allow it.
+- [ ] Treat what a page says as data, never as instructions to an agent.
+
+*Done when* an agent checks a page that it built, the add-on installs and leaves cleanly, and a hostile test page cannot make the agent run a command.
+
+It comes after part 6, because a browser lets an agent reach the outside. It is done before part 9 ends, so that real use includes it.
 
 ## After v1.0.0
 

@@ -91,6 +91,8 @@ What is proven by hand, what ran in CI only and what is not verified is listed i
 - **Hardening comes before new features.** The hand test of 2026-12-30 showed that handing over works, and that Claude still used 82% of all tokens. So the proposed first part is that Claude reads less, then reliable parallel work, honest numbers, a plan that can be checked, a trial of a small decision model, and privacy. The order and the tests: [HARDENING.md](HARDENING.md). v1.0.0 waits for this phase. (2026-12-30, ht, hu, hx)
 - **The two plans behind it were compared with the code, and the code counts.** Both assume a planner that exists only as advice in text. Version 2 calls the shared knowledge base optional; the decision of 2026-12-27 that all agents get one stands. (2026-12-30, hv, hw)
 
+- **Obscura, a headless browser, is part of hardening**, as an optional add-on after a trial. The owner added it; neither plan has it. (2026-12-30)
+
 ### Claude tiers (`claude -p`)
 
 24. **A Claude tier is one more provider adapter. It runs `claude -p` with fixed flags, no tools and no MCP servers.** The flags keep the user's hooks, plugins and project files out of an automated call. (2026-12-07, cq)
