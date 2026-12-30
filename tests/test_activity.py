@@ -185,7 +185,10 @@ class ClaudeTests(FeedSandbox):
         self.write(path, heard(2, "x"))
         self.assertEqual(self.news()[0]["claude-code:s1"]["state"], "waiting")
         self.write(path, said(9, text("ok"), stop="end_turn"))
-        agents, _ = self.news()
+        self.now = START + 10
+        self.assertNotIn("claude-code:s1", self.news()[0])  # it has not heard so yet
+        self.now += activity.HEAR_SECONDS
+        agents = {agent["id"]: agent for agent in self.feed.since(0)["agents"]}
         self.assertEqual((agents["claude-code:s1"]["state"], agents["claude-code:s1"]["ended"]), ("idle", None))
         self.assertEqual((agents["claude-code:s1:agent-a"]["state"], agents["claude-code:s1:agent-a"]["ended"]), ("done", START + 9))
 
@@ -398,6 +401,8 @@ class RunTests(FeedSandbox):
         process.stdout.readline()
         path = self.home / "runs" / "1-k.jsonl"
         self.assertEqual((self.news()[0]["handover:1-k"]["state"], activity.is_running(path)), ("working", True))
+        self.now += activity.QUIET_SECONDS + 1
+        self.assertEqual(self.news()[0], {})
         process.kill()
         process.wait()
         agent = self.news()[0]["handover:1-k"]

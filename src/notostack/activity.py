@@ -35,6 +35,7 @@ LOCK_SUFFIX = ".lock"
 RUN_KEEP_SECONDS = 7 * 86_400
 RECENT_SECONDS = 86_400  # what the page shows
 QUIET_SECONDS = 900  # an agent that wrote nothing for this long is not called working any more
+HEAR_SECONDS = 15  # so long an agent can take to hear that one it started has ended
 SEARCH_SECONDS = 1.0  # between two looks for new files
 POLL_SECONDS = 0.25
 SESSIONS_DIRNAME = "sessions"  # one file for each Claude Code process that runs
@@ -588,6 +589,7 @@ class Feed:
         self._runs: dict[Path, tuple[_Tail, dict[str, Agent]]] = {}
         self._killed: set[Path] = set()  # runs whose process is gone
         self._ran: set[Path] = set()  # runs that were seen alive
+        self._alive: set[str] = set()  # the agents of those that live now
         self._databases: dict[Path, HermesReader] = {}
         self._open: dict[str, str] = {}
         self._were_open: set[str] = set()
@@ -626,6 +628,10 @@ class Feed:
         agents = {agent.id: agent for agent in self._agents() if now - agent.updated <= RECENT_SECONDS}
         states = {name: self._state(agent, now) for name, agent in agents.items()}
         busy = {agent.parent for name, agent in agents.items() if states[name] == WORKING}
+        for agent in agents.values():  # one that waits for a result is not done before it has read it
+            if states[agent.id] in OVER and now - agent.updated < HEAR_SECONDS and agent.parent in agents \
+                    and agents[agent.parent].updated <= agent.updated:
+                busy.add(agent.parent)
         events += self._handoffs(agents, states)
         for event in sorted((event for event in events if event.agent in agents or event.to in agents), key=lambda event: event.time):
             self._number += 1
@@ -655,6 +661,8 @@ class Feed:
                 return {WORKING: STOPPED, IDLE: DONE}.get(agent.state, agent.state)
             if agent.kind == SESSION and agent.state == WORKING and self._open.get(session) == BUSY:
                 return WORKING  # however long one step takes
+        if agent.id in self._alive and agent.kind == HANDOVER and agent.state == WORKING:
+            return WORKING  # its process lives, and ends it by itself when the time is over
         return QUIET if agent.state == WORKING and now - agent.updated > QUIET_SECONDS else agent.state
 
     def _source(self, agent: Agent) -> dict[str, str]:
@@ -709,11 +717,13 @@ class Feed:
                 yield reader.agent
         for database in self._databases.values():
             yield from database.agents.values()
+        self._alive.clear()
         for path, (_, agents) in self._runs.items():
             if path not in self._killed and any(agent.state not in OVER for agent in agents.values()):
                 lives = is_running(path)
                 if lives:
                     self._ran.add(path)
+                    self._alive |= agents.keys()
                 elif lives is False:
                     self._killed.add(path)
             for agent in agents.values():
