@@ -6,7 +6,7 @@ Decided by the owner on 2026-12-30: before notostack grows, what it has becomes 
 
 **Why now.** In the hand test four ordinary messages, none of which named notostack, led to four handovers where they were wanted and none where it was not. A free model wrote 91% of the new text and repaired all six planted faults. But Claude still used 82% of all tokens. Handing over works, once, on a small project. Making it save something, every time, is what is left.
 
-**v1.0.0 waits for this phase** (owner, 2026-12-30). Until then releases stay betas.
+**v1.0.0 waits for this phase** (owner, 2026-12-30). Until then releases stay betas. The phase holds what version 2 of the plan puts before v1.0.0: parts 1 to 9 below.
 
 ## Goals, in this order
 
@@ -34,12 +34,13 @@ Programming comes first. New work is made and tried on Linux first; what runs on
 
 ## The work, in order
 
-Each part is its own branch, with tests, and is tried with real agents before the next one starts. The hand test (four messages, a small project with planted faults and hidden checks) is the common measure: it runs before and after each part that should save something.
+Parts 1 to 6 make what exists reliable. Parts 7 to 9 add what both plans want in v1.0.0. Each part is its own branch, with tests, and is tried with real agents before the next one starts. The hand test (four messages, a small project with planted faults and hidden checks) is the common measure: it runs before and after each part that should save something.
 
 ### 1. Claude reads less
 
 The largest known cost. The hand test says 82% of all tokens, and the logs behind [CONTEXT_COST.md](CONTEXT_COST.md) say that 92% of the cost came from requests with more than 100,000 tokens of context.
 
+- [ ] Write down a fixed set of typical tasks and decision points, and measure for each today: model calls, time, waiting, repair and review rounds, and how often you had to step in. Later parts are compared with this.
 - [ ] **Measure it properly first.** The 82% counts a token read again from the cache like a new one, although at list price it costs a twentieth (Opus 5.6). Show for each message: new input, cache writes, cache reads, output, number of requests, and the cost at list price. How the plan's limits count cache reads is not known; find out what Claude Code reports.
 - [ ] **Fewer turns around a handover.** Claude should start it, sleep, and wake once, for a finished and checked result.
 - [ ] **A shorter result.** A report may have 12,000 characters today, and Claude then reads the whole change as well. Try a short summary with the check's result, and the change only on demand.
@@ -54,6 +55,8 @@ The largest known cost. The hand test says 82% of all tokens, and the logs behin
 - [ ] Run the check in the copy, and let the free model repair there, at most twice. Stop early when the same error comes back. Only then does the change reach the project, and only then does Claude wake.
 - [ ] One queue for joining: bring the copy up to date with the project, check again, apply, next.
 - [ ] A saved state for each task (waiting, running, checking, repairing, ready, applied, failed, stopped), so that a crash or a restart loses nothing and does nothing twice.
+- [ ] One rule for moving to a stronger model, for all agents: a failed check, the same error again, no progress, a time or token limit, too little context, a used-up limit, or risky work. Each move records why, and whether it helped.
+- [ ] Ask you before anything destructive, or outside the copy.
 - [ ] Ports and temporary folders of its own for each copy. Files that git ignores are copied only from a list, and never secret ones.
 - [ ] Decide whether `notostack work` moves to a copy as well. Until then it stays at one per project.
 
@@ -62,6 +65,7 @@ The largest known cost. The hand test says 82% of all tokens, and the logs behin
 ### 3. Honest numbers about limits
 
 - [ ] Record each task's kind, model, tries, check result, size of the change, time and end.
+- [ ] Record how long each step waits and works, so that a slow one can be seen.
 - [ ] Use in 5-hour and weekly windows in `notostack report`.
 - [ ] Mark each number as reported by the provider, reported by the agent, estimated, or unknown. Never show an estimate as a fact.
 - [ ] Reserve requests and tokens before a parallel start, and give them back after the end, a stop or a crash.
@@ -82,8 +86,10 @@ The largest known cost. The hand test says 82% of all tokens, and the logs behin
 The owner's "System One" wish. The candidate is Laya, an open model that does not write text but picks among given answers.
 
 - [ ] Pin one version. There are several under similar names: the [original in Python](https://github.com/NandhaKishorM/laya) with three checkpoints, and a [Node.js version](https://github.com/receptron/laya) with one of them.
-- [ ] Let it answer beside the present way, without any effect, first for: what kind of failure was this, and is another try worth it.
+- [ ] Let it answer beside the present way, without any effect, first for: what kind of failure was this, and is another try worth it. Later candidates: the next step, which agent, which context to fetch, whether a change is ready, and whether you need to look.
+- [ ] It answers only from choices that notostack gives, may abstain, and every answer is logged with what happened next. Test it with the options in another order.
 - [ ] Compare it with fixed rules and with the present small models, for each kind of decision.
+- [ ] Only where it passes, let it act on low-risk decisions, with the present way as fallback.
 
 What speaks for care: [a study of October 2026](https://arxiv.org/abs/2610.02267) found that such models were no better than chance at choosing a model without training, that Laya changed about 30% of its answers when the options were listed in reverse, and that a reported saving of 23.9% was really 4.3% once every cost was counted. The English checkpoint reads 512 tokens, less than many messages. Its maker says that its confidence is too high and that limits have to be fitted on one's own data. So it chooses no agent and no model until it has proven itself on ours, and it stays an optional part.
 
@@ -97,21 +103,47 @@ What speaks for care: [a study of October 2026](https://arxiv.org/abs/2610.02267
 
 *Done when* planted fake secrets never reach a stand-in provider, and hostile test commands cannot read or write outside the copy in the sandbox.
 
-This part stands last because it depends least on the others. It must be finished before notostack hands work to more agents or to paid providers.
+It stands before parts 7 to 9, because it must be finished before notostack hands work to more agents or to paid providers.
 
-## After this phase
+### 7. More agents with a limit of their own
 
-From version 2 of the plan, once the parts above are done: Codex CLI and one more agent with a plan of its own at work at the same time, each on its own login and not through the gateway; modes for fast, balanced and saving; local servers found by themselves; and two to four weeks of real use with published numbers. Then come knowledge of the code for better plans (Tree-sitter, tests chosen by the change), and notostack as a local MCP server. The other wishes are in [PLANS.md](PLANS.md).
+- [ ] A thin driver for each agent: is it there, what can it do, start, state, result, stop, use.
+- [ ] Codex CLI and one more, such as Gemini CLI or OpenCode, at work beside Claude Code, each on its own login and not through the gateway. Look at Qwen Code and the OpenHands SDK first among other candidates.
+- [ ] Say for each agent which controls are enforced, only advised, or missing.
+
+*Done when* these agents work in parallel copies, show on the page and in the report, and send nothing through the gateway on their own logins.
+
+### 8. Local servers and pacing
+
+- [ ] Find Ollama, llama.cpp, LM Studio and vLLM by themselves, several at once, with their real context window, or "unknown".
+- [ ] Modes for fast, balanced and saving, which hand over sooner as a 5-hour or weekly limit gets close.
+
+*Done when* a tested local server works without editing a model list, and the mode changes what is handed over as a limit fills.
+
+### 9. Proof from real use
+
+- [ ] Two to four weeks of use on several real projects, compared with work without notostack and with today's version.
+- [ ] Report finished tasks, time, repairs, how often you stepped in, and limit saved after every cost, each number marked as reported or estimated.
+
+*Done when* the numbers are published, also if they show no saving, and the defaults are set from them.
+
+## After v1.0.0
+
+- **v1.1:** knowledge of the code for better plans (Tree-sitter, language servers, files that change together), tests chosen by the change with the full run kept before joining, a critic for risky plans, notostack as a local MCP server with the same limits as the command line, a way to compare agents and models on real tasks, and more decisions for Laya where it has proven itself. The shared knowledge base fits here; its date is open.
+- **v1.2 and later:** Windows support and a simpler installer, web search and your documents, Odysseus and other chat apps, work other than programming, a set of 5 to 8 tasks to judge new models, and more providers and agents where someone needs them.
+
+The other wishes are in [PLANS.md](PLANS.md).
 
 ## What the plans do not change
 
-- **The shared knowledge base stays decided.** The owner decided on 2026-12-27 that all agents get one, in Obsidian. Version 2 calls it optional and puts it after v1.0.0. That word is not taken over. It is not a part of this phase, and its date is open.
+- **The shared knowledge base stays decided.** The owner decided on 2026-12-27 that all agents get one, in Obsidian. Version 2 calls it optional; that word is not taken over. Like version 2, this plan puts it after v1.0.0.
 - **Every agent uses notostack** stays decided too (2026-12-27). Neither plan mentions it. Only Claude Code has a check that can refuse an action; Hermes and Codex CLI do not yet.
 - **No model decides `notostack route` and `notostack run`.** Their rules stay fixed. Small models decide only where they already do, or beside the rules as in part 5.
 - **The core gets no new dependencies.** Laya, a sandbox and further agents are optional parts.
 - **Subscription logins never go through the gateway.**
 - **No saving is claimed** before it is measured with every cost in it: sorting, planning, repairs and reviews.
 - Nothing that works is written again without a reason: the page, the add-ons, the installer, the gateway.
+- Everything new that is put on the computer is recorded, checked by `notostack doctor` and removed by `uninstall`.
 
 ## Open questions
 
