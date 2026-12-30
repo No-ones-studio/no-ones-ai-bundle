@@ -6,6 +6,8 @@ Decided by the owner on 2026-12-30: before notostack grows, what it has becomes 
 
 **Why now.** In the hand test four ordinary messages, none of which named notostack, led to four handovers where they were wanted and none where it was not. A free model wrote 91% of the new text and repaired all six planted faults. But Claude still used 82% of all tokens. Handing over works, once, on a small project. Making it save something, every time, is what is left.
 
+**v1.0.0 waits for this phase** (owner, 2026-12-30). Until then releases stay betas.
+
 ## Goals, in this order
 
 1. Use less of the Claude plan, its 5-hour and weekly limits, for the same finished work.
@@ -113,7 +115,6 @@ From version 2 of the plan, once the parts above are done: Codex CLI and one mor
 
 ## Open questions
 
-1. Does v1.0.0 wait for this phase? Both plans say so. The [present criteria](../SOT.md#135-criteria-for-v100) do not, and allow it from 2027-01-15.
-2. What does Claude Code report about the 5-hour and weekly limits, and how do they count cache reads?
-3. Does `notostack work` need copies, or is one job per project enough?
-4. Which sandbox fits the installer?
+1. What does Claude Code report about the 5-hour and weekly limits, and how do they count cache reads?
+2. Does `notostack work` need copies, or is one job per project enough?
+3. Which sandbox fits the installer?

@@ -88,7 +88,7 @@ What is proven by hand, what ran in CI only and what is not verified is listed i
 
 ### Hardening
 
-- **Hardening comes before new features.** The hand test of 2026-12-30 showed that handing over works, and that Claude still used 82% of all tokens. So the proposed first part is that Claude reads less, then reliable parallel work, honest numbers, a plan that can be checked, a trial of a small decision model, and privacy. The order and the tests: [HARDENING.md](HARDENING.md). (2026-12-30, ht, hu)
+- **Hardening comes before new features.** The hand test of 2026-12-30 showed that handing over works, and that Claude still used 82% of all tokens. So the proposed first part is that Claude reads less, then reliable parallel work, honest numbers, a plan that can be checked, a trial of a small decision model, and privacy. The order and the tests: [HARDENING.md](HARDENING.md). v1.0.0 waits for this phase. (2026-12-30, ht, hu, hx)
 - **The two plans behind it were compared with the code, and the code counts.** Both assume a planner that exists only as advice in text. Version 2 calls the shared knowledge base optional; the decision of 2026-12-27 that all agents get one stands. (2026-12-30, hv, hw)
 
 ### Claude tiers (`claude -p`)
@@ -196,7 +196,7 @@ What is proven by hand, what ran in CI only and what is not verified is listed i
 | Item | What is open | Owner or trigger | Ref |
 |---|---|---|---|
 | Value measurement | No saving on a whole bill is measured; only the idle handoff after a long break is (2026-12-24). This is the largest open question. | Owner, before v1.0.0 | SOT 13.4 item 2, 13.5 |
-| v1.0.0 tag | Waits for the criteria in SOT 13.5. Open: whether it also waits for [hardening](HARDENING.md). | Owner | 2026-12-18, ev |
+| v1.0.0 tag | Waits for [hardening](HARDENING.md) and the other criteria in SOT 13.5. | Owner | 2026-12-18, ev |
 | Hermes alone on free models | It did not finish the test app without a mistake in 8 runs; the best had 63 of 64 checks: [COOPERATION_TEST.md](COOPERATION_TEST.md). | None set | 2026-12-25 |
 | Claude Code and Hermes together on macOS or Windows | Run on one Linux computer only. The gateway does not run on Windows. | None set | SOT 5.4e |
 | A real model behind the gateway on macOS | LiteLLM 1.110.1 ran for real on macOS arm64 on 2026-12-18, with a stub model server only. | None set | SOT 13.5 |
