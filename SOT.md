@@ -70,7 +70,8 @@ Proven today: a deterministic model router with a local quota ledger, a hook tha
 | Release v0.9.2 (public beta) | 2026-12-15. `phase1` merged to `main` with `--no-ff` merge commit bf4c53298fda7a80882ec90862c9aaf2aede1e09; annotated tag `v0.9.2` on it; no GitHub Release. **CI on `main` green, 14 of 14 jobs:** https://github.com/Amir0234-afk/no-ones-ai-bundle/actions/runs/49611047933 (three macOS jobs never got a runner and were rerun). Earlier versions (0.2.0 to 0.9.1) stay untagged internal milestones. No v1.0.0. |
 | Phase 1 remaining | Nothing on the roadmap. The owner decides the v1.0.0 tag. RTK (DECISIONS bw) and code-review-graph (DECISIONS cb, confirmed by the owner 2026-12-06) were evaluated and rejected for V1. Neither produced a version. |
 | Phase 1 "Done when" | **Repeated on the final tree (4ed77f3), Linux, 2026-12-07 (DECISIONS dy):** `notostack install --yes --accept-license litellm` into a throwaway home, `gateway start`, `run --task-type trivial` answered by `qwen-gw` (`ollama_chat/qwen2.5:0.5b`, 38 tokens), `run --task-type edit --size 40000` ran as `claude-haiku-5-5` (6 tokens, 0.00049 USD list-price estimate), both in the ledger, `gateway stop` left nothing running, `uninstall --yes` left the throwaway `.claude` byte-identical. First proven earlier (DECISIONS cy): a task routed to the local model returned a result and the ledger recorded it, and a Claude tier call logged the model that actually ran. Not yet proven on macOS or Windows (the gateway is unsupported on Windows). v1.0.0 waits for the owner (criteria in section 13.5). |
-| Phase 2 | Does not exist. "Phase 1.x: Expansion" is post-V1. |
+| Hardening | The next phase, decided by the owner on 2026-12-30 (DECISIONS ht). Planned, nothing built. Plan: `docs/HARDENING.md`. |
+| Phase 2 | Does not exist under that name. "Phase 1.x: Expansion" comes after hardening. |
 
 The current test count is in the snapshot line at the top. At v0.9.0: 459 locally on Linux (2026-12-07, `OK (skipped=6)`). CI at 4ed77f3 (run 47797960778): 459 tests on every job. Skips from the CI logs, identical across Python 3.10, 3.12 and 3.14: Ubuntu 5, macOS 6, Windows 30. A local Linux run without shellcheck skips 5, because the real `keyrings.cryptfile` test needs the `secrets` extra (it ran and passed in CI on Ubuntu, Python 3.12). The composition of each CI skip count was not itemised. The lock and concurrency tests run on all three OSes.
 
@@ -246,6 +247,10 @@ Nothing is left of this phase except the criteria for v1.0.0 (section 13.5). Ite
 
 Done when: a task routed to a local model returns a result, the ledger records it, and a Claude tier call logs the model that actually ran.
 
+### Hardening (from 2026-12-30)
+
+The proposed order of work, in full in `docs/HARDENING.md` (DECISIONS ht to hw): 1. Claude reads less; 2. parallel handovers that cannot damage each other; 3. honest numbers about limits; 4. a plan that can be checked; 5. a small decision model (Laya), as an observer first; 6. privacy and a sandbox. Each part has its own "done when". No feature outside this list starts before it, unless the owner says so.
+
 ### Phase 1.x: after V1
 
 Codex CLI integration beyond the rules block, CLI-Anything skill, sub-agents with own context, symlinked shared rules, more gateways and local servers, more code-navigation and memory tools. (ccusage: built after v0.9.7, DECISIONS hl. Output-prose layer, Caveman and Ponytail: in v0.12.0.)
@@ -322,6 +327,8 @@ Release procedure notes (learned 2026-12-03):
 
 ## 12. Next work
 
+The next work is hardening, part 1: Claude reads less (section 7, `docs/HARDENING.md`). It begins with a measurement. The owner's month of real use runs on; note the date of each build that changes what is counted. No code of this phase starts without the owner's go-ahead.
+
 From 2026-12-18 the project is in its measurement phase (section 14): the owner runs the installed release on real work and records a weekly report. A readable record of the decisions, what was built and what was not is in `docs/PROJECT_RECORD.md`.
 
 Phase 1 is complete on the roadmap and released as the public beta v0.9.2, with the patch v0.9.3. The v1.0.0 tag is the owner's decision (criteria in section 13). Items 6 (RTK) and 7 (code-review-graph) were dropped after measurement (DECISIONS bw, cb). O13 is closed (DECISIONS cm). The backlog in priority order is in section 13.4.
@@ -359,6 +366,8 @@ The full list is docs/STATUS.md, "Known limits". The ones that matter most:
 - A rewrite of `settings.json` by Claude Code between install and uninstall leaves the bytes different from the original (the data is the same).
 
 ### 13.4 Open backlog, in priority order
+
+Since 2026-12-30 hardening (section 7) comes before everything open in this list.
 
 Owner decisions of 2026-12-18 (DECISIONS ev): v1.0.0 only after real tests with recorded results and measurements; no PyPI upload for now, the GitHub repository is the distribution, and a rename (O7) waits until it is needed; the checks before v1.0.0 (repository settings, real macOS and `pc` runs) happen around 0.9.9; Claude Code updates must not need a notostack release.
 
@@ -399,7 +408,9 @@ All of these, each checkable:
 - `notostack gateway status`: `not running` (exit 1) is the normal state when no gateway is installed or started
 - `notostack uninstall --dry-run`: what notostack currently owns in `~/.claude`
 
-### 13.7 Checkpoint (2026-12-25): continue from here
+### 13.7 Checkpoint (2026-12-25, first lines 2026-12-30): continue from here
+
+**Newest state, 2026-12-30.** `main` at b47e817 is v0.13.1 plus unreleased work (CHANGELOG, "Unreleased"). The hand test passed: handing over works, but Claude used 82% of all tokens (docs/STATUS.md). The next phase is hardening (section 7). The rest of this section is older.
 
 For an agent that starts with no conversation history. Read this section, then section 11, then DECISIONS rows fb to ho. In the owner's working copy, `HANDOFF.md` (not in git) has the Phase E pilot steps but is older than these rows. `DECISIONS.md`, `ROADMAP.md` and `local/` exist only in the owner's working copy (not in git). Before acting, check `git log`, `git status` and CI, because this section ages.
 

@@ -20,6 +20,7 @@ Upgrade notes: run `notostack install` once, then restart the gateway and open C
 - **The live page is live.** Finished agents leave the picture and the list, which keeps them under "Finished". Before, the last one always stayed, and on a page that nobody touched for two minutes the leaving ones stood still. A stopped handover or a closed Claude Code window is shown as stopped at once, and no longer as working for 15 minutes. Each agent carries a tag: Working, Waiting, Done, Failed, Stopped or "No sign" (nothing heard for 15 minutes), and a paused page says so at the top. The page says how old the last step is, and how long an agent at work has been silent.
 - On the page, a handed-over task stays "Working" while its process lives, and Claude stays "Waiting" until it has read the result.
 - **An open page stays connected when notostack is updated.** Before, it kept the last picture until it was opened again. It also notices a connection that went silent, for example after the computer slept.
+- **[The next phase is hardening](docs/HARDENING.md)**: a plan, compared with the code, for a tool that is reliable and uses less of the Claude plan. Nothing of it is built yet.
 - **New optional add-on `developer-toolkit`**, by [m3hd-i](https://github.com/m3hd-i): seven local MCP servers for project structure, notes, errors and data files, in Claude Code, Codex, OpenCode, VS Code and Hermes (Linux). `notostack addons on developer-toolkit`; off by default, and no saving has been measured.
 
 ## v0.13.1 - 2026-12-27, patch

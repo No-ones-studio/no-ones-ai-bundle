@@ -2,7 +2,7 @@
 
 What was decided while building notostack, what was built, and what was considered and not done. Written for the owner and for anyone who wants to know why the tool works the way it does. For how to use it, see the [README](../README.md); for every change per version, see [CHANGELOG.md](../CHANGELOG.md).
 
-State on 2026-12-27: v0.13.1 is the latest release, a public beta. The tool is feature-complete for its first version. What remains is measurement: the owner runs it on real work and records a weekly report (SOT section 14), and v1.0.0 waits for those results. Dates are when a decision was taken. The short ids in brackets (for example `ev`) point into the maintainers' private decision log; "locked" means one of the founding decisions of 2026-12-02.
+State on 2026-12-27: v0.13.1 is the latest release, a public beta. The next phase is hardening, decided on 2026-12-30: [HARDENING.md](HARDENING.md). The owner runs the tool on real work meanwhile, and v1.0.0 waits for the criteria in SOT section 13.5. Dates are when a decision was taken. The short ids in brackets (for example `ev`) point into the maintainers' private decision log; "locked" means one of the founding decisions of 2026-12-02.
 
 ## What was built
 
@@ -85,6 +85,11 @@ What is proven by hand, what ran in CI only and what is not verified is listed i
 - **notostack asks every user, once per project, whether free models may be used there.** Until the answer is yes, it is no. Agents and scripts are never asked. (2026-12-25)
 - **All free models that pass a test are used, spread over their providers**, and one that fails rests and is tried again. (2026-12-24, 2026-12-25)
 - **Every workflow setting is the user's choice**, because a computer with a strong local model needs other defaults than one without. (2026-12-25)
+
+### Hardening
+
+- **Hardening comes before new features.** The hand test of 2026-12-30 showed that handing over works, and that Claude still used 82% of all tokens. So the proposed first part is that Claude reads less, then reliable parallel work, honest numbers, a plan that can be checked, a trial of a small decision model, and privacy. The order and the tests: [HARDENING.md](HARDENING.md). (2026-12-30, ht, hu)
+- **The two plans behind it were compared with the code, and the code counts.** Both assume a planner that exists only as advice in text. Version 2 calls the shared knowledge base optional; the decision of 2026-12-27 that all agents get one stands. (2026-12-30, hv, hw)
 
 ### Claude tiers (`claude -p`)
 
@@ -191,7 +196,7 @@ What is proven by hand, what ran in CI only and what is not verified is listed i
 | Item | What is open | Owner or trigger | Ref |
 |---|---|---|---|
 | Value measurement | No saving on a whole bill is measured; only the idle handoff after a long break is (2026-12-24). This is the largest open question. | Owner, before v1.0.0 | SOT 13.4 item 2, 13.5 |
-| v1.0.0 tag | Waits for the criteria in SOT 13.5. | Owner | 2026-12-18, ev |
+| v1.0.0 tag | Waits for the criteria in SOT 13.5. Open: whether it also waits for [hardening](HARDENING.md). | Owner | 2026-12-18, ev |
 | Hermes alone on free models | It did not finish the test app without a mistake in 8 runs; the best had 63 of 64 checks: [COOPERATION_TEST.md](COOPERATION_TEST.md). | None set | 2026-12-25 |
 | Claude Code and Hermes together on macOS or Windows | Run on one Linux computer only. The gateway does not run on Windows. | None set | SOT 5.4e |
 | A real model behind the gateway on macOS | LiteLLM 1.110.1 ran for real on macOS arm64 on 2026-12-18, with a stub model server only. | None set | SOT 13.5 |
