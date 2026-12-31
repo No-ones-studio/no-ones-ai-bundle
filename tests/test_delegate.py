@@ -219,14 +219,14 @@ class CopyTests(DelegateSandbox):
     def test_apply_prints_the_change_unless_it_is_too_long_or_not_text(self):
         for name, content, limit, is_printed in (("new.txt", b"fresh line\n", 12_000, True), ("long.txt", b"fresh line\n", 20, False),
                                                  ("b.bin", bytes(range(256)), 12_000, False)):
-            with self.subTest(name), mock.patch("notostack.delegate.MAX_CHANGE_CHARS", limit):
+            with self.subTest(name), mock.patch("notostack.joining.MAX_CHANGE_CHARS", limit):
                 self.act = lambda cwd: (cwd / name).write_bytes(content)
                 code, out, err = self.delegate("--apply", "x")
                 self.assertEqual(code, 0, err)
                 self.assertEqual(("the whole change" in out, "read it with `git diff`" in out), (is_printed, not is_printed))
                 self.assertEqual("+fresh line" in out, is_printed)
 
-    def test_apply_gives_the_agent_one_try_at_a_check_that_fails(self):
+    def test_apply_gives_a_failing_check_back_to_the_agent_while_there_is_time(self):
         check = f'"{sys.executable}" -c "import pathlib, sys; sys.exit(pathlib.Path(\'new.txt\').read_text() != \'right\')"'
         self.home.mkdir(exist_ok=True)
         (self.home / "projects.json").write_text(json.dumps({"projects": {str(self.repo): {"check": check}}}), encoding="utf-8")
@@ -234,14 +234,12 @@ class CopyTests(DelegateSandbox):
         self.act = lambda cwd: (cwd / "new.txt").write_text(texts.pop(0))
         code, out, err = self.delegate("--apply", "make it")
         self.assertEqual((code, (self.repo / "new.txt").read_text(), len(self.calls)), (0, "right", 2), out + err)
-        self.assertIn("one more try", out)
+        self.assertIn("repair 1", out)
         self.assertIn("FAILS", self.calls[1][0][-1])
         (self.repo / "new.txt").unlink()
-        texts[:] = ["wrong", "wrong again", "right"]
-        self.assertEqual((self.delegate("--apply", "make it")[0], len(self.calls)), (1, 4))
-        (self.repo / "new.txt").unlink()
         texts[:] = ["wrong", "right"]
-        self.assertEqual((self.delegate("--apply", "--timeout", "50", "make it")[0], len(self.calls)), (1, 5), "no time is left")
+        self.assertEqual((self.delegate("--apply", "--timeout", "50", "make it")[0], len(self.calls)), (1, 3), "no time is left")
+        self.assertFalse((self.repo / "new.txt").exists())
 
     def test_apply_changes_nothing_when_the_file_was_edited_meanwhile(self):
         def act(cwd):
@@ -579,12 +577,23 @@ class SeparateHermesTests(DelegateSandbox):
             self.delegate("look")
         self.assertEqual([config.get("agent") for config in self.seen], [{"reasoning_effort": "medium"}, {"reasoning_effort": "low"}, None])
         self.assertEqual(judge.call_count, 2)
-        with mock.patch("notostack.delegate.delegate", side_effect=delegate.DelegateError("x")) as again, redirect_stderr(io.StringIO()):
-            for value, expected in (("by-task", "high"), ("low", None)):
-                save(self.home, {"thinking": value})
-                delegate._try_again(self.home, self.repo, "hermes", "t", delegate.Report("", "m", 0, 0, None, ()), "fails", shell=False,
-                                    model=None, end=time.time() + 900, clock=time.time)
-                self.assertEqual(again.call_args.kwargs["thinking"], expected)
+        (self.home / "projects.json").write_text(json.dumps({"projects": {str(self.repo): {
+            "check": f'"{sys.executable}" -c "import pathlib, sys; sys.exit(pathlib.Path(\'new.txt\').read_text() != \'right\')"'}}}), encoding="utf-8")
+        for value, expected in (("by-task", ["medium", "high"]), ("low", ["low", "low"])):
+            save(self.home, {"thinking": value})
+            self.seen.clear()
+            texts = ["wrong", "right"]
+
+            def act(cwd):
+                self.seen.append(json.loads((Path(self.calls[-1][2]["HERMES_HOME"]) / "config.yaml").read_text(encoding="utf-8")))
+                (cwd / "new.txt").write_text(texts.pop(0))
+
+            self.act = act
+            with (self.subTest(value), mock.patch("notostack.delegate.pick_gateway_model", lambda *args: Model(**LOCAL)),
+                  mock.patch("notostack.effort.judge", return_value="medium" if value == "by-task" else value)):
+                code, out, err = self.delegate("--apply", "make it")
+                self.assertEqual((code, [config["agent"]["reasoning_effort"] for config in self.seen]), (0, expected), out + err)
+            (self.repo / "new.txt").unlink(missing_ok=True)
 
     def test_claude_gets_the_effort_too(self):
         for level in ("high", None):

@@ -20,10 +20,10 @@ Programming comes first. New work is made and tried on Linux first; what runs on
 
 | Topic | What the code does today | What is missing |
 |---|---|---|
-| Separate copies for parallel work | `notostack delegate` gives each task its own git worktree, removes it afterwards, and cleans up after runs that were killed (`delegate.py`) | Ports, databases and test data of its own for each copy. `notostack work` uses no copy: it works in the project itself, and a lock allows one per project |
+| Separate copies for parallel work | `notostack delegate` gives each task its own git worktree, removes it afterwards, and cleans up after runs that were killed (`delegate.py`) | Databases and test data of its own for each copy; a check gets its own port and temporary folder. `notostack work` uses no copy: it works in the project itself, and a lock allows one per project |
 | Secrets in the copies | Tracked files and new files that the task names go in. A new hidden file such as `.env` has to be named itself | A tracked secret file goes in like any other. Nothing looks for secrets in what is sent |
-| Joining the results | `--apply` puts in a patch whole or not at all | A queue. Parallel parts are applied, and the check is run, whenever each one ends |
-| Checking before Claude looks | After `--apply` the project's check runs, and Hermes gets one more try, only when no other part is at work | The check runs in the project, not in the copy, so a failing change is already in the files. The same error twice is not recognised |
+| Joining the results | `--apply` puts in a patch whole or not at all, one after the other, each brought up to date and checked first (`joining.py`) | A trial with real agents on a real project |
+| Checking before Claude looks | `--apply` runs the project's check in the copy, and Hermes repairs there, at most twice | Where the check cannot run in the copy, the change is still applied first |
 | When a provider fails | Up to three gateway models try a task; a failing one rests; `Retry-After` and rate-limit headers are read | Little: this is the most mature part. The run log does not say why a model was chosen to lead |
 | Limits and use | The ledger counts requests and tokens for each model, with a lock, and leaves out used-up models | 5-hour and weekly windows, reservations before a start, task results, and a mark that says whether a number was reported or estimated |
 | Planning a large job | Advice in text: Claude is told to split work into parts that touch different files. Hermes gets the same advice for its subagents | A plan that a program can check: there is no task list, no dependencies, no owner of a file. **Both plans treat a planner as existing; in the code it is this advice** |
@@ -52,13 +52,15 @@ The largest known cost. The hand test says 82% of all tokens, and the logs behin
 
 ### 2. Parallel handovers that cannot damage each other
 
-- [ ] Run the check in the copy, and let the free model repair there, at most twice. Stop early when the same error comes back. Only then does the change reach the project, and only then does Claude wake.
-- [ ] One queue for joining: bring the copy up to date with the project, check again, apply, next.
-- [ ] A saved state for each task (waiting, running, checking, repairing, ready, applied, failed, stopped), so that a crash or a restart loses nothing and does nothing twice.
-- [ ] One rule for moving to a stronger model, for all agents: a failed check, the same error again, no progress, a time or token limit, too little context, a used-up limit, or risky work. Each move records why, and whether it helped.
-- [ ] Ask you before anything destructive, or outside the copy.
-- [ ] Ports and temporary folders of its own for each copy. Files that git ignores are copied only from a list, and never secret ones.
-- [ ] Decide whether `notostack work` moves to a copy as well. Until then it stays at one per project.
+Built 2026-12-31, not released ([how it works](AGENTS.md#what---apply-does)).
+
+- [x] Run the check in the copy, and let the free model repair there, at most twice. Stop early when the same error comes back. Only then does the change reach the project, and only then does Claude wake.
+- [x] One queue for joining: bring the copy up to date with the project, check again, apply, next.
+- [x] A saved state for each task, so that a crash or a restart loses nothing and does nothing twice. A killed run's changes are kept as a patch; the task is not started again by itself.
+- [ ] One rule for moving to a stronger model, for all agents: a failed check, the same error again, no progress, a time or token limit, too little context, a used-up limit, or risky work. Each move records why, and whether it helped. So far only: the second repair of a handover goes to another model.
+- [ ] Ask you before anything destructive, or outside the copy. Without `--shell` Hermes can do neither; with it, this needs the sandbox of part 6.
+- [x] Ports and temporary folders of its own for each copy. Of the files that git ignores, only `node_modules` is there, as a link, while a check runs.
+- [ ] Decide whether `notostack work` moves to a copy as well. Until then it stays at one per project. Proposed: leave it so, because it runs as one job.
 
 *Done when* five tasks at once end without a collision; a planted error is repaired before Claude is asked; a killed run leaves no copy, lock or half-applied change; and two tasks that change the same file are joined one after the other or reported, never mixed.
 

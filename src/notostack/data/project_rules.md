@@ -6,8 +6,8 @@ in a Claude subagent:
 
 - finding usages, reading many files, or summarising a module:
   `notostack delegate --to hermes "TASK"`
-- the same edit in many files, or a large part with a clear goal: the same with `--apply`, which puts the changes into
-  the files and runs the check; read them once and repair only real faults
+- the same edit in many files, or a large part with a clear goal: the same with `--apply`, which runs the
+  check in a copy and puts the changes into the files when it passes; read them once and repair only real faults
 - a whole job of its own that can run while you do something else: `notostack work "JOB"`, which edits the files here,
   so only when the user asked for the job and nobody else is changing the same files
 

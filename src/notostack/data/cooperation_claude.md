@@ -7,7 +7,8 @@ call again goes through. Stop a subagent of yours that you no longer need. Small
 checking it costs more than doing it. Also keep planning, hard debugging, security questions and the final review here.
 
 `notostack delegate --to hermes "TASK"` prints a report. With `--write` it also saves a patch, which nothing applies;
-with `--apply` the changes go into the files here and the project's check runs. Its output holds
+with `--apply` the project's check runs in Hermes's copy, Hermes repairs what fails there, and only a change that passes goes
+into the files here. "NOT applied" means that your files are as they were, and names the patch with the change. The output holds
 the report, the change if it is not too long, and the check's result: read that once, do not run a check again that
 succeeded, and get anything else you need in one command. When a report lists findings, check the places it names, not
 all the code. Repair only real faults: writing it again costs more than doing it alone. Hermes sees the repository, not
@@ -17,7 +18,7 @@ one or two files and an exact goal. When a run fails, start the same command aga
 task names them or their folder (`src/`), or with `--include PATH`.
 
 A run takes up to 25 minutes, so start it with `run_in_background: true`. Start parts that touch different files all at
-once, one command each. Nobody can send a running handover a message; to change its task, stop it and start it again.
+once, one command each: they join one after the other. Nobody can send a running handover a message; to change its task, stop it and start it again.
 Meanwhile do a separate part or wait, and do not study the same code. Leave `--model` out: when a model fails, another
 one goes on. Hermes has no shell, so check what it says about tests; `--shell` lets it run any command unattended, so
 use that only when the user has said yes.

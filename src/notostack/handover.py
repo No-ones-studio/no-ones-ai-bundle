@@ -189,13 +189,6 @@ def _can_hand_over(home: Path, cwd: Any) -> bool:
             and pick_model(home, Path(cwd)) is not None and gateway.status(home).healthy)
 
 
-def is_alone(home: Path, session: Any, part: str) -> bool:
-    """Whether no other part of the job is at work."""
-    path = _path(home, session)
-    state = _read(path) if path else None
-    return not state or not set(state.get("running", {})) - {part}
-
-
 def _only_reads(command: str) -> bool:
     text = QUIET.sub("", command)
     if any(sign in text for sign in (">", "`", "$(", "<<", " -exec", " -delete", " -ok", " -fprint", " --output")):

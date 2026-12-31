@@ -108,10 +108,8 @@ class HandoverTests(SortingSandbox):
         self.respond()
         for part in ("1", "2"):
             handover.started(self.home, "s", part, 540, NOW)
-        self.assertFalse(handover.is_alone(self.home, "s", "1"))
         handover.ended(self.home, "s", "1", NOW + 50)
         self.assertIsNotNone(self.edit(now=NOW + 60))
-        self.assertTrue(handover.is_alone(self.home, "s", "2"))
         handover.ended(self.home, "s", "2", NOW + 70)
         self.assertIsNone(self.edit(now=NOW + 80))
 

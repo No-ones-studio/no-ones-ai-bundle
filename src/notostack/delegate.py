@@ -22,7 +22,7 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
 
 from notostack import gateway, handover
 from notostack.activity import END, FAILED, HANDOVER, POLL_SECONDS, PROMPT, RUNS_DIRNAME, TEXT, Agent, Event, RunLog
@@ -43,9 +43,11 @@ from notostack.router import FREE_TIER
 from notostack.secretstore import SecretsError
 from notostack.settings import BY_TASK, DEFAULTS, FREE_ONLY, LOCAL_FIRST, LOCAL_ONLY, SettingsError, read
 
+if TYPE_CHECKING:
+    from notostack.joining import Copy, Outcome
+
 DIRNAME = "delegate"
 RUNNING_ENV = "NOTOSTACK_DELEGATED"
-MAX_CHANGE_CHARS = 12_000  # a change up to this size is printed, so that the caller need not ask for it
 MAX_TASK_CHARS = 100_000  # Hermes takes the task as one argument, and Linux allows 128 KiB for one
 MAX_REPORT_CHARS = 12_000  # the report goes into the caller's context, which is what this should save
 CLAUDE_MODEL = "sonnet"
@@ -169,23 +171,33 @@ def _end_log(home: Path, name: str) -> None:
 
 
 def sweep(home: Path) -> None:
-    """Close the runs whose command was killed: an end in their log, and no copy or Hermes home left behind."""
+    """Close the runs whose command was killed: an end in their log, no copy or Hermes home left behind, what they had
+    made kept as a patch, and never half of a change in the project."""
+    from notostack.joining import _lock, read_journal, recover  # imported here: it imports this module
+
     if os.name == "nt":  # asking about a process would end it there
         return
     for owner in (home / DIRNAME).glob("*.pid"):
         try:
-            pid, root = owner.read_text(encoding="utf-8").split("\n", 1)
-            if _is_alive(int(pid)):
+            if _is_alive(read_journal(owner)[0]):
                 continue
-            name = owner.stem
-            for leftover in Path(tempfile.gettempdir()).glob(f"notostack-{name}-*"):
-                _stop_background_hermes(leftover, False)
-                shutil.rmtree(leftover, ignore_errors=True)
-            shutil.rmtree(home / DIRNAME / name, ignore_errors=True)
-            if Path(root).is_dir():
-                _git(Path(root), "worktree", "prune")
-            _end_log(home, name)
-            owner.unlink()
+            with _lock(home):  # runs that start together must not clear up the same one twice
+                if not owner.is_file():
+                    continue
+                _, root, facts = read_journal(owner)
+                name = owner.stem
+                for leftover in Path(tempfile.gettempdir()).glob(f"notostack-{name}-*"):
+                    _stop_background_hermes(leftover, False)
+                    shutil.rmtree(leftover, ignore_errors=True)
+                try:
+                    recover(home, name, root, facts)
+                except (DelegateError, OSError, KeyError) as exc:
+                    warn_stderr(f"the changes of a run that was killed were not saved: {exc}")
+                shutil.rmtree(home / DIRNAME / name, ignore_errors=True)
+                if root.is_dir():
+                    _git(root, "worktree", "prune")
+                _end_log(home, name)
+                owner.unlink()
         except (OSError, ValueError, DelegateError) as exc:
             warn_stderr(f"a stopped run was not cleaned up: {exc}")
 
@@ -205,6 +217,7 @@ class Report:
     cost_usd: float
     patch: Path | None
     files: tuple[str, ...]
+    outcome: "Outcome | None" = None  # with ``--apply``: what became of the change
 
 
 def _git(cwd: Path, *args: str, index: Path | None = None) -> bytes:
@@ -689,7 +702,7 @@ def _collect(worktree: Path, pointer: bytes, snapshot: Snapshot, patch: Path) ->
     if not files:
         patch.unlink(missing_ok=True)  # of an attempt before
         return None, ()
-    diff = _git(worktree, "diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", snapshot.commit)
+    diff = _git(worktree, "diff", "--cached", "--binary", "--full-index", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", snapshot.commit)
     patch.write_bytes(diff)
     return patch, files
 
@@ -703,106 +716,168 @@ def _caller(peer: str) -> str | None:
     return None
 
 
+@dataclass
+class _Worker:
+    """The agent at work in one copy, for the task itself and for the repairs after it."""
+    home: Path
+    project: Path
+    peer: str
+    write: bool
+    shell: bool
+    model: str | None
+    cwd: Path
+    usage: Path
+    catalog: Sequence[Model]
+    log: RunLog
+    end: float
+    clock: Callable[[], float]
+    collect: Callable[[], tuple[str, ...]]
+
+    def __post_init__(self) -> None:
+        self.used: set[str] = set()  # the models that have worked on this
+        self.tokens, self.cost_usd = 0, 0.0
+
+    def ask(self, prompt: str, thinking: str | None, wants_another: bool = False) -> Completion:
+        answer = (self._ask_claude if self.peer == CLAUDE_CODE else self._ask_hermes)(prompt, thinking, wants_another)
+        self.tokens, self.cost_usd = self.tokens + answer.tokens, self.cost_usd + answer.cost_usd
+        return answer
+
+    def _ask_claude(self, prompt: str, thinking: str | None, _: bool) -> Completion:
+        try:
+            model_id, answer = ask_claude(prompt, self.cwd, self.write, self.model, self.end - self.clock(), self.log, thinking)
+        except AdapterError as exc:
+            if exc.completion:
+                _count(self.home, self.catalog, self.model or CLAUDE_MODEL, 1, exc.completion, self.clock)
+            raise
+        _count(self.home, self.catalog, model_id, 1, answer, self.clock)
+        return answer
+
+    def _ask_hermes(self, asked: str, thinking: str | None, wants_another: bool) -> Completion:
+        home, project, model, log, clock, catalog, usage = (
+            self.home, self.project, self.model, self.log, self.clock, self.catalog, self.usage)
+        routed = pick_gateway_model(home, project, clock(), model)
+        if routed and wants_another:
+            routed = _another(home, project, self.used) or routed
+        helper = _helper(home, project) if routed else None
+        tools = "file,terminal" if self.shell else "file"
+        prompt, total = asked, 0
+        for attempt in range(1, ATTEMPTS + 1):
+            before, answered = gateway.model_health(home), routed.id if routed else None
+            if routed:
+                log.agent.model, log.agent.provider = routed.id, PROVIDER
+                log.add()
+            usage.unlink(missing_ok=True)
+            try:
+                text = ask_hermes(prompt, self.cwd, project, usage, tools, model, routed, self.end - clock(), log, helper,
+                                  read(home)["agent-picks-model"], thinking)
+                break
+            except AdapterError as exc:
+                if attempt == ATTEMPTS or routed is None or self.end - clock() < MIN_RETRY_SECONDS:
+                    raise
+                broken = exc
+            finally:
+                ran, tokens, requests, _ = _hermes_usage(usage)
+                total += tokens
+                own, _, named = routed.id.partition(":") if routed else ("", "", "")
+                if own in gateway.OWN_MODELS:
+                    answered = _count_rotated(home, catalog, before, tokens, clock) or answered
+                elif routed and requests:
+                    _count(home, catalog, routed.id, requests, Completion("", ran, tokens), clock)
+                self.used |= {name for name in (answered, named) if name}
+            other = _another(home, project, self.used)
+            if other is None and attempt > 1:
+                raise broken  # there is only this one model, and it has failed twice
+            routed = other or routed
+            begun = self.collect() if self.write else ()
+            prompt = GO_ON.format(task=asked, state=BEGUN.format(files=", ".join(begun)) if begun else NOT_BEGUN)
+            said = f"{answered} broke off ({broken}); {routed.id.partition(':')[2] or 'another model'} goes on"
+            warn_stderr(said)
+            log.note(TEXT, said, ok=False)
+        if model and named == model and answered not in (model, routed.id):
+            warn_stderr(f"{model} did not do this, or only a part: most of it came from {answered}")
+        return Completion(text, answered or ran, total)
+
+
 def delegate(
     home: Path, project: Path, peer: str, task: str, *, write: bool, shell: bool, model: str | None, timeout: float,
-    clock: Callable[[], float], include: Sequence[str] = (), thinking: str | None = None,
+    clock: Callable[[], float], include: Sequence[str] = (), thinking: str | None = None, apply: bool = False,
 ) -> Report:
-    from notostack import effort  # imported here: it imports this module
+    """``apply``: also check and repair the change in the copy, and put it into the project."""
+    from notostack import effort, joining  # imported here: they import this module
+    from notostack.project import ProjectError, saved_check
 
-    snapshot = take_snapshot(project, task, include)
+    sweep(home)  # first: a snapshot must not hold half of a killed run's change
+    snapshot = joining.snapshot(home, project, task, include)
     missing = ", ".join([*snapshot.missing[:MAX_MISSING_NAMES], *(["..."] if len(snapshot.missing) > MAX_MISSING_NAMES else [])])
     if missing:
         warn_stderr(f"{len(snapshot.missing)} untracked files are not in the copy the other agent sees: {missing}. "
                     "To include one, name it or its folder in the task, or use --include")
-    sweep(home)
+    try:
+        check = saved_check(home, project) if apply else None
+    except ProjectError as exc:
+        raise DelegateError(str(exc)) from None
     catalog = load_models(home)
     name = f"{int(clock())}-{secrets.token_hex(3)}"
     base = home / DIRNAME
     make_private_dir(home)
     make_private_dir(base)
     worktree, usage = base / name, base / f"{name}.usage.json"
-    asked = task + REPORT_REQUEST.format(rule=(WRITE_RULE if write else READ_RULE) + ("" if shell else NO_SHELL_RULE))
-    asked += MISSING.format(names=missing) if missing else ""
-    log = RunLog(home, name, Agent(f"{HANDOVER}:{name}", peer, HANDOVER, _caller(peer), folder=str(project), model=model or ""), clock)
+    rules = REPORT_REQUEST.format(rule=(WRITE_RULE if write else READ_RULE) + ("" if shell else NO_SHELL_RULE))
+    rules += MISSING.format(names=missing) if missing else ""
+    end, caller = clock() + timeout, _caller(peer)
+    log = RunLog(home, name, Agent(f"{HANDOVER}:{name}", peer, HANDOVER, caller, folder=str(project), model=model or ""), clock)
     log.note(PROMPT, task)
+    is_by_task = thinking is None and read(home)["thinking"] == BY_TASK
     thinking = thinking or effort.judge(home, project, task)
-    if thinking is None and read(home)["thinking"] == BY_TASK:
+    if thinking is None and is_by_task:
         log.note(TEXT, "effort for this task: the default, since no model said how hard it is")
     if thinking:
         log.note(TEXT, f"effort for this task: {thinking} (for models that know such a field)")
     failure: str | None = "it was stopped"
-    owner = base / f"{name}.pid"
+    journal = joining.Journal(home, name, snapshot.root, state=joining.RUNNING, commit=snapshot.commit, writes=write,
+                              applies=apply, caller=caller)
+    copy: joining.Copy | None = None
     try:
-        owner.write_text(f"{os.getpid()}\n{snapshot.root}", encoding="utf-8")
+        journal.write()
         _git(snapshot.root, "worktree", "add", "--detach", "--quiet", str(worktree), snapshot.commit)
         pointer = (worktree / ".git").read_bytes()
+        journal.write(pointer=pointer.decode())
         cwd = worktree / project.resolve().relative_to(snapshot.root.resolve())
         cwd = cwd if cwd.is_dir() else worktree
-        if peer == CLAUDE_CODE:
-            try:
-                model_id, answer = ask_claude(asked, cwd, write, model, timeout, log, thinking)
-            except AdapterError as exc:
-                if exc.completion:
-                    _count(home, catalog, model or CLAUDE_MODEL, 1, exc.completion, clock)
-                raise
-            _count(home, catalog, model_id, 1, answer, clock)
-        else:
-            routed = pick_gateway_model(home, project, clock(), model)
-            helper = _helper(home, project) if routed else None
-            tools = "file,terminal" if shell else "file"
-            prompt, end, total, used = asked, clock() + timeout, 0, set()
-            for attempt in range(1, ATTEMPTS + 1):
-                before, answered = gateway.model_health(home), routed.id if routed else None
-                if routed:
-                    log.agent.model, log.agent.provider = routed.id, PROVIDER
-                    log.add()
-                usage.unlink(missing_ok=True)
-                try:
-                    text = ask_hermes(prompt, cwd, project, usage, tools, model, routed, end - clock(), log, helper,
-                                      read(home)["agent-picks-model"], thinking)
-                    break
-                except AdapterError as exc:
-                    if attempt == ATTEMPTS or routed is None or end - clock() < MIN_RETRY_SECONDS:
-                        raise
-                    broken = exc
-                finally:
-                    ran, tokens, requests, _ = _hermes_usage(usage)
-                    total += tokens
-                    own, _, named = routed.id.partition(":") if routed else ("", "", "")
-                    if own in gateway.OWN_MODELS:
-                        answered = _count_rotated(home, catalog, before, tokens, clock) or answered
-                    elif routed and requests:
-                        _count(home, catalog, routed.id, requests, Completion("", ran, tokens), clock)
-                used |= {name for name in (answered, named) if name}
-                other = _another(home, project, used)
-                if other is None and attempt > 1:
-                    raise broken  # there is only this one model, and it has failed twice
-                routed = other or routed
-                begun = _collect(worktree, pointer, snapshot, base / f"{name}.patch")[1] if write else ()
-                prompt = GO_ON.format(task=asked, state=BEGUN.format(files=", ".join(begun)) if begun else NOT_BEGUN)
-                said = f"{answered} broke off ({broken}); {routed.id.partition(':')[2] or 'another model'} goes on"
-                warn_stderr(said)
-                log.note(TEXT, said, ok=False)
-            if model and named == model and answered not in (model, routed.id):
-                warn_stderr(f"{model} did not do this, or only a part: most of it came from {answered}")
-            answer = Completion(text, answered or ran, total)
-        patch, files = _collect(worktree, pointer, snapshot, base / f"{name}.patch") if write else (None, ())
-        log.agent.model, failure = answer.model, None
-        log.agent.tokens["input"] = log.agent.tokens["input"] or answer.tokens
-        return Report(answer.text, answer.model, answer.tokens, answer.cost_usd, patch, files)
+        copy = joining.Copy(name, worktree, pointer, snapshot, cwd, base / f"{name}.patch")
+        worker = _Worker(home, project, peer, write, shell, model, cwd, usage, catalog, log, end, clock, copy.collect)
+        answer = worker.ask(task + rules, thinking)
+        files = copy.collect() if write else ()
+        outcome = None
+        if apply and files:
+            def repair(why: str, number: int, changed: Sequence[str]) -> str:
+                asked = RETRY.format(task=task, files=", ".join(f"`{name}`" for name in changed), failure=why)
+                warn_stderr(f"the check fails in the copy; repair {number}")
+                return worker.ask(asked + rules, "high" if is_by_task else thinking, number > 1).text[:MAX_REPORT_CHARS]
+
+            outcome = joining.Joiner(
+                home, project, copy, journal, task, include, check, joining.REPAIRS[peer], repair,
+                lambda text: log.note(TEXT, text), lambda: end - clock()).run()
+        log.agent.model = answer.model
+        failure = None if outcome is None or outcome.is_applied else outcome.text[-1000:]
+        log.agent.tokens["input"] = log.agent.tokens["input"] or worker.tokens
+        patch = copy.patch if copy.patch.is_file() else None
+        return Report(answer.text, answer.model, worker.tokens, worker.cost_usd, patch, files, outcome)
     except AdapterError as exc:
         failure = str(exc)
-        patch = _collect(worktree, pointer, snapshot, base / f"{name}.patch")[0] if write else None
-        if patch:
-            raise DelegateError(f"{exc}; it may not have finished, but its changes so far are in {patch}") from exc
+        if write and copy and copy.collect():
+            raise DelegateError(f"{exc}; it may not have finished, but its changes so far are in {copy.patch}") from exc
         raise
     except Exception as exc:
         failure = str(exc)
         raise
+    except Stopped:
+        if write and copy:
+            _keep_changes(copy, journal.state)
+        raise
     finally:
-        log.end(failure is None, failure or answer.text)
+        log.end(failure is None, failure or (outcome.text if outcome else answer.text))
         usage.unlink(missing_ok=True)
-        owner.unlink(missing_ok=True)
         remove = ("worktree", "remove", "--force", "--force", str(worktree))
         try:
             _git(snapshot.root, *remove)
@@ -813,66 +888,20 @@ def delegate(
             except DelegateError as exc:
                 if worktree.exists():
                     warn_stderr(f"the temporary copy {worktree} was not removed: {exc}")
+        journal.path.unlink(missing_ok=True)  # last: until then the next command clears up what is left
 
 
-def apply_patch(project: Path, patch: Path) -> str | None:
-    """Put the changes into the project's files: all of them, or none when one does not fit. Returns why not."""
-    root = Path(os.fsdecode(_git(project, "rev-parse", "--show-toplevel")).strip())
+def _keep_changes(copy: "Copy", state: str) -> None:
+    """What a stopped run had made. During a check the patch is there already, and the copy may hold something else."""
+    from notostack.joining import REPAIRING, RUNNING
+
     try:
-        _git(root, "apply", str(patch))
+        if state in (RUNNING, REPAIRING):
+            copy.collect()
     except DelegateError as exc:
-        return str(exc)
-    return None
-
-
-def _change(patch: Path) -> str:
-    """The change itself, for the caller's one look at it, or how to see one that is too long to print."""
-    text = patch.read_text(encoding="utf-8", errors="replace")
-    if len(text) > MAX_CHANGE_CHARS or "\nGIT binary patch\n" in text:
-        return "the change is too long, or not text, so it is not printed here: read it with `git diff`, and the files that are new to git"
-    return f"the whole change, new files included, so there is no need to read it again:\n{text.rstrip()}"
-
-
-def _apply(home: Path, project: Path, report: Report) -> tuple[bool, str, str | None]:
-    """Whether the changes are in the files and the check does not fail, what to tell the caller, and how the check failed."""
-    from notostack.project import ProjectError, saved_check  # imported here: these modules import this one
-    from notostack.work import run_check
-
-    files = f"{len(report.files)} files: {', '.join(report.files[:20])}"
-    problem = apply_patch(project, report.patch)
-    if problem:
-        return False, (f"NOT applied, because the files changed meanwhile: {problem}\nThe changes to {files}\nare in "
-                       f"{shlex.quote(str(report.patch))}"), None
-    files = f"{files}\n{_change(report.patch)}\n"
-    report.patch.unlink(missing_ok=True)
-    try:
-        check = saved_check(home, project)
-    except ProjectError as exc:
-        return False, f"applied to {files}\nno check was run: {exc}", None
-    if check is None:
-        return True, f"applied to {files}\nno check is saved for this project, so run its tests", None
-    is_good, output = run_check(check, project)
-    if is_good:
-        return True, f"applied to {files}\nthe check `{check}` succeeds", None
-    failure = f"the check `{check}` FAILS and ends with:\n{output}"
-    return False, f"applied to {files}\n{failure}", failure
-
-
-def _try_again(home: Path, project: Path, peer: str, task: str, first: Report, failure: str, *, shell: bool, model: str | None,
-               end: float, clock: Callable[[], float], include: Sequence[str] = ()) -> tuple[bool, str] | None:
-    """The same agent's one try at a check that fails after its work. None when there is no time, or it changed nothing."""
-    if end - clock() < MIN_RETRY_SECONDS:
-        return None
-    asked = RETRY.format(task=task, files=", ".join(f"`{name}`" for name in first.files), failure=failure)
-    try:
-        report = delegate(home, project, peer, asked, write=True, shell=shell, model=model, timeout=end - clock(), clock=clock,
-                          include=include, thinking="high" if read(home)["thinking"] == BY_TASK else None)
-        if report.patch:
-            is_good, said, _ = _apply(home, project, report)
-            return is_good, f"{report.text[:MAX_REPORT_CHARS]}\n\n{said}"
-    except (DelegateError, AdapterError, GatewayError, OSError) as exc:
-        warn_stderr(f"the second try failed: {exc}")
-    return None
+        warn_stderr(f"its changes were not saved: {exc}")
+    if copy.patch.is_file():
+        warn_stderr(f"it had not finished; its changes so far are in {copy.patch}")
 
 
 def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
@@ -886,7 +915,8 @@ def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser
     parser.add_argument("--model", help=f"the model to use (default: {CLAUDE_MODEL}; for Hermes, a gateway model "
                                         "with budget left, else Hermes's own default)")
     parser.add_argument("--apply", action="store_true",
-                        help="like --write, and put the changes into your files, then run the check saved by `notostack add`")
+                        help="like --write, and put the changes into your files once the check saved by `notostack add` succeeds in the copy; "
+                             "the agent repairs there, at most twice")
     parser.add_argument("--include", action="append", default=[], metavar="PATH",
                         help="a file or folder that is new to git and that the agent needs too; `.` means every one that is "
                              "not hidden. Can be given more than once")
@@ -954,9 +984,8 @@ def _run_task(args: argparse.Namespace, home: Path, clock: Callable[[], float]) 
         if project is None:
             raise DelegateError("the working directory no longer exists")
         seconds = args.timeout or read(home)["delegate-seconds"]
-        end = clock() + seconds
         report = delegate(home, project, args.to, task, write=args.write or args.apply, shell=args.shell, model=args.model,
-                          timeout=seconds, clock=clock, include=args.include, thinking=args.thinking)
+                          timeout=seconds, clock=clock, include=args.include, thinking=args.thinking, apply=args.apply)
     except (DelegateError, AdapterError, CatalogError, GatewayError, LedgerTooNew, ManifestError, SecretsError, SettingsError,
             OSError) as exc:
         if args.json:
@@ -978,18 +1007,9 @@ def _run_task(args: argparse.Namespace, home: Path, clock: Callable[[], float]) 
         return 0
     print(text if args.shell or args.to != HERMES else f"{UNCHECKED}\n\n{text}")
     is_good = True
-    if report.patch and args.apply:
-        try:
-            is_good, said, failure = _apply(home, project, report)
-        except (DelegateError, OSError) as exc:
-            is_good, said, failure = False, f"error: {exc}", None
-        print(f"\n{said}", flush=True)
-        if failure and handover.is_alone(home, os.environ.get(handover.SESSION_ENV), PART):  # else another part may be missing
-            again = _try_again(home, project, args.to, task, report, failure, shell=args.shell, model=args.model, end=end, clock=clock,
-                               include=args.include)
-            if again:
-                is_good = again[0]
-                print(f"\n{args.to} had one more try at the check:\n{again[1]}")
+    if report.outcome:
+        is_good = report.outcome.is_good
+        print(f"\n{report.outcome.text}", flush=True)
     elif report.patch:
         print(f"\nchanged {len(report.files)} files: {', '.join(report.files[:20])}\nnot applied. Read it, then from the "
               f"repository's top directory: git apply {shlex.quote(str(report.patch))}")

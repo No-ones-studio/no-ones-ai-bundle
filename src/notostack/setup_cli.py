@@ -17,8 +17,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from notostack import (
-    addons, addons_cli, agent_models, ccusage, claude_hooks, docker_setup, gateway, handoff, handover, observer, project,
-    reviews, shared_rules, skills, sorting,
+    addons, addons_cli, agent_models, ccusage, claude_hooks, docker_setup, gateway, handoff, handover, joining, observer,
+    project, reviews, shared_rules, skills, sorting,
 )
 from notostack.agents import AGENTS, CLAUDE_CODE, CODEX, CODEX_OVERRIDE, HERMES, Agent, agent_root, found_agents, missing_message
 from notostack.catalog import Model, load_models
@@ -772,7 +772,7 @@ def _uninstall_all(ctx: "Context", manifest: Manifest, purge: bool) -> None:
     agent_models.remove_leftovers(manifest)
     for warning in claude_hooks.uninstall(home):
         print(f"warning: {warning}", file=sys.stderr)
-    for name in (reviews.FILENAME, reviews.LOCK_FILENAME, sorting.REST_FILENAME, handover.LOCK_FILENAME):
+    for name in (reviews.FILENAME, reviews.LOCK_FILENAME, sorting.REST_FILENAME, handover.LOCK_FILENAME, joining.LOCK_FILENAME, joining.JOINED_FILENAME):
         (home / name).unlink(missing_ok=True)
     shutil.rmtree(home / handover.DIRNAME, ignore_errors=True)
     if purge and manifest.secrets:

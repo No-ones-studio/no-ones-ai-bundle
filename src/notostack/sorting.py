@@ -62,8 +62,8 @@ ADVICE = """[notostack] A small model read this message and found a large piece 
 {rule} It saves
 only when the work is not done twice, so:
 
-1. Do not study the code first. `notostack delegate --to hermes --apply "TASK"`, with run_in_background: true: it puts the
-   changes into the files{check}. Hermes does not see this conversation: give the user's own words, the
+1. Do not study the code first. `notostack delegate --to hermes --apply "TASK"`, with run_in_background: true: Hermes works
+   in a copy, and its changes come into the files here{check}. Hermes does not see this conversation: give the user's own words, the
    files they name, and what you know from here. When there are parts that do not touch the same files, start one
    command for each, all at once, before you edit anything. Leave --model out: another model then takes over when one fails.
    Put a new file that git does not know yet into the copy with `--include PATH`.
@@ -71,7 +71,8 @@ only when the work is not done twice, so:
    message; to change the task, stop the command and start it again. A review or a search for faults goes with --apply
    as well, and says to fix what it finds.
 3. Then read the command's output once: it holds the report, the change if it is not too long, and the result of the
-   project's check. Do not run a check again that it says succeeds. If you need more, get all of it in one command, and
+   project's check. Do not run a check again that it says succeeds. "NOT applied" means that the
+   files here are as they were: the change is in the patch it names. If you need more, get all of it in one command, and
    then answer. Repair real faults only: what the user asked for and does not work. Do not write again what works, and
    add no limits, cases or features of your own.
 4. It has tried several models by itself. If it still fails or no model answers, give the same task to a subagent: model haiku for routine work, else sonnet.
@@ -159,7 +160,7 @@ def _advice(home: Path, project: Path, is_forced: bool) -> str:
     except ProjectError:
         check = None
     return ADVICE.format(rule=MUST if is_forced else DECIDE, meanwhile="wait for the command" if is_forced else (
-        "work only on other parts. If there is none, wait for the command"), check=f" and runs `{check}`" if check else "")
+        "work only on other parts. If there is none, wait for the command"), check=f" once `{check}` succeeds there" if check else "")
 
 
 def respond(payload: Any, home: Path, now: float, ask: Ask = ask_gateway) -> dict[str, Any] | None:

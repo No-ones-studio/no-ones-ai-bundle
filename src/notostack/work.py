@@ -51,6 +51,7 @@ from notostack.settings import SettingsError, read
 
 CHECK_TIMEOUT_SECONDS = 600
 SHOWN_CHARS = 3_000
+OUT_OF_TIME = "stopped after"  # what a check that did not end says, with the seconds
 TIERS = ("haiku", "sonnet", "opus")  # Claude's models, the weakest first
 AUTO, FALLBACK_TIER, JUDGE = "auto", "sonnet", "haiku"
 JUDGE_SECONDS = 90
@@ -164,20 +165,21 @@ def _ask_claude(prompt: str, project: Path, model: str | None, tools: tuple[str,
 ASK = {HERMES: _ask_hermes, CLAUDE_CODE: _ask_claude}
 
 
-def run_check(check: str, project: Path, timeout: float | None = None) -> tuple[bool, str]:
+def run_check(check: str, project: Path, timeout: float | None = None, env: Mapping[str, str] | None = None,
+              shown: int = SHOWN_CHARS) -> tuple[bool, str]:
     """Whether the user's command succeeds, and the end of what it printed."""
     timeout = timeout or CHECK_TIMEOUT_SECONDS
-    process = subprocess.Popen(check, shell=True, cwd=project, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    process = subprocess.Popen(check, shell=True, cwd=project, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, start_new_session=os.name != "nt")
     try:
         out, _ = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         _kill(process)  # with what the shell started, else it runs on beside the next agent
-        return False, f"stopped after {timeout:g} s"
+        return False, f"{OUT_OF_TIME} {timeout:g} s"
     except BaseException:
         _kill(process)
         raise
-    return process.returncode == 0, out.decode("utf-8", "replace").strip()[-SHOWN_CHARS:]
+    return process.returncode == 0, out.decode("utf-8", "replace").strip()[-shown:]
 
 
 def _allowed(check: str | None) -> tuple[str, ...]:
