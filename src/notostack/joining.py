@@ -38,7 +38,7 @@ from notostack.delegate import (
 from notostack.fileio import atomic_write_text, file_lock
 from notostack.gateway import GatewayError
 from notostack.ledger import warn_stderr
-from notostack.private import MARK, brings_mark
+from notostack.private import FILENAME, MARK, brings_mark
 from notostack.settings import SettingsError
 from notostack.task_log import patch_size
 from notostack.work import CHECK_TIMEOUT_SECONDS, OUT_OF_TIME, SHOWN_CHARS, run_check
@@ -86,7 +86,13 @@ def _undisturbed() -> Iterator[None]:
 def snapshot(home: Path, project: Path, task: str, include: Sequence[str]) -> Snapshot:
     """The project as it is, never with half of another run's change in it."""
     with _lock(home):
-        return take_snapshot(project, task, include)
+        found = take_snapshot(project, task, include)
+    asked = {Path(os.path.normpath(project / name)).resolve() for name in include}
+    for name in found.listed:
+        if (found.root / name).resolve() in asked:
+            raise DelegateError(f"--include {name}: this is on the list of private files. If it holds nothing private, "
+                                f"write a line with `!` and its name into {FILENAME}")
+    return found
 
 
 class Journal:
@@ -286,11 +292,23 @@ class Copy:
             env = {**os.environ, "TMPDIR": scratch, "TEMP": scratch, "TMP": scratch, PORT_ENV: str(_free_port()), "PYTHONDONTWRITEBYTECODE": "1"}
             if self.is_boxed:
                 env = {**sandbox.clean_env(env)}
+                packages = [folder / DEPENDENCIES for folder in (project, self.snapshot.root)]  # the second for a part of a workspace
                 command = shlex.join(sandbox.wrap(["/bin/sh", "-c", command], self.folder, env, writable=(self.worktree, Path(scratch)),
-                                                  readable=(target,) if (target := (project / DEPENDENCIES)).is_dir() else ()))
+                                                  readable=[path for folder in packages if folder.is_dir() for path in (folder, folder.resolve())]))
             is_good, output = run_check(command, self.folder, min(CHECK_TIMEOUT_SECONDS, max(seconds, MIN_RETRY_SECONDS)), env, WHOLE_OUTPUT)
         self.restore(tree)
         return is_good, output.replace(scratch, "TMP")
+
+    def patch_for(self, now: Snapshot) -> bytes:
+        """The change as it fits the project's own files, in which the keys are that the copy has a mark for."""
+        if not {*self.names} & {*now.cleaned}:
+            return self.patch.read_bytes()
+        try:
+            mine = self._git("commit-tree", self.freeze(), "-p", now.commit, "-m", "notostack: for one task").decode().strip()
+            whole = _git(now.root, "merge-tree", "--write-tree", f"--merge-base={now.commit}", now.source, mine).decode().split()[0]
+        except DelegateError:
+            raise DelegateError("the change touches a line beside a key that was replaced in the copy, so it needs a look first") from None
+        return _git(now.root, "diff", "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", now.source, whole)
 
     def check_before(self, command: str, project: Path, seconds: float) -> tuple[bool, str]:
         """The same check without the agent's change."""
@@ -412,6 +430,9 @@ class Joiner:
             if base not in self._before:
                 self._before[base] = self.copy.check_before(self.command, self.project, self.left())
             if not self._before[base][0] and _adds_no_failure(self._before[base][1], output):
+                if self.copy.is_boxed:  # then no check would have seen the change
+                    return self._refuse(f"in the sandbox the check `{self.command}` also fails without the change, so it says nothing. "
+                                        f"It ends with:\n{shown}")
                 return False
             if (self.journal.is_first() or self._wait()) and self._has_moved():
                 continue  # what was missing may have come from another part
@@ -478,14 +499,19 @@ class Joiner:
             if brings_mark(self.copy.patch.read_bytes()):
                 return None, f"it would write `{MARK}` where a key was, so it needs a look first"
             fresh = [name for name in files if not (self.copy.snapshot.root / name).exists()]
+            shown, patch, own = _change(self.copy.patch), self.copy.patch.read_bytes(), self.copy.patch_for(now)
             self._state(APPLYING, files=list(files))
             with _undisturbed():
                 try:
+                    if own != patch:  # in the file, so that a run which is killed here can be cleared up
+                        self.copy.patch.chmod(0o600)
+                        self.copy.patch.write_bytes(own)
                     _git(self.copy.snapshot.root, "apply", str(self.copy.patch))
                 except DelegateError as exc:
+                    self.copy.patch.write_bytes(patch)
                     self.journal.write(state=READY)
                     return None, str(exc)
-                self._said.append(f"applied to {_names(files)}\n{_change(self.copy.patch)}\n")
+                self._said.append(f"applied to {_names(files)}\n{shown}\n")
                 self._is_applied = True
                 self.note(f"applied to {_names(files)}")
                 print(f"applied to {_names(files)}", file=sys.stderr)  # now: the run may be stopped before it says so at its end
@@ -501,8 +527,7 @@ class Joiner:
         if self.command is None:
             return self._done(True, "no check is saved for this project, so run its tests")
         if self.copy.is_boxed:
-            text = "succeeds in the copy" if judged else "FAILS in the copy, and also without the change"
-            return self._done(bool(judged), f"the check `{self.command}` {text}. With the setting `sandbox` it does not run in the project")
+            return self._done(True, f"the check `{self.command}` succeeds in the copy. With the setting `sandbox` it does not run in the project")
         begun = time.monotonic()
         is_good, output = run_check(self.command, self.project, min(CHECK_TIMEOUT_SECONDS, max(self.left(), MIN_RETRY_SECONDS)),
                                     shown=WHOLE_OUTPUT)

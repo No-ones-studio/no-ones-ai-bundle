@@ -191,7 +191,8 @@ def sweep(home: Path) -> None:
                 _, root, facts = read_journal(owner)
                 name = owner.stem
                 for leftover in Path(tempfile.gettempdir()).glob(f"notostack-{name}-*"):
-                    _stop_background_hermes(leftover, False)
+                    if not facts.get("is_boxed"):  # its number belongs to another process out here
+                        _stop_background_hermes(leftover, False)
                     shutil.rmtree(leftover, ignore_errors=True)
                 try:
                     recover(home, name, root, facts)
@@ -213,6 +214,7 @@ class Snapshot:
     missing: tuple[str, ...]  # files new to git that are not in the commit
     listed: tuple[str, ...] = ()  # private files that were left out (private.py)
     cleaned: tuple[str, ...] = ()  # files in which a key was replaced
+    source: str = ""  # the commit before that
 
 
 @dataclass(frozen=True)
@@ -305,14 +307,11 @@ def take_snapshot(project: Path, task: str = "", include: Sequence[str] = ()) ->
     named = [name for name in files if name in included or _is_named(name, starts, task) or inside != "." and name.startswith(f"{inside}/")
              and _is_named(name[len(inside) + 1:], starts[:2], task)]
     hidden = private.new_files_kept_out(_git, root, named)
-    if hidden & included:
-        raise DelegateError(f"--include {min(hidden & included)}: this is on the list of private files. If it holds nothing private, "
-                            f"write a line with `!` and its name into {private.FILENAME}")
     named = [name for name in named if name not in hidden]
     if named:
         commit = _with_files(root, commit, named)
-    commit, listed, cleaned = private.take_out(_git, root, commit)
-    return Snapshot(root, commit, tuple(name for name in names if name not in named), (*listed, *sorted(hidden)), cleaned)
+    source, (commit, listed, cleaned) = commit, private.take_out(_git, root, commit)
+    return Snapshot(root, commit, tuple(name for name in names if name not in named), (*listed, *sorted(hidden)), cleaned, source)
 
 
 def _with_files(root: Path, commit: str, names: Sequence[str]) -> str:
@@ -671,6 +670,7 @@ def ask_hermes(
     timeout: float, log: RunLog, helper: Model | None = None, can_choose: bool = False,
     thinking: str | None = None, box: Box | None = None,
 ) -> str:
+    task = private.redact(task)
     chosen = ["--provider", PROVIDER, "-m", routed.id] if routed else ["-m", model] if model else []
     # HERMES_WRITE_SAFE_ROOT: Hermes's own switch that keeps its file tools from writing anywhere else.
     env = {**os.environ, RUNNING_ENV: "1", PROJECT_ENV: str(project), "HERMES_WRITE_SAFE_ROOT": str(cwd)}
@@ -929,7 +929,7 @@ def delegate(
         log.note(TEXT, f"effort for this task: {thinking} (for models that know such a field)")
     failure: str | None = "it was stopped"
     journal = joining.Journal(home, name, snapshot.root, state=joining.RUNNING, commit=snapshot.commit, writes=write,
-                              applies=apply, caller=caller)
+                              applies=apply, caller=caller, is_boxed=is_boxed)
     copy: joining.Copy | None = None
     worker: _Worker | None = None
     joiner: joining.Joiner | None = None

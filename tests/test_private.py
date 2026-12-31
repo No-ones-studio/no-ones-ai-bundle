@@ -7,7 +7,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from notostack import private
+from notostack import joining, private
 from notostack.adapters import openai_compatible
 from notostack.delegate import DelegateError, _git, take_snapshot
 
@@ -30,8 +30,16 @@ class RedactTests(unittest.TestCase):
 
     def test_a_private_key_read_with_line_numbers_is_found(self):
         numbered = "\n".join(f"{number}|{line}" for number, line in enumerate(KEYS["pem"].split("\n"), 1))
-        for text in (numbered, KEYS["pem"].replace("\n", "\\n")):
+        header = KEYS["pem"].replace("KEY-----\n", "KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00FF\n\n", 1)
+        deep = KEYS["pem"].replace("\n", "\n" + " " * 24)
+        read = "\n".join(f"{number}|    {line}" for number, line in enumerate(KEYS["pem"].split("\n"), 1))
+        for text in (numbered, KEYS["pem"].replace("\n", "\\n"), header, deep, read):
             self.assertNotIn(BODY[:20], private.redact(text))
+
+    def test_a_key_beside_a_word_like_example_is_found(self):
+        for name in ("aws", "github"):
+            for after in ("/your-bucket", "/example-repo", "-fake", ".0000"):
+                self.assertNotIn(KEYS[name], private.redact(KEYS[name] + after))
 
     def test_words_examples_and_the_patterns_themselves_stay(self):
         for text in ("sk-learn and risk-averse people", "AKIAIOSFODNN7EXAMPLE", "ghp_" + "x" * 36, "sk-ant-stand-in-" + "0" * 30,
@@ -87,8 +95,43 @@ class CopyTests(unittest.TestCase):
         snapshot = take_snapshot(self.root, "read sub/.env and plain.py")
         self.assertNotIn("sub/.env", self.names(snapshot))
         self.assertIn("sub/.env", snapshot.listed)
+        self.put("certs/server.key", "x\n")
+        self.put("certs/notes.txt", "x\n")
+        home = self.root / ".git"  # somewhere for the lock
         with self.assertRaisesRegex(DelegateError, "private files"):
-            take_snapshot(self.root, "", ["sub/.env"])
+            joining.snapshot(home, self.root, "", ["sub/.env"])
+        found = joining.snapshot(home, self.root, "", ["."])  # a folder brings what may go in
+        self.assertIn("certs/notes.txt", self.names(found))
+        self.assertNotIn("certs/server.key", self.names(found))
+
+    def test_nothing_of_what_was_taken_out_is_in_the_history_of_the_copy(self):
+        said = self.git("log", "-p", "--all", take_snapshot(self.root).commit, "--not", "HEAD")
+        self.assertNotIn(KEYS["aws"], said)
+        self.assertNotIn(KEYS["aws"], self.git("log", "-p", take_snapshot(self.root).commit))
+
+    def test_attributes_filters_colors_and_capitals_hide_nothing(self):
+        self.put(".gitattributes", "*.lock -diff\n*.enc filter=demo\n*.sealed filter=git-crypt\n")
+        self.git("config", "filter.demo.clean", "rev")
+        self.git("config", "filter.demo.smudge", "rev")
+        self.git("config", "color.ui", "always")
+        self.put("a.lock", KEYS["aws"])
+        self.put("b.enc", f"key {KEYS['aws']}\n")
+        self.put("c.enc", "nothing\n")
+        self.put("d.sealed", "password\n")
+        self.put("PROD.PFX", "x")
+        self.git("add", ".")
+        self.git("commit", "-qm", "two")
+        snapshot = take_snapshot(self.root)
+        self.assertIn("a.lock", snapshot.cleaned)
+        self.assertLessEqual({"b.enc", "d.sealed", "PROD.PFX"}, {*snapshot.listed})
+        self.assertIn("c.enc", self.names(snapshot))
+
+    def test_a_private_file_outside_a_sparse_checkout_is_no_error(self):
+        self.put("web/x", "x")
+        self.git("add", ".")
+        self.git("commit", "-qm", "two")
+        self.git("sparse-checkout", "set", "web")
+        self.assertIn("deep/server.pem", take_snapshot(self.root).listed)
 
     def test_a_project_without_anything_private_keeps_its_commit(self):
         self.git("rm", "-rq", "--cached", ".env", "deep", "customers", ".notoignore", "app.py")

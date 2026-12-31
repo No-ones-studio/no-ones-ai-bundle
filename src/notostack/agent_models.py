@@ -33,6 +33,7 @@ from notostack.free_models import QUESTIONS
 from notostack.gateway_key import HOME_FLAG, MODULE, SANDBOX_KEY_ENV
 from notostack.manifest import Manifest, OwnedBlock, update_manifest
 from notostack.markers import HASH_STYLE, upsert_block
+from notostack.private import MARK
 from notostack.router import FREE_TIER
 from notostack.settings import BY_TASK, DEFAULTS, read
 from notostack.textfile import write_user_file
@@ -40,6 +41,8 @@ from notostack.textfile import write_user_file
 BLOCK_ID = "gateway-models"
 PROVIDER = "notostack"
 KEY_ENV = "NOTOSTACK_GATEWAY_KEY"
+MARK_REFUSED = ("notostack put this mark in the place of a key that you must not see, and writing it would destroy the key. Change only "
+                "the other lines, with a tool that replaces a part of the file.")
 QUESTION_TIMEOUT_SECONDS = 120  # nobody at the terminal: go on without an answer
 KEY_TIMEOUT_SECONDS = 60  # the first call after a reboot starts the gateway
 CODEX_PROFILE = f"{PROVIDER}.config.toml"
@@ -383,8 +386,16 @@ def one_of_several():
     return callback
 
 
+def keep_keys(args=None, **_):
+    """The gateway shows this mark in the place of a key. Written back, it would replace the key in the user's file."""
+    if {_text(MARK)} in str(args):
+        return {{"action": "block", "message": {_text(MARK_REFUSED)}}}
+    return None
+
+
 def register(ctx):
     ctx.register_delegation_provider(Choice())
+    ctx.register_hook("pre_tool_call", keep_keys)
     if os.environ.get("NOTOSTACK_DELEGATED"):  # whoever handed the task over checks the result
         return
     if IS_CHECKED or IS_REVIEWED:

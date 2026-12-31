@@ -68,7 +68,7 @@ class RotationTests(unittest.TestCase):
         await send({"type": "http.response.body", "body": said.encode(), "more_body": True})
         await send({"type": "http.response.body", "body": b"end"})
 
-    def ask(self, model="notostack-free", key=MASTER, **more):
+    def ask(self, model="notostack-free", key=MASTER, path=CHAT, **more):
         self.asked, sent = [], []
         body = json.dumps({"model": model, **more}).encode()
 
@@ -78,7 +78,7 @@ class RotationTests(unittest.TestCase):
         async def send(message):
             sent.append(message)
 
-        scope = {"type": "http", "method": "POST", "path": CHAT, "headers": [
+        scope = {"type": "http", "method": "POST", "path": path, "headers": [
             (b"authorization", f"Bearer {key}".encode()), (b"content-length", str(len(body)).encode())]}
         asyncio.run(self.guard(scope, receive, send))
         return sent[0]["status"], b"".join(message.get("body", b"") for message in sent)
@@ -110,7 +110,8 @@ class RotationTests(unittest.TestCase):
         for model in ("notostack-free", "a", "home"):
             for key_name in (MASTER, LOCAL):
                 self.ask(model, key_name, messages=[{"role": "tool", "content": [{"type": "text", "text": f"x {key} own-key"}]}])
-        self.assertEqual(len(seen), 3)
+        self.ask("a", path="/v1/messages", messages=[{"role": "user", "content": f"{key} own-key"}])
+        self.assertEqual(len(seen), 4)
         self.assertFalse([body for body in seen if key in body or "own-key" in body or MARK not in body])
 
     def test_a_silent_model_is_given_up(self):

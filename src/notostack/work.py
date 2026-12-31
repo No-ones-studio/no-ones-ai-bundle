@@ -140,7 +140,7 @@ class Turn:
 def _ask_hermes(prompt: str, project: Path, model: str | None, tools: tuple[str, ...], timeout: float) -> Completion:
     with tempfile.TemporaryDirectory() as directory:
         usage = Path(directory, "usage.json")
-        command = ["hermes", "-z", prompt, "--usage-file", str(usage), *(["-m", model] if model else [])]
+        command = ["hermes", "-z", redact(prompt), "--usage-file", str(usage), *(["-m", model] if model else [])]
         code, out, err = _run(command, project, os.environ, timeout)
         ran, tokens, _, is_failed = _hermes_usage(usage)
     answer = Completion(out.strip(), ran, tokens)

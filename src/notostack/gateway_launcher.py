@@ -279,12 +279,12 @@ class Guard:
         if scope["type"] == "http" and scope["method"] == "GET" and scope["path"] in MODEL_PATHS:
             return await _reply(send, 200, self._listing(is_local))
         is_chat = scope["type"] == "http" and scope["method"] == "POST" and scope["path"] in CHAT_PATHS
-        if not is_chat:
-            if is_master:
-                return await self._app(scope, receive, send)
+        if not is_chat and is_local:
             if scope["type"] != "http":
                 return await send({"type": "websocket.close", "code": 1008})
             return await _refuse(send, "this key opens only the chat and responses endpoints")
+        if not is_chat and (scope["type"] != "http" or scope["method"] != "POST"):
+            return await self._app(scope, receive, send)
         body = await _body(receive)
         try:
             data = json.loads(body)
@@ -294,6 +294,8 @@ class Guard:
         if clean != data:
             data, body = clean, json.dumps(clean).encode()
             scope = _with_length(scope, body)
+        if not is_chat:
+            return await Attempt(self._app, scope, receive, send, body, None).run()
         refusal = self._refusal(data) if is_local else None
         if refusal:
             return await _refuse(send, refusal)

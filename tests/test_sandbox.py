@@ -62,7 +62,8 @@ class SandboxTests(unittest.TestCase):
         self.assertEqual((self.copy / ".git").read_text(), "gitdir: x")
 
     def test_keys_of_the_environment_stay_outside(self):
-        env = sandbox.clean_env({"OPENAI_API_KEY": "a", "GH_TOKEN": "b", "SSH_AUTH_SOCK": "c", "DB_PASSWORD": "d", "LANG": "C", "PATH": "/bin"})
+        env = sandbox.clean_env({"OPENAI_API_KEY": "a", "GH_TOKEN": "b", "SSH_AUTH_SOCK": "c", "DB_PASSWORD": "d", "LANG": "C", "PATH": "/bin",
+                                 "DATABASE_URL": "postgres://app:hunter2@db/prod", "MYSQL_PWD": "e", "PWD_OF": "gh" + "p_" + "q7Zt9KfL2m" * 4})
         self.assertEqual(env, {"LANG": "C", "PATH": "/bin"})
 
     def test_only_the_gateway_can_be_reached(self):
@@ -109,6 +110,14 @@ sys.exit(5)"""
         with mock.patch.dict(os.environ, {"MY_TOKEN": "x"}):
             self.assertEqual(copy.check(check, self.outside, 60)[0], True)
         self.assertEqual(copy.check("exit 3", self.outside, 60)[0], False)
+
+    def test_an_active_virtual_environment_comes_whole(self):
+        (self.outside / ".venv" / "bin").mkdir(parents=True)
+        (self.outside / ".venv" / "pyvenv.cfg").write_text("x")
+        (self.outside / ".venv" / "lib").write_text("packages")
+        path = {"PATH": f"{self.outside}/.venv/bin:{os.environ['PATH']}"}
+        self.assertEqual(self.run_inside(f"cat {self.outside}/.venv/lib", path), (0, "packages"))
+        self.assertNotEqual(self.run_inside(f"cat {self.outside}/secret", path)[0], 0)
 
 
 class WithoutBubblewrapTests(unittest.TestCase):

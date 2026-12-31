@@ -63,6 +63,29 @@ class RepairTests(JoiningSandbox):
                 self.assertEqual(self.left_over(), [path.name for path in self.patches()])
                 self.patches()[-1].unlink()
 
+    def test_a_change_near_a_replaced_key_goes_in_and_the_key_stays(self):
+        key = "gh" + "p_q7Zt9KfL2mXw8RbV4nYc6HdJ3sGp5TaE1uQo"
+        lines = ["one", f"key = {key}", "three", "four", "five"]
+        (self.repo / "a.txt").write_text("\n".join(lines) + "\n")
+        self.git("commit", "-qam", "two")
+
+        def change(old, new):
+            def act(cwd):
+                text = (cwd / "a.txt").read_text()
+                self.assertNotIn(key, text)
+                (cwd / "a.txt").write_text(text.replace(old, new))
+            return act
+
+        self.act = change("four", "4")
+        code, out, err = self.delegate("--apply", "x")
+        self.assertEqual((code, (self.repo / "a.txt").read_text()), (0, "\n".join(lines).replace("four", "4") + "\n"), out + err)
+        self.assertNotIn(key, out + err)
+        self.act = change("one", "1")  # touches the line of the key
+        code, out, err = self.delegate("--apply", "x")
+        self.assertEqual((code, (self.repo / "a.txt").read_text().startswith("one")), (1, True))
+        self.assertIn("beside a key", out + err)
+        self.assertFalse([patch for patch in self.patches() if key in patch.read_text()])
+
     def test_what_the_check_leaves_behind_is_not_part_of_the_change(self):
         self.save_check("Path('report.xml').write_text('x'); Path('a.txt').write_text('by the check')")
         self.act = lambda cwd: (cwd / "new.txt").write_text("x")

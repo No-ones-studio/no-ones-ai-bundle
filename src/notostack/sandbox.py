@@ -15,12 +15,16 @@ import threading
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
+from notostack.private import redact
+
 PROGRAM = "bwrap"
 SYSTEM = ("/usr", "/etc", "/opt", "/nix", "/bin", "/sbin", "/lib", "/lib32", "/lib64")
 # Where programs of the user keep what they need to start. Folders with accounts in them do not belong here.
 TOOLS = (".local/share/uv/python", ".local/share/uv/tools", ".local/share/pnpm", ".local/share/mise/installs", ".nvm/versions", ".pyenv",
-         ".rustup", ".volta", ".bun/bin", ".deno/bin", ".sdkman/candidates")
-PRIVATE_ENV = re.compile(r"KEY|TOKEN|SECRET|PASS(?:WORD|WD|PHRASE)|CREDENTIAL|_AUTH|COOKIE|_SOCK$|^DBUS_|DISPLAY$|^XAUTHORITY$|^XDG_RUNTIME_DIR$", re.IGNORECASE)
+         ".rustup", ".volta", ".bun/bin", ".deno/bin", ".sdkman/candidates", ".cargo/registry", ".cargo/git", "go/pkg/mod", ".m2/repository")
+PRIVATE_ENV = re.compile(r"KEY|TOKEN|SECRET|PASS(?:WORD|WD|PHRASE)|CREDENTIAL|_AUTH|COOKIE|_SOCK$|^DBUS_|DISPLAY$|^XAUTHORITY$|^XDG_RUNTIME_DIR$|_(?:PWD|PAT|DSN)$",
+                         re.IGNORECASE)
+PRIVATE_VALUE = re.compile(r"://[^/\s@:]*:[^/\s@]+@")  # an address with a password in it
 COPY_BYTES = 65536
 SOCKET_NAME = "gateway"
 # Runs inside: passes 127.0.0.1:PORT on to the socket file, and starts the command. Both ways end with the sandbox.
@@ -67,13 +71,15 @@ def require() -> None:
 
 
 def clean_env(env: Mapping[str, str]) -> dict[str, str]:
-    return {name: value for name, value in env.items() if not PRIVATE_ENV.search(name)}
+    return {name: value for name, value in env.items()
+            if not PRIVATE_ENV.search(name) and not PRIVATE_VALUE.search(value) and redact(value) == value}
 
 
 def _tools(env: Mapping[str, str]) -> list[Path]:
     """The folders on PATH and of ``TOOLS`` that the empty home folder would hide."""
     home = Path.home()
     on_path = [Path(part) for part in env.get("PATH", "").split(os.pathsep) if part.startswith("/")]
+    on_path = [path.parent if (path.parent / "pyvenv.cfg").is_file() else path for path in on_path]
     return [path for path in (*on_path, *(home / name for name in TOOLS)) if path.is_dir() and path != home and path.is_relative_to(home)]
 
 

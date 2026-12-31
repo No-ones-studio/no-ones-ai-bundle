@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from helpers_routing import model
+from notostack.private import MARK
 from notostack.agent_models import CODEX_PROFILE, HERMES_PLUGIN, codex_profile, gateway_models, hermes_choice, hermes_plugin, reload_hermes
 from notostack.gateway import GatewayError
 from notostack.manifest import read_manifest
@@ -124,7 +125,10 @@ class ContentTests(unittest.TestCase):
             with mock.patch.dict(sys.modules, fakes):
                 exec(compile(hermes_choice(home), "plugin", "exec"), names)
                 names["register"](ctx)
-                self.assertEqual(sorted(hooks), ["pre_llm_call", "pre_verify"] if is_on else [])
+                self.assertEqual(sorted(hooks), ["pre_llm_call", "pre_tool_call", "pre_verify"] if is_on else ["pre_tool_call"])
+                [keep_keys] = hooks["pre_tool_call"]
+                self.assertEqual(keep_keys(tool_name="write_file", args={"content": f"a\n{MARK}"})["action"], "block")
+                self.assertIsNone(keep_keys(tool_name="write_file", args={"content": "a"}))
                 if not is_on:
                     continue
                 ask, paths = names["check"], [str(inside), str(stray), str(project / "gone.py")]
@@ -178,7 +182,7 @@ class ContentTests(unittest.TestCase):
                 os.environ["NOTOSTACK_DELEGATED"] = "1"
                 hooks.clear()
                 names["register"](mock.Mock(register_hook=lambda name, call: hooks.setdefault(name, []).append(call)))
-                self.assertEqual((hooks, len(asked)), ({}, 3), "whoever handed a task over checks it")
+                self.assertEqual((sorted(hooks), len(asked)), (["pre_tool_call"], 3), "whoever handed a task over checks it")
 
 
     def test_a_review_ends_when_the_user_stops_hermes_or_the_time_is_over(self):
