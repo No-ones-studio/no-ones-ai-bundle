@@ -64,8 +64,10 @@ only when the work is not done twice, so:
 
 1. Do not study the code first. `notostack delegate --to hermes --apply "TASK"`, with run_in_background: true: Hermes works
    in a copy, and its changes come into the files here{check}. Hermes does not see this conversation: give the user's own words, the
-   files they name, and what you know from here. When there are parts that do not touch the same files, start one
-   command for each, all at once, before you edit anything. Leave --model out: another model then takes over when one fails.
+   files they name, and what you know from here. When it has several parts, give them all in one command, before you edit
+   anything: `notostack plan run -`, with {{"parts": [{{"name": "stock", "goal": "...", "files": ["src/stock.py"], "needs": [],
+   "done": "..."}}]}} on stdin. `files` are all that a part may change, `needs` the parts that come before it, and what needs
+   nothing runs side by side. Leave --model out: another model then takes over when one fails.
    Put a new file that git does not know yet into the copy with `--include PATH`.
 2. While it runs, {meanwhile}, and read nothing meanwhile. It prints a line each minute, and nobody can send it a
    message; to change the task, stop the command and start it again. A review or a search for faults goes with --apply

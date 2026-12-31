@@ -130,6 +130,18 @@ def brings_mark(patch: bytes) -> bool:
     return any(line.startswith(b"+") and mark in line for line in patch.split(b"\n"))
 
 
+def listed_names(git: Git, root: Path, names: Sequence[str]) -> set[str]:
+    """Which of these names are listed, whether such files exist or not."""
+    if not names:
+        return set()
+    with tempfile.TemporaryDirectory() as directory:
+        index = Path(directory, "index")
+        empty = git(root, "hash-object", "-w", "--stdin").decode().strip()
+        entries = b"\0".join(f"100644 {empty}\t".encode() + os.fsencode(name) for name in dict.fromkeys(names)) + b"\0"
+        git(root, "update-index", "-z", "--index-info", stdin=entries, index=index)
+        return {*_listed(git, root, index, "--cached")}
+
+
 def new_files_kept_out(git: Git, root: Path, names: Sequence[str]) -> set[str]:
     """Which of these files, new to git, are listed."""
     if not names:

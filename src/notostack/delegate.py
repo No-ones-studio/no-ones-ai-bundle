@@ -226,6 +226,7 @@ class Report:
     patch: Path | None
     files: tuple[str, ...]
     outcome: "Outcome | None" = None  # with ``--apply``: what became of the change
+    outside: str = ""  # what ``--only`` threw away; an outcome says it too
 
 
 def _git(cwd: Path, *args: str, index: Path | None = None, stdin: bytes = b"", allowed: Collection[int] = (0,)) -> bytes:
@@ -312,6 +313,14 @@ def take_snapshot(project: Path, task: str = "", include: Sequence[str] = ()) ->
         commit = _with_files(root, commit, named)
     source, (commit, listed, cleaned) = commit, private.take_out(_git, root, commit)
     return Snapshot(root, commit, tuple(name for name in names if name not in named), (*listed, *sorted(hidden)), cleaned, source)
+
+
+def _inside(root: Path, project: Path, name: str) -> str:
+    """The path from the repository's top folder."""
+    path = os.path.relpath(os.path.normpath(project.resolve() / name), root.resolve())
+    if path.split(os.sep)[0] == ".." or os.path.isabs(path):
+        raise DelegateError(f"--only {name}: it is outside the repository")
+    return Path(path).as_posix()
 
 
 def _with_files(root: Path, commit: str, names: Sequence[str]) -> str:
@@ -884,6 +893,7 @@ class _Worker:
 def delegate(
     home: Path, project: Path, peer: str, task: str, *, write: bool, shell: bool, model: str | None, timeout: float,
     clock: Callable[[], float], include: Sequence[str] = (), thinking: str | None = None, apply: bool = False,
+    only: Sequence[str] = (),
 ) -> Report:
     """``apply``: also check and repair the change in the copy, and put it into the project."""
     from notostack import effort, joining  # imported here: they import this module
@@ -897,6 +907,7 @@ def delegate(
             raise DelegateError(str(exc)) from None
     sweep(home)  # first: a snapshot must not hold half of a killed run's change
     snapshot = joining.snapshot(home, project, task, include)
+    only = tuple(_inside(snapshot.root, project, name) for name in only)
     missing, listed, cleaned = map(_some, (tuple(name for name in snapshot.missing if name not in snapshot.listed), snapshot.listed, snapshot.cleaned))
     if missing:
         warn_stderr(f"{len(set(snapshot.missing) - set(snapshot.listed))} untracked files are not in the copy the other agent sees: {missing}. "
@@ -929,7 +940,7 @@ def delegate(
         log.note(TEXT, f"effort for this task: {thinking} (for models that know such a field)")
     failure: str | None = "it was stopped"
     journal = joining.Journal(home, name, snapshot.root, state=joining.RUNNING, commit=snapshot.commit, writes=write,
-                              applies=apply, caller=caller, is_boxed=is_boxed)
+                              applies=apply, caller=caller, is_boxed=is_boxed, only=only)
     copy: joining.Copy | None = None
     worker: _Worker | None = None
     joiner: joining.Joiner | None = None
@@ -941,7 +952,7 @@ def delegate(
         journal.write(pointer=pointer.decode())
         cwd = worktree / project.resolve().relative_to(snapshot.root.resolve())
         cwd = cwd if cwd.is_dir() else worktree
-        copy = joining.Copy(name, worktree, pointer, snapshot, cwd, base / f"{name}.patch", is_boxed)
+        copy = joining.Copy(name, worktree, pointer, snapshot, cwd, base / f"{name}.patch", is_boxed, only=only)
         worker = _Worker(home, project, peer, write, shell, model, cwd, usage, catalog, log, end, clock, copy.collect, worktree if is_boxed else None)
         answer = worker.ask(task + rules, thinking)
         files = copy.collect() if write else ()
@@ -962,7 +973,7 @@ def delegate(
         patch = copy.patch if copy.patch.is_file() else None
         ended = (task_log.REPORTED if not files else task_log.PATCH if outcome is None
                  else task_log.APPLIED if outcome.is_applied else task_log.NOT_APPLIED)
-        return Report(answer.text, answer.model, worker.tokens, worker.cost_usd, patch, files, outcome)
+        return Report(answer.text, answer.model, worker.tokens, worker.cost_usd, patch, files, outcome, "\n".join(copy.said()))
     except AdapterError as exc:
         failure, ended = str(exc), task_log.BROKEN
         if write and copy and copy.collect():
@@ -1047,6 +1058,9 @@ def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser
     parser.add_argument("--include", action="append", default=[], metavar="PATH",
                         help="a file or folder that is new to git and that the agent needs too; `.` means every one that is "
                              "not hidden. Can be given more than once")
+    parser.add_argument("--only", action="append", default=[], metavar="PATH",
+                        help="with --write or --apply: the change may hold only this file or folder, and the rest of it is thrown "
+                             "away. Can be given more than once")
     parser.add_argument("--thinking", choices=("low", "medium", "high"),
                         help="how long it thinks before each step (default: a small model reads the task and decides)")
     parser.add_argument("--timeout", type=float, metavar="SECONDS", help="default: the setting delegate-seconds")
@@ -1099,7 +1113,7 @@ def _run_task(args: argparse.Namespace, home: Path, clock: Callable[[], float]) 
         else "the task is empty" if not task.strip()
         else f"the task is longer than {MAX_TASK_CHARS} characters; name files instead" if len(task) > MAX_TASK_CHARS
         else "--shell is for Hermes only" if args.shell and args.to != HERMES
-        else "--json does not go with --apply" if args.json and args.apply
+        else "--only goes with --write or --apply" if args.only and not (args.write or args.apply)
         else "--timeout must be more than 0" if args.timeout is not None and not args.timeout > 0
         else None
     )
@@ -1112,7 +1126,7 @@ def _run_task(args: argparse.Namespace, home: Path, clock: Callable[[], float]) 
             raise DelegateError("the working directory no longer exists")
         seconds = args.timeout or read(home)["delegate-seconds"]
         report = delegate(home, project, args.to, task, write=args.write or args.apply, shell=args.shell, model=args.model,
-                          timeout=seconds, clock=clock, include=args.include, thinking=args.thinking, apply=args.apply)
+                          timeout=seconds, clock=clock, include=args.include, thinking=args.thinking, apply=args.apply, only=args.only)
     except (DelegateError, AdapterError, CatalogError, GatewayError, LedgerTooNew, ManifestError, SecretsError, SettingsError,
             OSError) as exc:
         if args.json:
@@ -1129,9 +1143,13 @@ def _run_task(args: argparse.Namespace, home: Path, clock: Callable[[], float]) 
         print(json.dumps({
             "agent": args.to, "model": report.model, "tokens": report.tokens, "cost_usd": report.cost_usd,
             "report": text, "patch": str(report.patch) if report.patch else None, "files": report.files,
-            "warning": NO_CHANGE if args.write and not report.patch else None, "could_run_commands": args.shell,
+            "warning": NO_CHANGE if (args.write or args.apply) and not report.files else None, "could_run_commands": args.shell,
+            **({"thrown_away": report.outside} if report.outside else {}),
+            **({"result": report.outcome.short if report.outcome else report.outside, "whole_result": report.outcome.text if report.outcome else "",
+                "applied": bool(report.outcome and report.outcome.is_applied),
+                "failed_before": bool(report.outcome and report.outcome.failed_before)} if args.apply else {}),
         }, ensure_ascii=False))
-        return 0
+        return 0 if report.outcome is None or report.outcome.is_good else FAILURE_EXIT_CODE
     print(text if args.shell or args.to != HERMES else f"{UNCHECKED}\n\n{text}")
     is_good = True
     if report.outcome:
@@ -1142,6 +1160,8 @@ def _run_task(args: argparse.Namespace, home: Path, clock: Callable[[], float]) 
               f"repository's top directory: git apply {shlex.quote(str(report.patch))}")
     elif args.write or args.apply:
         print(f"\n{NO_CHANGE}")
+    if report.outside and not report.outcome:
+        print(report.outside)
     if args.to == HERMES and not (args.write or args.apply):
         print(f"\n{FIX_IT}")
     print(f"{args.to}: {report.model}, {report.tokens} tokens"

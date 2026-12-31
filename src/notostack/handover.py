@@ -36,12 +36,12 @@ READS = frozenset(("cat", "cd", "cut", "diff", "du", "echo", "false", "file", "f
                    "sort", "stat", "tail", "tree", "true", "uniq", "wc", "which"))
 NOTOSTACK_READS = frozenset(("doctor", "gateway status", "help", "ledger show", "models", "report", "secret list", "settings", "version"))
 GIT_READS = frozenset(("blame", "diff", "grep", "log", "ls-files", "show", "status"))
-HANDOVER = re.compile(r"\bnotostack\s+delegate\b")
+HANDOVER = re.compile(r"\bnotostack\s+(?:delegate|plan\s+run)\b")
 QUIET = re.compile(r"\d?>>?\s*(?:/dev/null|&\d)")
 WHY = """[notostack] The user has set that Hermes does large jobs, and this message holds one, so {what} waits for Hermes. Hand the
-work over now: `notostack delegate --to hermes --apply "TASK"`, with run_in_background: true. As soon as that command
-has ended, well or badly, you can edit again. Do not look for a way around this. If Hermes cannot do the job, tell the user why in one
-sentence and stop: the user's next message lifts this."""
+work over now: `notostack delegate --to hermes --apply "TASK"`, or `notostack plan run -` for several parts, with
+run_in_background: true. As soon as that command has ended, well or badly, you can edit again. Do not look for a way around
+this. If Hermes cannot do the job, tell the user why in one sentence and stop: the user's next message lifts this."""
 AGENT_WHY = """[notostack] Give this to Hermes instead: it works on free and local models and does not use the Claude quota.
 `notostack delegate --to hermes "TASK"` reads and reports; add `--apply` when it shall change files. Run it with
 run_in_background: true, one command for each part, all parts at once, and leave --model out. Hermes sees the files of the

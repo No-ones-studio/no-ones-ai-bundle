@@ -750,7 +750,7 @@ def _kept_lines(home: Path) -> list[str]:
     names = (LOG_FILENAME, ROTATED_FILENAME, LOCK_FILENAME, LEDGER_FILENAME, LEDGER_FILENAME + LOCK_SUFFIX,
              task_log.FILENAME, task_log.FILENAME + ".1", task_log.FILENAME + LOCK_SUFFIX, limits.FILENAME)
     kept = [home / name for name in names if (home / name).exists()]
-    kept += sorted((home / DELEGATE_DIRNAME).glob("*.patch"))
+    kept += sorted([*(home / DELEGATE_DIRNAME).glob("*.patch"), *(home / DELEGATE_DIRNAME).glob("*.txt")])
     kept += sorted((home / addons.DIRNAME).glob(f"*/{addons.FILENAME}"))
     if not kept:
         return []

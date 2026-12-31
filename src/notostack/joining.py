@@ -174,8 +174,8 @@ def recover(home: Path, name: str, root: Path, facts: dict[str, Any]) -> None:
         warn_stderr(_undo_half(root, patch, facts.get("files", ())))
         return
     if facts.get("writes") and facts.get("state") in (RUNNING, REPAIRING) and worktree.is_dir():
-        saved = _collect(worktree, facts["pointer"].encode(), Snapshot(root, facts["commit"], ()), patch)[0]
-        if saved is None:
+        copy = Copy(name, worktree, facts["pointer"].encode(), Snapshot(root, facts["commit"], ()), worktree, patch, only=tuple(facts.get("only", ())))
+        if not copy.collect():
             return
     if patch.is_file():
         warn_stderr(f"a run was killed; it may not have finished, but its changes so far are in {patch}")
@@ -238,6 +238,8 @@ class Copy:
     is_boxed: bool = False  # the setting `sandbox`: its check sees nothing else
     size: tuple[int, int] = (0, 0)  # lines added and removed by the last change that was collected
     names: tuple[str, ...] = ()  # and its files
+    only: tuple[str, ...] = ()  # the files and folders that it may change; none named: all
+    outside: tuple[str, ...] = ()  # what else it changed, which was thrown away
 
     def _git(self, *args: str) -> bytes:
         if not _is_safe_for_git(self.worktree, self.pointer):
@@ -257,7 +259,27 @@ class Copy:
         self._git("read-tree", "--reset", "-u", tree)
         self.folder.mkdir(parents=True, exist_ok=True)  # git keeps no empty folder
 
+    def _keep_only(self) -> None:
+        """Put back what is not this part's to change."""
+        self._git("add", "--all")
+        def changed(kinds: str) -> list[str]:
+            found = self._git("diff", "--cached", "--name-only", "--no-renames", f"--diff-filter={kinds}", "-z", self.snapshot.commit)
+            return [name for name in map(os.fsdecode, filter(None, found.split(b"\0"))) if not any(covers(own, name) for own in self.only)]
+
+        new, old = changed("A"), changed("a")
+        # The new ones first: a file may have become a folder, or a folder a file.
+        for names, args in ((new, ("rm", "-r", "-f", "-q")), (old, ("restore", f"--source={self.snapshot.commit}", "--staged", "--worktree"))):
+            for start in range(0, len(names), 200):
+                self._git("--literal-pathspecs", *args, "--", *names[start:start + 200])
+        self.folder.mkdir(parents=True, exist_ok=True)  # git takes an empty folder away
+        self.outside = tuple(sorted({*self.outside, *new, *old}))
+
+    def said(self) -> list[str]:
+        return [f"it also changed {_names(self.outside)}. That is not in the change, because this task may not change it"] if self.outside else []
+
     def collect(self) -> tuple[str, ...]:
+        if self.only:
+            self._keep_only()
         files = _collect(self.worktree, self.pointer, self.snapshot, self.patch)[1]
         if files:
             self.size, self.names = patch_size(self.patch), files
@@ -284,6 +306,8 @@ class Copy:
 
     def check(self, command: str, project: Path, seconds: float) -> tuple[bool, str]:
         """Run the project's check here, and take away what it leaves behind."""
+        if self.only:
+            self._keep_only()  # what is judged must be what goes in
         tree = self.freeze()
         self.restore(tree)
         with self._dependencies(command, project), tempfile.TemporaryDirectory(
@@ -341,6 +365,16 @@ class Outcome:
     is_good: bool
     text: str
     is_applied: bool
+    changes: tuple[str, ...] = ()  # the changes as printed in ``text``
+    failed_before: bool = False  # it is applied, and the project's check fails as it did without it
+
+    @property
+    def short(self) -> str:
+        """The text without the changes themselves."""
+        text = self.text
+        for change in self.changes:
+            text = text.replace(f"\n{change}", "")
+        return text
 
 
 @dataclass
@@ -359,7 +393,8 @@ class Joiner:
 
     def __post_init__(self) -> None:
         self.repairs, self._failure, self._said = 0, "", []
-        self._is_applied = False
+        self._is_applied = self._failed_before = False
+        self._changes: list[str] = []
         self.checked: bool | None = None  # what the last check said
         self._open = ""  # how the check fails in the project, while the agent repairs that
         self._new = frozenset(self.copy.snapshot.missing)  # files that git did not know, and this copy did not get
@@ -384,7 +419,7 @@ class Joiner:
             if not files and self._open:
                 return self._done(False, self._open)
             if not files and not self._was_there:
-                return Outcome(False, "\n".join([*self._said, "NOT applied: the agent took its own change back"]), False)
+                return self._outcome(False, "NOT applied: the agent took its own change back", False)
             if not files:
                 return self._done(True, "the project has this change already, so nothing was left to apply")
             judged = self._pass_check() if self.command else None
@@ -512,6 +547,7 @@ class Joiner:
                     self.journal.write(state=READY)
                     return None, str(exc)
                 self._said.append(f"applied to {_names(files)}\n{shown}\n")
+                self._changes.append(shown)
                 self._is_applied = True
                 self.note(f"applied to {_names(files)}")
                 print(f"applied to {_names(files)}", file=sys.stderr)  # now: the run may be stopped before it says so at its end
@@ -540,6 +576,7 @@ class Joiner:
             return self._done(True, f"the check `{self.command}` succeeds")
         why = "it succeeded in the copy, so look at what differs here" if judged else "in the copy it failed the same way without the change"
         failure = f"the check `{self.command}` FAILS ({why}) and ends with:\n{shown}"
+        self._failed_before = judged is False
         if judged is False and self.journal.is_first():
             self.copy.go_on()
             self._open = failure
@@ -548,14 +585,23 @@ class Joiner:
         return self._done(False, failure)
 
     def _done(self, is_good: bool, text: str) -> Outcome:
-        return Outcome(is_good, "\n".join([*self._said, text]), True)
+        return self._outcome(is_good, text, True)
+
+    def _outcome(self, is_good: bool, text: str, is_applied: bool) -> Outcome:
+        return Outcome(is_good, "\n".join([*self._said, *self.copy.said(), text]), is_applied, tuple(self._changes),
+                       is_applied and not is_good and self._failed_before)
 
     def _refuse(self, why: str) -> Outcome:
         where = f"\nThe change is in {shlex.quote(str(self.copy.patch))}" if self.copy.patch.is_file() else ""
         if self._is_applied:
-            return Outcome(False, "\n".join([*self._said, f"The change above IS in the files, and in the project {self._open or 'its check has not run'}\n"
-                                                           f"Its repair did not go in: {why}{where}"]), True)
-        return Outcome(False, "\n".join([*self._said, f"NOT applied: {why}{where}"]), False)
+            return self._outcome(False, f"The change above IS in the files, and in the project {self._open or 'its check has not run'}\n"
+                                        f"Its repair did not go in: {why}{where}", True)
+        return self._outcome(False, f"NOT applied: {why}{where}", False)
+
+
+def covers(owner: str, path: str) -> bool:
+    """Whether ``path`` is this file, or in this folder."""
+    return owner in (".", path) or path.startswith(f"{owner}/")
 
 
 def _names(files: Sequence[str]) -> str:

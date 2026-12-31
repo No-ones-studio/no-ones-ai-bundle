@@ -63,6 +63,70 @@ class RepairTests(JoiningSandbox):
                 self.assertEqual(self.left_over(), [path.name for path in self.patches()])
                 self.patches()[-1].unlink()
 
+    def test_only_the_named_files_are_changed(self):
+        (self.repo / "b.txt").write_text("b\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "two")
+
+        def act(cwd):
+            for name in ("a.txt", "b.txt", "extra.txt", "src/new.txt"):
+                (cwd / name).parent.mkdir(exist_ok=True)
+                (cwd / name).write_text("changed\n")
+
+        self.act = act
+        code, out, err = self.delegate("--apply", "--json", "--only", "a.txt", "--only", "src", "x")
+        said = json.loads(out)
+        self.assertEqual((code, sorted(said["files"]), said["applied"], self.git("status", "--short", "-uall").split()),
+                         (0, ["a.txt", "src/new.txt"], True, ["M", "a.txt", "??", "src/new.txt"]), err)
+        self.assertIn("also changed 2 files: b.txt, extra.txt", said["result"])
+        self.assertNotIn("+changed", said["result"])
+        self.assertIn("+changed", said["whole_result"])
+        self.assertIn("outside the repository", self.delegate("--apply", "--only", "../x", "x")[2])
+
+    def test_a_file_outside_that_became_a_folder_costs_nothing(self):
+        (self.repo / "b").write_text("b\n")
+        (self.repo / "d").mkdir()
+        (self.repo / "d" / "x").write_text("x\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "two")
+
+        def act(cwd):
+            (cwd / "a.txt").write_text("changed\n")
+            (cwd / "b").unlink()
+            (cwd / "b").mkdir()
+            (cwd / "b" / "new").write_text("n\n")
+            (cwd / "d" / "x").unlink()
+            (cwd / "d").rmdir()
+            (cwd / "d").write_text("d\n")
+
+        self.act = act
+        code, out, err = self.delegate("--apply", "--only", "a.txt", "x")
+        self.assertEqual((code, self.git("status", "--short", "-uall").split()), (0, ["M", "a.txt"]), out + err)
+        self.assertIn("also changed 4 files: b, b/new, d, d/x", out)
+
+    def test_a_repair_outside_the_named_files_does_not_count(self):
+        self.save_check("assert Path('a.txt').read_text() != 'y\\n' or Path('b.txt').exists(), 'no b'")
+        self.act = lambda cwd: [(cwd / name).write_text("y\n") for name in ("a.txt", "b.txt")]
+        code, out, _ = self.delegate("--apply", "--only", "a.txt", "x")
+        self.assertEqual((code, (self.repo / "a.txt").read_text()), (1, "one\n"))
+        self.assertIn("NOT applied", out)
+
+    def test_a_fault_that_was_there_before_is_marked(self):
+        self.save_check("raise SystemExit('old fault')")
+        self.act = lambda cwd: (cwd / "a.txt").write_text("x\n")
+        said = json.loads(self.delegate("--apply", "--json", "x")[1])
+        self.assertEqual((said["applied"], said["failed_before"]), (True, True))
+        self.save_check("assert Path('a.txt').read_text() == 'x\\n', 'broken'")
+        self.act = lambda cwd: (cwd / "a.txt").write_text("z\n")
+        said = json.loads(self.delegate("--apply", "--json", "x")[1])
+        self.assertEqual((said["applied"], said["failed_before"]), (False, False))
+
+    def test_what_was_thrown_away_is_named_without_a_change_too(self):
+        self.act = lambda cwd: (cwd / "other.txt").write_text("x\n")
+        for how in ("--apply", "--write"):
+            self.assertIn("also changed 1 files: other.txt", self.delegate(how, "--only", "a.txt", "x")[1])
+        self.assertIn("other.txt", json.loads(self.delegate("--apply", "--json", "--only", "a.txt", "x")[1])["result"])
+
     def test_a_change_near_a_replaced_key_goes_in_and_the_key_stays(self):
         key = "gh" + "p_q7Zt9KfL2mXw8RbV4nYc6HdJ3sGp5TaE1uQo"
         lines = ["one", f"key = {key}", "three", "four", "five"]
@@ -296,12 +360,13 @@ class JoinTests(JoiningSandbox):
 
 @POSIX_ONLY
 class KilledTests(JoiningSandbox):
-    def killed_run(self, number):
+    def killed_run(self, number, *more):
         """A real process that hands work over with --apply, and gets a signal while the agent works."""
         ready = self.root / "ready"
 
         def act(cwd):
             (cwd / "a.txt").write_text("half done\n")
+            (cwd / "other.txt").write_text("not mine\n")
             ready.touch()
             time.sleep(60)
 
@@ -310,7 +375,7 @@ class KilledTests(JoiningSandbox):
         if child == 0:
             try:
                 sys.stdout = sys.stderr = open(os.devnull, "w")
-                self.delegate("--apply", "x")
+                self.delegate("--apply", *more, "x")
             finally:
                 os._exit(0)
         while not ready.exists():
@@ -322,10 +387,11 @@ class KilledTests(JoiningSandbox):
     def test_a_stopped_or_killed_run_leaves_its_changes_as_a_patch_and_nothing_else(self):
         for number in (signal.SIGTERM, signal.SIGKILL):
             with self.subTest(number):
-                self.killed_run(number)
+                self.killed_run(number, "--only", "a.txt")
                 code, _, err = self.delegate("look")
                 self.assertEqual((code, len(self.left_over()), (self.repo / "a.txt").read_text()), (0, 1, "one\n"), err)
                 self.assertIn("half done", self.patches()[0].read_text())
+                self.assertNotIn("not mine", self.patches()[0].read_text())
                 self.patches()[0].unlink()
                 (self.root / "ready").unlink()
 

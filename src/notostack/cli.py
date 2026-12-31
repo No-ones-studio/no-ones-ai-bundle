@@ -36,6 +36,8 @@ from notostack.observer import add_parsers as add_observer_parsers
 from notostack.observer import run as run_observer
 from notostack.observer_app import open_page
 from notostack.paths import notostack_home
+from notostack.plan import add_parsers as add_plan_parsers
+from notostack.plan import run as run_plan
 from notostack.project import add_parsers as add_project_parsers
 from notostack.project import run as run_project
 from notostack.registry import ToolSpec, find_tool, load_bundled_registry
@@ -108,6 +110,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_models_parsers(subcommands)
     add_gateway_parsers(subcommands)
     add_delegate_parsers(subcommands)
+    add_plan_parsers(subcommands)
     add_work_parsers(subcommands)
     add_project_parsers(subcommands)
     add_review_parsers(subcommands)
@@ -182,6 +185,8 @@ def main(argv: list[str] | None = None, context: Context | None = None) -> int:
         return run_free(args, active.home(), active.is_tty)
     if args.command in ("run", "delegate", "work") and active.is_tty() and sys.stdout.isatty():
         ask_once(active.home(), active.ask)
+    if args.command == "plan":
+        return run_plan(args, active.home(), active.epoch)
     if args.command == "delegate":
         return run_delegate(args, active.home(), active.epoch)
     if args.command == "reviews":

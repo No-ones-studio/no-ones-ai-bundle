@@ -78,12 +78,17 @@ Built 2026-12-31, not released ([how it works](AGENTS.md#what---apply-does)).
 
 ### 4. A plan that can be checked
 
-- [ ] First collect real cases in which Claude split a large job badly, or not at all.
-- [ ] Claude writes the parts as data: goal, files, what it depends on, how to tell that it is done.
-- [ ] A program checks the plan before anything starts: no circles, no missing parts, no file with two owners at the same time, nothing beyond the limits. One try to repair it, then the user decides.
-- [ ] No second model that criticises every plan: only for risky or contradictory ones.
+- [x] First collect real cases in which Claude split a large job badly, or not at all. From the session records on one computer, 2026-12-27 to 2026-12-31:
+  - *Not split.* "Compare the package with its specification and fix every difference" went to Hermes as one task in six of seven sessions; one split it into three parts by file. "Build the reports", with eight modules and five test files, went as one task as well.
+  - *Split, with nothing that holds the parts.* A backend job went out as separate commands, some with `sleep 4` to `sleep 24` in front so that they did not all start at once. "Change only these files" stood in the text only, and no part could say that it needs another one.
+  - *One look for each part.* Each command ended by itself, so Claude was woken and read a result once for each part.
+- [x] Claude writes the parts as data: goal, files, what it depends on, how to tell that it is done. `notostack plan run -` takes them in one command and gives one result.
+- [x] A program checks the plan before anything starts (`plan.py`): no circles, no missing parts, no file with two owners at the same time, no part that names a file which a part it does not wait for has yet to make, no private file, at most 12 parts. A part's change holds its own files only; the rest is thrown away and named. The one try to repair a refused plan, and asking the user after that, are advice to Claude and not enforced.
+- [x] No second model that criticises every plan. None is asked at all.
 
 *Done when* bad plans are refused in tests, and a real large job from one message runs in parallel parts and passes hidden checks.
+
+*Result, 2026-12-31:* the job "Build the reports" of the hand test, split into five parts, ran with one command in 6 minutes 56 seconds. Three parts worked side by side; one of them tried to write two files that were not its own, and they were thrown away. All five parts went in, and 9 of 9 hidden checks passed. One of the 33 tests in the project fails: a test that Hermes wrote itself expects one space too few. No check was saved for that copy, so nothing ran the tests and nothing sent the fault back. It is one run. The plan was written from the message by the Claude that built this, not by a session that met the job without knowing about it, so whether Claude splits a job by itself is still to be seen.
 
 ### 5. A small decision model, as an observer first
 

@@ -17,8 +17,12 @@ and ask it to fix what it finds, and hand the faults of a report back to Hermes 
 one or two files and an exact goal. When a run fails, start the same command again once, and do not stop one that still works. Files that are new to git are in its copy only when the
 task names them or their folder (`src/`), or with `--include PATH`.
 
-A run takes up to 25 minutes, so start it with `run_in_background: true`. Start parts that touch different files all at
-once, one command each: they join one after the other. Nobody can send a running handover a message; to change its task, stop it and start it again.
+A job of several parts goes in one command, `notostack plan run -`, with the plan as JSON on stdin:
+`{"parts": [{"name": "stock", "goal": "...", "files": ["src/stock.py"], "needs": [], "done": "..."}]}`. `files` are all that
+the part may create or change, `needs` names the parts that must be done before it. Parts that need nothing run side by
+side. A plan with a fault is refused before anything starts: correct it once, and if it is refused again, ask the user.
+
+A run takes up to 25 minutes, so start it with `run_in_background: true`. Nobody can send a running handover a message; to change its task, stop it and start it again.
 Meanwhile do a separate part or wait, and do not study the same code. Leave `--model` out: when a model fails, another
 one goes on. Hermes has no shell, so check what it says about tests; `--shell` lets it run any command unattended, so
 use that only when the user has said yes.

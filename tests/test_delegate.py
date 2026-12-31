@@ -214,7 +214,7 @@ class CopyTests(DelegateSandbox):
                 code, out, _ = self.delegate("--apply", "x")
                 self.assertEqual((code, (self.repo / "a.txt").read_bytes()), (expected, b"two\n"))
                 self.assertIn(word, out)
-        self.assertEqual(self.delegate("--apply", "--json", "x")[0], 2)
+        self.assertEqual(self.delegate("--only", "a.txt", "x")[0], 2)
 
     def test_apply_prints_the_change_unless_it_is_too_long_or_not_text(self):
         for name, content, limit, is_printed in (("new.txt", b"fresh line\n", 12_000, True), ("long.txt", b"fresh line\n", 20, False),
