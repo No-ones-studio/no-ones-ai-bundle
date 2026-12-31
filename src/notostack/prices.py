@@ -156,8 +156,10 @@ def resolve_model(table: PriceTable, model_id: str) -> Price | None:
     return table.models[max(matches, key=len)] if matches else None
 
 
-def response_cost(table: PriceTable, model_id: str, counts: TokenCounts) -> float | None:
+def response_cost(table: PriceTable, model_id: str, counts: TokenCounts, prompt_tokens: int | None = None) -> float | None:
     """List-price cost in USD of one response, or None when the model has no price.
+
+    ``prompt_tokens``: the size of the whole prompt, when the counts are only a part of it: a long one can have its own price.
 
     No tokens cost nothing, whatever the model: Claude Code writes its own error messages as "<synthetic>"."""
     if counts == TokenCounts():
@@ -165,7 +167,7 @@ def response_cost(table: PriceTable, model_id: str, counts: TokenCounts) -> floa
     price = resolve_model(table, model_id)
     if price is None:
         return None
-    rates = price.rates_for(counts.prompt_tokens)
+    rates = price.rates_for(counts.prompt_tokens if prompt_tokens is None else prompt_tokens)
     spent = (
         counts.input * rates.input
         + counts.cache_write_5m * rates.cache_write_5m

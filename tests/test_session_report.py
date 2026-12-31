@@ -55,6 +55,11 @@ class SessionReportTests(unittest.TestCase):
         self.assertAlmostEqual(report.start_cost_usd, 0.8 + 0.02 + 0.008)
         self.assertIn("100,000 tokens", render_session_text(report))
 
+    def test_the_start_of_a_long_prompt_has_the_price_of_that_prompt(self):
+        haiku = "claude-haiku-5-5"  # above 100,000 tokens reading costs 0.05 for a million, below 0.01
+        self.write([said("a"), answer(1, write=20_000, model=haiku), answer(2, read=110_000, model=haiku)])
+        self.assertAlmostEqual(build_session_report(self.claude, "abc").start_cost_usd, 0.004 + 0.001)
+
     def test_subagents_have_a_row_and_count_in_the_total(self):
         path = self.write([said("a"), answer(1, write=1000)])
         self.write([answer(9, write=2000)], name="agent-1", folder=f"-proj/{path.stem}/subagents")
