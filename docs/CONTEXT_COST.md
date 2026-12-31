@@ -33,6 +33,22 @@ What makes up the start, measured with one-word sessions of `claude -p` on Haiku
 
 The same day the owner turned the claude.ai connectors off in Claude Code (`disableClaudeAiConnectors`). One new session in the same folder, with the same model and Claude Code version, started with 42,000 tokens instead of 66,000 to 68,000. **Not all of that comes from the connectors:** their tool names and instructions were about 40,000 characters less, but the recorded system prompt was also 30,000 characters shorter, for a reason we do not know. One run, with a one-line message.
 
+### Printing the change after a handover: six sessions
+
+2026-12-31, on Linux: the same message to a fresh Claude Code session (`claude -p`, Claude Sonnet 5.6, automatic permissions), three times with `main` and three times with the version whose `delegate --apply` prints the change, each from a throwaway install. The message asks Hermes to compare the hand test's project with its description, to repair what differs, and to add a test for each repair. Every session repaired all 6 planted faults, and the tests passed.
+
+| | `main` | Prints the change |
+|---|---|---|
+| Claude's cost after its first answer, USD | 0.120, 0.075, 0.052 | 0.049, 0.049, 0.063 |
+| Requests in the whole session | 13, 6, 5 | 5, 5, 6 |
+| Handovers it started | 3, 1, 1 | 1, 1, 1 |
+
+**This does not show a saving.** The dearest session with `main` split the work into three handovers and woke for each one, which has nothing to do with the printed change. Without it, the averages are 0.063 and 0.054, and the ranges overlap. The cost up to the first answer is left out: it was 0.01 to 0.10 and depended on whether a session shortly before had the same start in the cache.
+
+What the sessions did: in all three with the printed change Claude read the description of the project once more, and in one of them the code as well, although the advice says to read the result once. What is left is mostly this review. **Waking once instead of three times** looks like the larger lever, and a review by a fresh session ([part 1 of the plan](HARDENING.md#1-claude-reads-less)) the next one to try.
+
+**What Claude Code reports about the plan's limits:** in `stream-json` output an event `rate_limit_event` gives the used share of the 5-hour and the weekly window, and when each starts again. How cache reads count in them is still not known: the shares come in whole percents, too coarse for one small session.
+
 `notostack report --session` shows these numbers for any session ([Measuring](MEASURING.md)).
 
 ## What the logs showed
