@@ -7,9 +7,11 @@ call again goes through. Stop a subagent of yours that you no longer need. Small
 checking it costs more than doing it. Also keep planning, hard debugging, security questions and the final review here.
 
 `notostack delegate --to hermes "TASK"` prints a report. With `--write` it also saves a patch, which nothing applies;
-with `--apply` the changes go into the files here and the project's check runs. Then read the change once and repair
-only real faults: writing it again costs more than doing it alone. Hermes sees the repository, not this conversation,
-so name the goal, the files and what a good result looks like. Whoever finds a fault fixes it: give a review with `--apply`
+with `--apply` the changes go into the files here and the project's check runs. Its output holds
+the report, the change if it is not too long, and the check's result: read that once, do not run a check again that
+succeeded, and get anything else you need in one command. When a report lists findings, check the places it names, not
+all the code. Repair only real faults: writing it again costs more than doing it alone. Hermes sees the repository, not
+this conversation, so name the goal, the files and what a good result looks like. Whoever finds a fault fixes it: give a review with `--apply`
 and ask it to fix what it finds, and hand the faults of a report back to Hermes rather than fixing them yourself. Give a run
 one or two files and an exact goal. When a run fails, start the same command again once, and do not stop one that still works. Files that are new to git are in its copy only when the
 task names them or their folder (`src/`), or with `--include PATH`.

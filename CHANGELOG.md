@@ -21,6 +21,7 @@ Upgrade notes: run `notostack install` once, then restart the gateway and open C
 - On the page, a handed-over task stays "Working" while its process lives, and Claude stays "Waiting" until it has read the result.
 - **An open page stays connected when notostack is updated.** Before, it kept the last picture until it was opened again. It also notices a connection that went silent, for example after the computer slept.
 - **[The next phase is hardening](docs/HARDENING.md)**: a plan, compared with the code, for a tool that is reliable and uses less of the Claude plan. Its first piece is built, the next line.
+- **A handover's result can be read in one go:** `notostack delegate --apply` also prints the change, new files included, when it is text and not longer than 12,000 characters. The advice to Claude says to read that once, and not to repeat a check that succeeded. What it saves has not been measured.
 - **`notostack report --session`** shows what each message of one Claude Code session cost at list price, and how much of that is the start of the session. In the hand test that start was 73% of Claude's cost ([numbers](docs/CONTEXT_COST.md)).
 - **New optional add-on `developer-toolkit`**, by [m3hd-i](https://github.com/m3hd-i): seven local MCP servers for project structure, notes, errors and data files, in Claude Code, Codex, OpenCode, VS Code and Hermes (Linux). `notostack addons on developer-toolkit`; off by default, and no saving has been measured.
 

@@ -31,6 +31,8 @@ Of the new content about 44% was output of shell commands, 26% Claude's own outp
 
 What makes up the start, measured with one-word sessions of `claude -p` on Haiku 5.5, one or two runs each: 40,200 and 42,900 tokens with everything, 33,600 without the Ponytail and Caveman plugins. So these two take about 7,000 to 9,000 tokens; what they save in output was not measured. `claude -p` had not loaded the claude.ai connectors, so their part, about 8,000 tokens in the hand test, is only an estimate from the number of characters.
 
+The same day the owner turned the claude.ai connectors off in Claude Code (`disableClaudeAiConnectors`). One new session in the same folder, with the same model and Claude Code version, started with 42,000 tokens instead of 66,000 to 68,000. **Not all of that comes from the connectors:** their tool names and instructions were about 40,000 characters less, but the recorded system prompt was also 30,000 characters shorter, for a reason we do not know. One run, with a one-line message.
+
 `notostack report --session` shows these numbers for any session ([Measuring](MEASURING.md)).
 
 ## What the logs showed

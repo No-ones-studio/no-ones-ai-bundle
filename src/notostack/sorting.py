@@ -70,8 +70,10 @@ only when the work is not done twice, so:
 2. While it runs, {meanwhile}, and read nothing meanwhile. It prints a line each minute, and nobody can send it a
    message; to change the task, stop the command and start it again. A review or a search for faults goes with --apply
    as well, and says to fix what it finds.
-3. Then read the change once (`git diff`, and the new files). Run the tests, and repair real faults only: what the
-   user asked for and does not work. Do not write again what works, and add no limits, cases or features of your own.
+3. Then read the command's output once: it holds the report, the change if it is not too long, and the result of the
+   project's check. Do not run a check again that it says succeeds. If you need more, get all of it in one command, and
+   then answer. Repair real faults only: what the user asked for and does not work. Do not write again what works, and
+   add no limits, cases or features of your own.
 4. It has tried several models by itself. If it still fails or no model answers, give the same task to a subagent: model haiku for routine work, else sonnet.
 
 Tell the user in one short sentence that Hermes does this part."""

@@ -216,6 +216,16 @@ class CopyTests(DelegateSandbox):
                 self.assertIn(word, out)
         self.assertEqual(self.delegate("--apply", "--json", "x")[0], 2)
 
+    def test_apply_prints_the_change_unless_it_is_too_long_or_not_text(self):
+        for name, content, limit, is_printed in (("new.txt", b"fresh line\n", 12_000, True), ("long.txt", b"fresh line\n", 20, False),
+                                                 ("b.bin", bytes(range(256)), 12_000, False)):
+            with self.subTest(name), mock.patch("notostack.delegate.MAX_CHANGE_CHARS", limit):
+                self.act = lambda cwd: (cwd / name).write_bytes(content)
+                code, out, err = self.delegate("--apply", "x")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(("the whole change" in out, "read it with `git diff`" in out), (is_printed, not is_printed))
+                self.assertEqual("+fresh line" in out, is_printed)
+
     def test_apply_gives_the_agent_one_try_at_a_check_that_fails(self):
         check = f'"{sys.executable}" -c "import pathlib, sys; sys.exit(pathlib.Path(\'new.txt\').read_text() != \'right\')"'
         self.home.mkdir(exist_ok=True)

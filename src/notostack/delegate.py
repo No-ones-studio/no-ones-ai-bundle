@@ -45,6 +45,7 @@ from notostack.settings import BY_TASK, DEFAULTS, FREE_ONLY, LOCAL_FIRST, LOCAL_
 
 DIRNAME = "delegate"
 RUNNING_ENV = "NOTOSTACK_DELEGATED"
+MAX_CHANGE_CHARS = 12_000  # a change up to this size is printed, so that the caller need not ask for it
 MAX_TASK_CHARS = 100_000  # Hermes takes the task as one argument, and Linux allows 128 KiB for one
 MAX_REPORT_CHARS = 12_000  # the report goes into the caller's context, which is what this should save
 CLAUDE_MODEL = "sonnet"
@@ -824,6 +825,14 @@ def apply_patch(project: Path, patch: Path) -> str | None:
     return None
 
 
+def _change(patch: Path) -> str:
+    """The change itself, for the caller's one look at it, or how to see one that is too long to print."""
+    text = patch.read_text(encoding="utf-8", errors="replace")
+    if len(text) > MAX_CHANGE_CHARS or "\nGIT binary patch\n" in text:
+        return "the change is too long, or not text, so it is not printed here: read it with `git diff`, and the files that are new to git"
+    return f"the whole change, new files included, so there is no need to read it again:\n{text.rstrip()}"
+
+
 def _apply(home: Path, project: Path, report: Report) -> tuple[bool, str, str | None]:
     """Whether the changes are in the files and the check does not fail, what to tell the caller, and how the check failed."""
     from notostack.project import ProjectError, saved_check  # imported here: these modules import this one
@@ -834,6 +843,7 @@ def _apply(home: Path, project: Path, report: Report) -> tuple[bool, str, str | 
     if problem:
         return False, (f"NOT applied, because the files changed meanwhile: {problem}\nThe changes to {files}\nare in "
                        f"{shlex.quote(str(report.patch))}"), None
+    files = f"{files}\n{_change(report.patch)}\n"
     report.patch.unlink(missing_ok=True)
     try:
         check = saved_check(home, project)
