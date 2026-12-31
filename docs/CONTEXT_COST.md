@@ -2,6 +2,37 @@
 
 Findings of 2026-12-23 behind the idle handoff that `notostack install` sets up, and the test of 2026-12-24. The findings come from one person's Claude Code logs on a subscription, priced at list prices. The effects in "What the replay estimated" are **estimates**; the idle handoff was then **measured** in one situation ("What the test measured"). notostack claims no saving on a whole bill.
 
+## Second look, 2026-12-31: the start of a session
+
+The hand test of 2026-12-30 (three sessions, 22 requests, Claude Sonnet 5.6) said that Claude used 82% of all tokens. At list price Claude's part was 0.81 USD, and most of it had nothing to do with handing over:
+
+| Part of Claude's cost in the hand test | Share |
+|---|---|
+| Writing the start of each session to the cache | 56% |
+| Reading that start again with each later request | 17% |
+| New content (tool results, reports, messages) | 17% |
+| Output | 9% |
+| Reading later content again | 2% |
+
+Cache reads were 91% of Claude's tokens and 19% of its cost. Each session started with 66,000 to 68,000 tokens. The three answers after a handover ended (reading the report and the change) cost 0.19 USD, 23%, with their share of the start in it.
+
+**In real work the start matters less, but still a lot.** 41 main sessions of the seven days before, on one computer, 154.87 USD at list price, with a start of 87,000 tokens (median) and 15 requests (median):
+
+| Part of the cost | Share |
+|---|---|
+| New content | 32% |
+| The start: written 10%, read again 15% | 25% |
+| Output | 17% |
+| Reading later content again | 15% |
+| Subagents | 6% |
+| Cache rewritten after a break of more than an hour | 5% |
+
+Of the new content about 44% was output of shell commands, 26% Claude's own output, and 5% files read with the Read tool (split by characters, so an **estimate**). About a third of the shell output was beyond the first 8,000 characters of a result.
+
+What makes up the start, measured with one-word sessions of `claude -p` on Haiku 5.5, one or two runs each: 40,200 and 42,900 tokens with everything, 33,600 without the Ponytail and Caveman plugins. So these two take about 7,000 to 9,000 tokens; what they save in output was not measured. `claude -p` had not loaded the claude.ai connectors, so their part, about 8,000 tokens in the hand test, is only an estimate from the number of characters.
+
+`notostack report --session` shows these numbers for any session ([Measuring](MEASURING.md)).
+
 ## What the logs showed
 
 43 transcript files, 11 active days between 2026-11-13 and 2026-12-23.

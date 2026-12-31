@@ -61,6 +61,7 @@ The page and the terminal call the same functions, so a change works the same wa
 | `activity.py` | What the agents do, for `notostack observe`: follows Claude Code transcripts, Hermes's `state.db` and the logs of `delegate` in `<home>/runs`, as one format (docs/OBSERVER.md). Writes only those logs. |
 | `transcripts.py` | Reads Claude Code transcripts under `~/.claude/projects` (main sessions and subagents with their meta files); counts each response once by message and request id. Read-only. |
 | `prices.py` | Loads `data/prices.json` (list prices, USD per million tokens) and prices one response's token counts; unknown models have no price. |
+| `session_report.py` | `notostack report --session`: what each message of one Claude Code session cost at list price, and how much of it is the start of the session. Read-only. |
 | `report.py`, `report_render.py`, `report_cli.py` | `notostack report`: usage per model, hook decisions joined to their subagents with a counterfactual on the requested model (or an explicit `--baseline`, labelled as assumed), and the ledger; text and JSON output. Read-only. |
 | `agents.py` | The table of agents (Claude Code, Codex CLI, Hermes): directory, instructions file, label; which are found on this machine. |
 | `ccusage.py` | Optional third-party usage reader for Codex CLI and Hermes: download with a pinned SHA-512, `install`/`uninstall`, and `agent_usage`, which runs it offline with its telemetry off and parses its JSON for the report. |

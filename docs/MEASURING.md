@@ -14,6 +14,16 @@ Changes nothing, and makes no network call. For the last `--days` days it prints
 - The hook's decisions from `hook_log.jsonl`, per requested and routed model. A changed decision is matched to its subagent's transcript, and the same tokens are priced on the requested model. That difference is an estimate: the requested model might have used a different number of tokens. A subagent call that named no model has no observed counterfactual, because the model Claude Code would have picked is not recorded. Without `--baseline` the report shows those decisions' counts and observed costs, and says plainly that no saving can be stated for them. With `--baseline <tier>` it prices them on that tier, and every such figure is labelled `assumed baseline: <tier> (not observed)`. There is no default baseline: which tier Claude Code would have used is your assumption, not a measurement. Calls the hook did not route are counted in rows marked `not routed`, with no price.
 - notostack's own ledger, per tier.
 
+### One session, message by message
+
+```
+notostack report --session latest          # or the first characters of a session's id; also with --json
+```
+
+One row for each message: requests, new input, cache writes, cache reads, output, and the cost at list prices. Answers that Claude gave because a background task ended, such as a handover, have a row of their own, and so do the session's subagents. Below the table stands what the start of the session cost: the whole prompt of the first request, written once and read again with every later request. After a compaction the part read again is an upper limit, because the start is then no longer the same.
+
+The first words of your messages are shown on your screen, and nothing is sent anywhere.
+
 ### Codex CLI and Hermes, through ccusage
 
 ```
