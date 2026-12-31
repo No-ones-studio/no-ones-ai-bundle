@@ -109,18 +109,11 @@ def _row(table: PriceTable, label: str, responses: Iterable[Response]) -> Messag
 def _start_cost(table: PriceTable, responses: tuple[Response, ...]) -> float | None:
     first, *later = responses
     size = first.counts.prompt_tokens
-    # A long prompt can have its own price, so the share is taken from what the whole request cost.
+    # A long prompt can have its own price, so each part is priced as the whole request was.
     parts = [(first.model, first.counts, replace(first.counts, output=0))]
     parts += [(item.model, item.counts, TokenCounts(cache_read=min(item.counts.cache_read, size))) for item in later]
-    costs = [_part_cost(table, *part) for part in parts]
+    costs = [response_cost(table, model, part, whole.prompt_tokens) for model, whole, part in parts]
     return None if any(cost is None for cost in costs) else sum(costs)
-
-
-def _part_cost(table: PriceTable, model: str, whole: TokenCounts, part: TokenCounts) -> float | None:
-    full = response_cost(table, model, whole)
-    rest = response_cost(table, model, replace(whole, **{
-        name: getattr(whole, name) - getattr(part, name) for name in asdict(part)}))
-    return None if full is None or rest is None else full - rest
 
 
 def build_session_report(claude_dir: Path, wanted: str) -> SessionReport:
