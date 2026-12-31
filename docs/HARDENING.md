@@ -62,7 +62,7 @@ Built 2026-12-31, not released ([how it works](AGENTS.md#what---apply-does)).
 - [ ] One rule for moving to a stronger model, for all agents: a failed check, the same error again, no progress, a time or token limit, too little context, a used-up limit, or risky work. Each move records why, and whether it helped. So far only: the second repair of a handover goes to another model.
 - [ ] Ask you before anything destructive, or outside the copy. Without `--shell` Hermes can do neither; with it, this needs the sandbox of part 6.
 - [x] Ports and temporary folders of its own for each copy. Of the files that git ignores, only `node_modules` is there, as a link, while a check runs.
-- [ ] Decide whether `notostack work` moves to a copy as well. Until then it stays at one per project. Proposed: leave it so, because it runs as one job.
+- [x] `notostack work` stays at one job per project, without a copy (owner, 2026-12-31).
 
 *Done when* five tasks at once end without a collision; a planted error is repaired before Claude is asked; a killed run leaves no copy, lock or half-applied change; and two tasks that change the same file are joined one after the other or reported, never mixed.
 
@@ -165,5 +165,5 @@ The other wishes are in [PLANS.md](PLANS.md).
 ## Open questions
 
 1. What does Claude Code report about the 5-hour and weekly limits, and how do they count cache reads?
-2. Does `notostack work` need copies, or is one job per project enough?
+2. ~~Does `notostack work` need copies, or is one job per project enough?~~ One job per project is enough (owner, 2026-12-31).
 3. Which sandbox fits the installer?
