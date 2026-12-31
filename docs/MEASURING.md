@@ -53,3 +53,37 @@ notostack install --only ccusage           # shows the license (MIT) and asks
 - ccusage reads Hermes's SQLite database. SQLite can leave its usual empty `state.db-wal` and `state.db-shm` beside it; the database itself is not changed.
 
 Costs in the other sections use `data/prices.json` (Anthropic's list prices, with the date they were copied). They are estimates, not your bill; subscription use is not billed per token. A model missing from the price list shows its tokens with the cost `unknown`.
+
+## The fixed tasks
+
+A change that should save something is compared on the same tasks, before and after, at least three times each. All of them run in a fresh copy of the hand test's project, a small shop program with planted faults, and hidden checks that no agent sees.
+
+| Task | The message to Claude Code | What it tells |
+|---|---|---|
+| Small | "Add a function is_low ..." | Stays with Claude: is anything lost by looking for a handover? |
+| Large | "Build the reports described in ..." | Goes to Hermes, in one task or in parts: 9 hidden checks |
+| Find | "Read every module in the depot ..." | Bulk reading, with a report as the result |
+| Fix | "Fix every difference you found ..." | Repairs and the review after them: 6 planted faults |
+
+What to write down for each, and where the number comes from:
+
+| Number | From |
+|---|---|
+| Requests, tokens and cost at list price of Claude, for each message | `notostack report --session ID` |
+| Used share of the 5-hour and the weekly limit, before and after | `notostack report`; whole percents, too coarse for one small task |
+| Tries, repairs, the check's result; time spent working, checking, repairing and waiting | the tasks in `notostack report` |
+| Whether it was right | the hidden checks and the project's own tests |
+| How often the user had to step in | counted by hand: every message after the first |
+
+The decisions to look at are: does a message go to Hermes, is it split and into which parts, how hard is it, which model gets it, is another try worth it, and does Claude read or write again what Hermes did.
+
+**What is known today** (2026-12-31, Linux). Empty means not measured, not zero.
+
+| Task | Runs | Claude's cost, USD | Time | Tries and repairs | Right |
+|---|---|---|---|---|---|
+| All four, in three sessions | 1 | 0.81 | | 4 handovers, all ended well | 9 of 9 checks, 6 of 6 faults |
+| Find and fix in one message, `main` | 3 | 0.052 to 0.120 after the first answer | | 1, 1 and 3 handovers | 6 of 6 faults each time |
+| The same, with the change printed | 3 | 0.049 to 0.063 after the first answer | | 1 handover each | 6 of 6 faults each time |
+| Large, as a plan of five parts | 1 | no session, so none | 6 min 56 s | 5 tasks, no repairs, no check saved | 9 of 9 checks; 1 of 33 of the project's tests fails |
+
+So there is no measurement yet of the small task alone, of the large one as a plan inside a Claude Code session, or of anything after parts 3 to 8 of the [hardening plan](HARDENING.md) went in.
