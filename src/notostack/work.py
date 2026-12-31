@@ -46,6 +46,7 @@ from notostack.delegate import (
 from notostack.fileio import LockTimeout, file_lock
 from notostack.free_tier import current_project, project_root
 from notostack.ledger import warn_stderr
+from notostack.private import redact
 from notostack.project import ProjectError, saved_check
 from notostack.settings import SettingsError, read
 
@@ -151,7 +152,7 @@ def _ask_hermes(prompt: str, project: Path, model: str | None, tools: tuple[str,
 def _ask_claude(prompt: str, project: Path, model: str | None, tools: tuple[str, ...], timeout: float) -> Completion:
     command = ["claude", "-p", *(["--model", model] if model else []), "--output-format", "json",
                "--permission-mode", "acceptEdits", "--allowedTools", *CLAUDE_TOOLS, *tools]
-    code, out, err = _run(command, project, child_environment(os.environ), timeout, stdin=prompt)
+    code, out, err = _run(command, project, child_environment(os.environ), timeout, stdin=redact(prompt))
     failure = None
     if code:
         try:

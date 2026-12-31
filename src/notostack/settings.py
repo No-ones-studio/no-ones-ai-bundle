@@ -102,6 +102,10 @@ SETTINGS = (
             "the subagent starts. Custom subagents are left alone. Needs the item `cooperate` and the gateway."),
     Setting("delegate-subagents", TOGETHER, SWITCH, True, "A handed-over Hermes may use subagents",
             "They run on the models of the setting `helpers` and work in the same temporary copy. Needs Hermes 0.20 or newer."),
+    Setting("sandbox", TOGETHER, SWITCH, False, "Handed-over work runs in a sandbox (Linux)",
+            "For `notostack delegate`: Hermes, and the project's check, then see the copy and the system's programs, and none of your "
+            "other files. The check has no network, and Hermes has only the gateway. After a change went in, the check does not run "
+            "again in the project. Needs Bubblewrap (`bwrap`).", is_advanced=True),
     Setting("claude-review", TOGETHER, SWITCH, True, "Claude reviews the work of Hermes before Hermes ends",
             "After a change of files, notostack runs the project's check and Claude reads the change. On a fault Hermes "
             "gets one try, then Claude repairs it. Uses your Claude plan. Needs the item `cooperate`, and works while "

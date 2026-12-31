@@ -18,6 +18,7 @@ from typing import Any
 from notostack.adapters import REQUEST_TIMEOUT_SECONDS, Adapter, AdapterError, Completion
 from notostack.fileio import make_private_dir
 from notostack.ledger import Warn, warn_stderr
+from notostack.private import redact
 
 CLAUDE_COMMAND = ("claude",)
 WORKDIR_NAME = "claude"
@@ -140,7 +141,7 @@ def claude_cli(
         try:
             # The prompt goes on stdin, so claude never waits on an inherited stdin (DECISIONS cu).
             done = subprocess.run(
-                call, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                call, input=redact(prompt), capture_output=True, text=True, encoding="utf-8", errors="replace",
                 env=env, cwd=cwd, timeout=wait,
             )
         except subprocess.TimeoutExpired:

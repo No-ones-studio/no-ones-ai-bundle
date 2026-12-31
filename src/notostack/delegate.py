@@ -24,7 +24,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
 
-from notostack import gateway, handover, limits, reservations, task_log
+from notostack import gateway, handover, limits, private, reservations, sandbox, task_log
 from notostack.activity import END, FAILED, HANDOVER, POLL_SECONDS, PROMPT, RUNS_DIRNAME, TEXT, Agent, Event, RunLog
 from notostack.adapters import AdapterError, Completion
 from notostack.agent_models import BLOCK_ID as GATEWAY_MODELS_BLOCK
@@ -35,7 +35,7 @@ from notostack.claude_adapter import child_environment, parse_result
 from notostack.fileio import make_private_dir
 from notostack.free_tier import current_project, is_allowed
 from notostack.gateway import GatewayError
-from notostack.gateway_key import PROJECT_ENV
+from notostack.gateway_key import PROJECT_ENV, SANDBOX_KEY_ENV, agent_key
 from notostack.gateway_resume import resume
 from notostack.ledger import LEDGER_FILENAME, LedgerTooNew, record, remaining, warn_stderr
 from notostack.manifest import ManifestError, read_manifest
@@ -72,6 +72,10 @@ NO_SHELL_RULE = (
     "subagent to run tests, and never say that a test or a command passed. Name what still has to be run."
 )
 MISSING = "\n\nThese files of the project are new and not in your copy. If you need one, say so and do not look for it: {names}"
+PRIVATE = ("\n\nThe user keeps these files from you, because they may hold secrets. Do not look for them, and do not write new ones in "
+           "their place: {names}")
+CLEANED = (f"\n\nIn these files `{private.MARK}` stands for a key that you must not see. Leave those lines as they are, and copy "
+           "none of them: {names}")
 MAX_MISSING_NAMES = 20
 MIN_RETRY_SECONDS = 60
 ATTEMPTS = 3  # models that try the task when the one before breaks off
@@ -207,6 +211,8 @@ class Snapshot:
     root: Path  # the project's repository
     commit: str
     missing: tuple[str, ...]  # files new to git that are not in the commit
+    listed: tuple[str, ...] = ()  # private files that were left out (private.py)
+    cleaned: tuple[str, ...] = ()  # files in which a key was replaced
 
 
 @dataclass(frozen=True)
@@ -220,21 +226,21 @@ class Report:
     outcome: "Outcome | None" = None  # with ``--apply``: what became of the change
 
 
-def _git(cwd: Path, *args: str, index: Path | None = None) -> bytes:
+def _git(cwd: Path, *args: str, index: Path | None = None, stdin: bytes = b"", allowed: Collection[int] = (0,)) -> bytes:
     # No hooks: a checkout in the temporary copy must not start the project's own scripts.
     end = time.monotonic() + GIT_LOCK_SECONDS
     call = ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "user.name=notostack", "-c",
             "user.email=notostack@localhost", "-C", str(cwd), *args]
     while True:
         try:
-            done = subprocess.run(call, capture_output=True, stdin=subprocess.DEVNULL,
+            done = subprocess.run(call, capture_output=True, input=stdin,
                                   env={**os.environ, "GIT_INDEX_FILE": str(index)} if index else None)
         except OSError as exc:
             raise DelegateError(f"cannot run git: {type(exc).__name__}") from None
-        if done.returncode == 0 or not GIT_LOCKED.search(done.stderr.decode("utf-8", "replace")) or time.monotonic() > end:
+        if done.returncode in allowed or not GIT_LOCKED.search(done.stderr.decode("utf-8", "replace")) or time.monotonic() > end:
             break
         time.sleep(0.5)
-    if done.returncode != 0:
+    if done.returncode not in allowed:
         raise DelegateError(f"git {args[0]} failed: {done.stderr.decode('utf-8', 'replace').strip()[-300:]}")
     return done.stdout
 
@@ -277,8 +283,8 @@ def _included(root: Path, project: Path, files: Sequence[str], include: Sequence
 
 
 def take_snapshot(project: Path, task: str = "", include: Sequence[str] = ()) -> Snapshot:
-    """The tracked files as they are now and the new ones that the task or ``include`` names, as a commit no branch
-    points to. The project is not touched."""
+    """The tracked files as they are now and the new ones that the task or ``include`` names, without what is private, as a
+    commit no branch points to. The project is not touched."""
     try:
         root = Path(os.fsdecode(_git(project, "rev-parse", "--show-toplevel").rstrip(b"\n")))
         head = _git(root, "rev-parse", "--verify", "HEAD").decode().strip()
@@ -298,9 +304,15 @@ def take_snapshot(project: Path, task: str = "", include: Sequence[str] = ()) ->
     included = _included(root, project, files, include)
     named = [name for name in files if name in included or _is_named(name, starts, task) or inside != "." and name.startswith(f"{inside}/")
              and _is_named(name[len(inside) + 1:], starts[:2], task)]
+    hidden = private.new_files_kept_out(_git, root, named)
+    if hidden & included:
+        raise DelegateError(f"--include {min(hidden & included)}: this is on the list of private files. If it holds nothing private, "
+                            f"write a line with `!` and its name into {private.FILENAME}")
+    named = [name for name in named if name not in hidden]
     if named:
         commit = _with_files(root, commit, named)
-    return Snapshot(root, commit, tuple(name for name in names if name not in named))
+    commit, listed, cleaned = private.take_out(_git, root, commit)
+    return Snapshot(root, commit, tuple(name for name in names if name not in named), (*listed, *sorted(hidden)), cleaned)
 
 
 def _with_files(root: Path, commit: str, names: Sequence[str]) -> str:
@@ -394,7 +406,7 @@ def _result(out: str) -> str:
 
 def ask_claude(task: str, cwd: Path, write: bool, model: str | None, timeout: float, log: RunLog,
                thinking: str | None = None, notostack_home: Path | None = None) -> tuple[str, Completion]:
-    model = model or CLAUDE_MODEL
+    model, task = model or CLAUDE_MODEL, private.redact(task)
     # --restricted keeps the file tools inside the working directory and loads no hooks or project settings.
     command = [
         "claude", "-p", "--model", model, "--output-format", "stream-json", "--verbose", "--no-session-persistence",
@@ -600,8 +612,35 @@ def _own_settings(helper: Model | None, thinking: str | None = None) -> dict[str
     return settings
 
 
+def _hermes_parts(command: Sequence[str]) -> list[Path]:
+    """The folders that ``_separate_hermes``'s command needs: its Python, its packages and its own code."""
+    python = Path(command[0])
+    named = [Path(name) for name in re.findall(r"'(/[^']+)'", command[command.index("-c") + 1])]
+    return [python.parents[1], python.resolve().parents[1], *(path for path in named if path.is_dir())]
+
+
+@dataclass(frozen=True)
+class Box:
+    """What a Hermes in a sandbox gets of what is outside: its copy, the file for its usage, and the gateway."""
+    copy: Path
+    usage: Path
+    port: int
+    key: str
+
+
+def _run_in_sandbox(box: Box, command: list[str], cwd: Path, home: Path, env: Mapping[str, str], timeout: float) -> tuple[int, str, str]:
+    if SANDBOX_KEY_ENV not in (home / HERMES_PLUGIN / "__init__.py").read_text(encoding="utf-8"):
+        raise DelegateError("the setting `sandbox` needs the present Hermes plugin: run `notostack install --only agent-models`")
+    box.usage.touch(mode=0o600)
+    inside = {**sandbox.clean_env(env), SANDBOX_KEY_ENV: box.key, "TMPDIR": "/tmp"}
+    with sandbox.Gateway(box.port) as way:
+        wrapped = sandbox.wrap(way.command(command[0], command), cwd, inside, writable=(home, box.copy, box.usage),
+                               readable=(way.folder, *_hermes_parts(command)))
+        return _run(wrapped, cwd, inside, timeout)
+
+
 def _run_separately(command: list[str], cwd: Path, env: dict[str, str], timeout: float, log: RunLog, helper: Model | None,
-                    can_choose: bool, thinking: str | None = None) -> tuple[int, str, str]:
+                    can_choose: bool, thinking: str | None = None, box: Box | None = None) -> tuple[int, str, str]:
     """Run Hermes in a home with the gateway plugin and none of the user's settings, memory or accounts."""
     home, is_done = Path(tempfile.mkdtemp(prefix=f"notostack-{log.agent.id.rpartition(':')[2]}-")), False
     try:
@@ -615,21 +654,22 @@ def _run_separately(command: list[str], cwd: Path, env: dict[str, str], timeout:
         state = home / "state"
         state.mkdir()
         with _following(_progress(log.hermes_poll(home / "state.db"), log)):
-            result = _run(command, cwd, {**env, "HERMES_HOME": str(home), "HERMES_INSTALL_STATE_DIR": str(state),
-                                         "HERMES_DISABLE_LAZY_INSTALLS": "1"}, timeout)
+            env = {**env, "HERMES_HOME": str(home), "HERMES_INSTALL_STATE_DIR": str(state), "HERMES_DISABLE_LAZY_INSTALLS": "1"}
+            result = _run_in_sandbox(box, command, cwd, home, env, timeout) if box else _run(command, cwd, env, timeout)
         is_done = True
         return result
     except AdapterError as exc:
         raise AdapterError(str(exc).replace(command[0], "hermes")) from None
     finally:
-        _stop_background_hermes(home, not is_done)
+        if box is None:  # else it ended with the sandbox, and its number belongs to another process out here
+            _stop_background_hermes(home, not is_done)
         shutil.rmtree(home, ignore_errors=True)
 
 
 def ask_hermes(
     task: str, cwd: Path, project: Path, usage: Path, tools: str, model: str | None, routed: Model | None,
     timeout: float, log: RunLog, helper: Model | None = None, can_choose: bool = False,
-    thinking: str | None = None,
+    thinking: str | None = None, box: Box | None = None,
 ) -> str:
     chosen = ["--provider", PROVIDER, "-m", routed.id] if routed else ["-m", model] if model else []
     # HERMES_WRITE_SAFE_ROOT: Hermes's own switch that keeps its file tools from writing anywhere else.
@@ -642,6 +682,8 @@ def ask_hermes(
     if helper:
         tools, task = f"{tools},delegation", task + HELPERS.format(cwd=cwd) + ("" if "terminal" in tools else HELPERS_NO_SHELL)
     options = [*chosen, "-t", tools, "--usage-file", str(usage), "-z", task]
+    if separate is None and box:
+        raise DelegateError("the setting `sandbox` needs a newer Hermes, with the notostack gateway")
     if separate is None:
         code, out, err = _run(["hermes", *options], cwd, env, timeout)
     elif routed is None:
@@ -650,7 +692,7 @@ def ask_hermes(
             "`notostack install --only agent-models`, start the gateway, and check `notostack gateway status`"
             + (f". It has no model called {model!r}, as `notostack models` shows; without --model it takes one that works" if model else ""))
     else:
-        code, out, err = _run_separately([*separate, *options], cwd, env, timeout, log, helper, can_choose, thinking)
+        code, out, err = _run_separately([*separate, *options], cwd, env, timeout, log, helper, can_choose, thinking, box)
     if code or not out.strip() or _hermes_usage(usage)[3]:  # Hermes exits 0 even when its model never answered
         raise AdapterError(f"hermes exit {code}: {_snippet(err or out)}")
     return out.strip()
@@ -700,6 +742,7 @@ def _collect(worktree: Path, pointer: bytes, snapshot: Snapshot, patch: Path) ->
     """Save what the agent changed as a patch against the snapshot."""
     if not _is_safe_for_git(worktree, pointer):
         raise DelegateError("the agent touched git's own files in its copy, so its changes were thrown away")
+    (worktree / private.FILENAME).unlink(missing_ok=True)  # it was never in the copy: only the user writes that list
     _git(worktree, "add", "--all")
     names = _git(worktree, "diff", "--cached", "--name-only", "--no-renames", "-z", snapshot.commit).split(b"\0")
     files = tuple(os.fsdecode(name) for name in names if name)
@@ -736,6 +779,7 @@ class _Worker:
     end: float
     clock: Callable[[], float]
     collect: Callable[[], tuple[str, ...]]
+    copy: Path | None = None  # with the setting `sandbox`: all of the project that the agent sees
 
     def __post_init__(self) -> None:
         self.used: set[str] = set()  # the models that have worked on this
@@ -761,6 +805,14 @@ class _Worker:
         self.tokens, self.cost_usd = self.tokens + answer.tokens, self.cost_usd + answer.cost_usd
         _count(self.home, self.catalog, model_id, 1, answer, self.clock)
         return answer
+
+    def _box(self) -> Box | None:
+        if self.copy is None:
+            return None
+        try:
+            return Box(self.copy, self.usage, resume(self.home).port, agent_key(self.home, self.project))
+        except gateway.GatewayError as exc:
+            raise DelegateError(f"the setting `sandbox` needs the notostack gateway: {exc}") from None
 
     def _hold(self, routed: Model) -> tuple[bool, reservations.Release]:
         """Reserve all that is left of a model's own limit, if it has one: nobody knows how often an agent will ask. The
@@ -797,7 +849,7 @@ class _Worker:
             usage.unlink(missing_ok=True)
             try:
                 text = ask_hermes(prompt, self.cwd, project, usage, tools, model, routed, self.end - clock(), log, helper,
-                                  read(home)["agent-picks-model"], thinking)
+                                  read(home)["agent-picks-model"], thinking, self._box())
                 break
             except AdapterError as exc:
                 if attempt == ATTEMPTS or routed is None or self.end - clock() < MIN_RETRY_SECONDS:
@@ -837,12 +889,22 @@ def delegate(
     from notostack import effort, joining  # imported here: they import this module
     from notostack.project import ProjectError, saved_check
 
+    is_boxed = read(home)["sandbox"]
+    if is_boxed:
+        try:
+            sandbox.require()
+        except sandbox.SandboxError as exc:
+            raise DelegateError(str(exc)) from None
     sweep(home)  # first: a snapshot must not hold half of a killed run's change
     snapshot = joining.snapshot(home, project, task, include)
-    missing = ", ".join([*snapshot.missing[:MAX_MISSING_NAMES], *(["..."] if len(snapshot.missing) > MAX_MISSING_NAMES else [])])
+    missing, listed, cleaned = map(_some, (tuple(name for name in snapshot.missing if name not in snapshot.listed), snapshot.listed, snapshot.cleaned))
     if missing:
-        warn_stderr(f"{len(snapshot.missing)} untracked files are not in the copy the other agent sees: {missing}. "
+        warn_stderr(f"{len(set(snapshot.missing) - set(snapshot.listed))} untracked files are not in the copy the other agent sees: {missing}. "
                     "To include one, name it or its folder in the task, or use --include")
+    if listed:
+        warn_stderr(f"private files stay out of the copy: {listed}. The list is {private.FILENAME} and notostack's own")
+    if cleaned:
+        warn_stderr(f"text that looks like a key is replaced in the copy of: {cleaned}")
     try:
         check = saved_check(home, project) if apply else None
     except ProjectError as exc:
@@ -854,7 +916,8 @@ def delegate(
     make_private_dir(base)
     worktree, usage = base / name, base / f"{name}.usage.json"
     rules = REPORT_REQUEST.format(rule=(WRITE_RULE if write else READ_RULE) + ("" if shell else NO_SHELL_RULE))
-    rules += MISSING.format(names=missing) if missing else ""
+    rules += "".join(text.format(names=names) for text, names in ((MISSING, missing), (PRIVATE, listed), (CLEANED, cleaned)) if names)
+    task = private.redact(task)
     end, caller = clock() + timeout, _caller(peer)
     log = RunLog(home, name, Agent(f"{HANDOVER}:{name}", peer, HANDOVER, caller, folder=str(project), model=model or ""), clock)
     log.note(PROMPT, task)
@@ -878,8 +941,8 @@ def delegate(
         journal.write(pointer=pointer.decode())
         cwd = worktree / project.resolve().relative_to(snapshot.root.resolve())
         cwd = cwd if cwd.is_dir() else worktree
-        copy = joining.Copy(name, worktree, pointer, snapshot, cwd, base / f"{name}.patch")
-        worker = _Worker(home, project, peer, write, shell, model, cwd, usage, catalog, log, end, clock, copy.collect)
+        copy = joining.Copy(name, worktree, pointer, snapshot, cwd, base / f"{name}.patch", is_boxed)
+        worker = _Worker(home, project, peer, write, shell, model, cwd, usage, catalog, log, end, clock, copy.collect, worktree if is_boxed else None)
         answer = worker.ask(task + rules, thinking)
         files = copy.collect() if write else ()
         outcome = None
@@ -949,6 +1012,10 @@ def _write_down(
         files=len(copy.names) if copy else 0, added=added, removed=removed, seconds=round(seconds, 1),
         steps={name: round(states.get(state, 0.0), 1) for state, name in names.items()},
         tokens=worker.tokens or None if is_known else None, cost_usd=worker.cost_usd if is_priced else None)
+
+
+def _some(names: Sequence[str]) -> str:
+    return ", ".join([*names[:MAX_MISSING_NAMES], *(["..."] if len(names) > MAX_MISSING_NAMES else [])])
 
 
 def _keep_changes(copy: "Copy", state: str) -> None:

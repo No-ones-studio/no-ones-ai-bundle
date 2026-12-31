@@ -30,7 +30,7 @@ from notostack.gateway import (
 )
 from notostack import free_cli
 from notostack.free_models import QUESTIONS
-from notostack.gateway_key import HOME_FLAG, MODULE
+from notostack.gateway_key import HOME_FLAG, MODULE, SANDBOX_KEY_ENV
 from notostack.manifest import Manifest, OwnedBlock, update_manifest
 from notostack.markers import HASH_STYLE, upsert_block
 from notostack.router import FREE_TIER
@@ -125,6 +125,8 @@ from providers.base import ProviderProfile
 
 def gateway_key(cwd):
     """The key for the project in cwd: free models only where free_tier.json allows them."""
+    if os.environ.get("{SANDBOX_KEY_ENV}"):
+        return os.environ["{SANDBOX_KEY_ENV}"]
     try:
         done = subprocess.run([{command}], cwd=cwd,
                               capture_output=True, text=True, timeout={KEY_TIMEOUT_SECONDS}, stdin=subprocess.DEVNULL)

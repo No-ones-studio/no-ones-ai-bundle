@@ -33,6 +33,7 @@ from notostack.catalog import CLAUDE_TIERS, LOCAL_TIER, CatalogError, Model, bil
 from notostack.consent import Ask, Clock, Write, grant_consent
 from notostack.fileio import atomic_write_text, make_private_dir
 from notostack.manifest import Manifest, read_manifest, update_manifest
+from notostack.private import MARK, PATTERN
 from notostack.registry import ToolSpec
 from notostack.router import FREE_TIER
 from notostack.settings import BY_TASK, DEFAULTS, FREE_FIRST, FREE_ONLY, LOCAL_FIRST, LOCAL_ONLY, read
@@ -470,6 +471,7 @@ def guard_settings(home: Path, catalog: Sequence[Model], rendered: GatewayConfig
         "facts": free_facts(home, catalog), "auto": AUTO_MODEL, "helper": HELPER_MODEL,
         "auto_local": [m.id for m in _best_local(home, _agent_sized(catalog, LOCAL_TIER)) if m.id in served],
         "lead": settings["lead"], "helpers": settings["helpers"], "is_spread": settings["spread"],
+        "private": PATTERN, "mark": MARK, "own_keys": [secret_env_name(name) for name in sorted(rendered.secrets)],
         "check": list(settings["local-check"]), "port": settings["gateway-port"],
         "limits": {"patience": settings["patience-seconds"], "answer": settings["answer-seconds"],
                    "whole": settings["whole-answer-seconds"], "rest": settings["rest-seconds"]},

@@ -20,6 +20,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from notostack import sandbox
 from notostack.adapters import AdapterError
 from notostack.agents import CLAUDE_CODE, HERMES
 from notostack.catalog import CatalogError
@@ -37,6 +38,7 @@ from notostack.delegate import (
 from notostack.fileio import atomic_write_text, file_lock
 from notostack.gateway import GatewayError
 from notostack.ledger import warn_stderr
+from notostack.private import MARK, brings_mark
 from notostack.settings import SettingsError
 from notostack.task_log import patch_size
 from notostack.work import CHECK_TIMEOUT_SECONDS, OUT_OF_TIME, SHOWN_CHARS, run_check
@@ -227,6 +229,7 @@ class Copy:
     snapshot: Snapshot
     folder: Path  # the project's folder in it
     patch: Path
+    is_boxed: bool = False  # the setting `sandbox`: its check sees nothing else
     size: tuple[int, int] = (0, 0)  # lines added and removed by the last change that was collected
     names: tuple[str, ...] = ()  # and its files
 
@@ -281,6 +284,10 @@ class Copy:
                 prefix=f"notostack-{self.name}-", ignore_cleanup_errors=True) as scratch:
             # Without bytecode: two versions of a file in the same second would look the same to Python.
             env = {**os.environ, "TMPDIR": scratch, "TEMP": scratch, "TMP": scratch, PORT_ENV: str(_free_port()), "PYTHONDONTWRITEBYTECODE": "1"}
+            if self.is_boxed:
+                env = {**sandbox.clean_env(env)}
+                command = shlex.join(sandbox.wrap(["/bin/sh", "-c", command], self.folder, env, writable=(self.worktree, Path(scratch)),
+                                                  readable=(target,) if (target := (project / DEPENDENCIES)).is_dir() else ()))
             is_good, output = run_check(command, self.folder, min(CHECK_TIMEOUT_SECONDS, max(seconds, MIN_RETRY_SECONDS)), env, WHOLE_OUTPUT)
         self.restore(tree)
         return is_good, output.replace(scratch, "TMP")
@@ -468,6 +475,8 @@ class Joiner:
             now = self._now(files)
             if self.copy.tree(now.commit) != self.copy.tree(self.copy.snapshot.commit):
                 return now, None
+            if brings_mark(self.copy.patch.read_bytes()):
+                return None, f"it would write `{MARK}` where a key was, so it needs a look first"
             fresh = [name for name in files if not (self.copy.snapshot.root / name).exists()]
             self._state(APPLYING, files=list(files))
             with _undisturbed():
@@ -491,6 +500,9 @@ class Joiner:
         None: the agent repaired once more, because the copy could not tell."""
         if self.command is None:
             return self._done(True, "no check is saved for this project, so run its tests")
+        if self.copy.is_boxed:
+            text = "succeeds in the copy" if judged else "FAILS in the copy, and also without the change"
+            return self._done(bool(judged), f"the check `{self.command}` {text}. With the setting `sandbox` it does not run in the project")
         begun = time.monotonic()
         is_good, output = run_check(self.command, self.project, min(CHECK_TIMEOUT_SECONDS, max(self.left(), MIN_RETRY_SECONDS)),
                                     shown=WHOLE_OUTPUT)

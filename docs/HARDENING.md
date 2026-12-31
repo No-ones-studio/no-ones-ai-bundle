@@ -21,7 +21,7 @@ Programming comes first. New work is made and tried on Linux first; what runs on
 | Topic | What the code does today | What is missing |
 |---|---|---|
 | Separate copies for parallel work | `notostack delegate` gives each task its own git worktree, removes it afterwards, and cleans up after runs that were killed (`delegate.py`) | Databases and test data of its own for each copy; a check gets its own port and temporary folder. `notostack work` uses no copy: it works in the project itself, and a lock allows one per project |
-| Secrets in the copies | Tracked files and new files that the task names go in. A new hidden file such as `.env` has to be named itself | A tracked secret file goes in like any other. Nothing looks for secrets in what is sent |
+| Secrets in the copies | Tracked files and new files that the task names go in, without those on the list of private files, and with a mark in the place of each key | Passwords, and keys of a form that is not known, are not recognized |
 | Joining the results | `--apply` puts in a patch whole or not at all, one after the other, each brought up to date and checked first (`joining.py`) | A trial on a real project; one on the small hand test's project went as planned |
 | Checking before Claude looks | `--apply` runs the project's check in the copy, and Hermes repairs there, at most twice | Where the check cannot run in the copy, the change is still applied first |
 | When a provider fails | Up to three gateway models try a task; a failing one rests; `Retry-After` and rate-limit headers are read | Little: this is the most mature part. The run log does not say why a model was chosen to lead |
@@ -29,8 +29,8 @@ Programming comes first. New work is made and tried on Linux first; what runs on
 | Planning a large job | Advice in text: Claude is told to split work into parts that touch different files. Hermes gets the same advice for its subagents | A plan that a program can check: there is no task list, no dependencies, no owner of a file. **Both plans treat a planner as existing; in the code it is this advice** |
 | Quick decisions by a small model | Three exist, and each asks a model that writes text: whether to hand over (`sorting.py`), how hard a task is (`effort.py`), and who does the next turn (`work.py`, which asks Claude Haiku) | A record of whether the decisions were right, and what they cost |
 | Finding local models | Ollama, and llama-swap or one server in its place. The context window is read from llama-swap's servers and from an Ollama model that sets `num_ctx` | Several servers at once, LM Studio and vLLM by themselves, and a real test with Ollama models |
-| Privacy | A question per project before free models may be used | A filter for paths and secrets before anything leaves the computer |
-| Keeping an agent in its copy | Claude Code runs restricted to its folder. Hermes writes only there and has no shell | With `--shell`, and always in `notostack work`, Hermes can run any command with your rights. No sandbox exists |
+| Privacy | A question per project before free models may be used. A list of private files (`.notoignore`) and a filter for keys, for every provider | The list holds for handed-over work only: `notostack work` and your own sessions read the project itself |
+| Keeping an agent in its copy | Claude Code runs restricted to its folder. Hermes writes only there and has no shell. The setting `sandbox` puts Hermes and the check into Bubblewrap | The sandbox is off by default and does not cover `notostack work`. No real Hermes with a shell has run in it yet |
 
 ## The work, in order
 
@@ -101,9 +101,10 @@ What speaks for care: [a study of October 2026](https://arxiv.org/abs/2610.02267
 
 ### 6. Nothing private leaves, nothing foreign runs
 
-- [ ] A list of paths that never go to a model outside the computer (`.notoignore`), and a filter for secrets, for every provider and not only free ones.
-- [ ] Say clearly what each agent can and cannot be kept from: enforced, only advised, or impossible.
-- [ ] An optional sandbox on Linux around the whole agent, not only around its tests. Choose between Bubblewrap, Podman and Docker by trying them.
+- [x] A list of paths that never go to a model outside the computer (`.notoignore`), and a filter for secrets, for every provider and not only free ones.
+- [x] Say clearly what each agent can and cannot be kept from: enforced, only advised, or impossible.
+- [x] An optional sandbox on Linux around the whole agent, not only around its tests: Bubblewrap ([why, and what it holds back](AGENTS.md#what-an-agent-is-kept-from)). Podman and Docker were not tried: both need an image with the same tools for each project.
+- [ ] Try it with a real Hermes that has a shell. That runs commands unattended, so it waits for the owner's yes.
 
 *Done when* planted fake secrets never reach a stand-in provider, and hostile test commands cannot read or write outside the copy in the sandbox.
 

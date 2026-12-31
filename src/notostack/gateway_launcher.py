@@ -50,6 +50,7 @@ LONGEST_LIMIT_SECONDS = 86400
 # Where providers say in the text of an error when a day's limit ends: Gemini in seconds, OpenRouter as a time in ms.
 RETRY_DELAY = re.compile(r"retryDelay\W+(\d+)")
 RESET_TIME = re.compile(r"X-RateLimit-Reset\W+(\d{13})\b")
+SHORTEST_KEY = 16  # a shorter one could be an ordinary word
 SHARED_LIMIT = "free-models-per-day"  # OpenRouter: one limit for all its free models
 # The request itself may be at fault (too long, a field this model does not know): try the next model, rest none.
 REQUEST_FAULTS = frozenset({400, 413, 422})
@@ -247,8 +248,10 @@ class Guard:
 
     def __init__(self, app, master_key, local_key, models, rotating, rotation, answer_seconds=ANSWER_SECONDS,
                  auto=None, auto_local=(), helper=None, may_use_local=None, patience=PATIENCE_SECONDS,
-                 whole=WHOLE_ANSWER_SECONDS, lead=FREE_FIRST, helpers=LOCAL_FIRST, efforts=()):
+                 whole=WHOLE_ANSWER_SECONDS, lead=FREE_FIRST, helpers=LOCAL_FIRST, efforts=(), private=None, mark=""):
         self._app = app
+        self._private = private  # what never goes to a model, as a pattern (notostack's private.py)
+        self._mark = mark
         self._master = master_key.encode()
         self._local = local_key.encode()
         self._models = models
@@ -287,6 +290,10 @@ class Guard:
             data = json.loads(body)
         except ValueError:
             data = None
+        clean = self._clean(data)
+        if clean != data:
+            data, body = clean, json.dumps(clean).encode()
+            scope = _with_length(scope, body)
         refusal = self._refusal(data) if is_local else None
         if refusal:
             return await _refuse(send, refusal)
@@ -314,12 +321,21 @@ class Guard:
             return await _refuse(send, PAUSED, 503)
         if isinstance(model, str) and model in self._ids and EFFORT_FIELD in data:
             body = json.dumps(_with_effort({**data}, self._effort(data, model))).encode()
-            headers = [pair for pair in scope["headers"] if pair[0].lower() != b"content-length"]
-            scope = {**scope, "headers": [*headers, (b"content-length", str(len(body)).encode())]}
+            scope = _with_length(scope, body)
         attempt = Attempt(self._app, scope, receive, send, body, None)
         await attempt.run()
         if isinstance(model, str) and model in self._ids and attempt.status is not None:
             self._rotation.note(model, attempt.status, attempt.retry_after())
+
+    def _clean(self, data):
+        """The request without keys. The agent gets a mark in their place, so it knows that something was there."""
+        if self._private is None:
+            return data
+        if isinstance(data, str):
+            return self._private.sub(self._mark, data)
+        if isinstance(data, list):
+            return [self._clean(item) for item in data]
+        return {name: self._clean(item) for name, item in data.items()} if isinstance(data, dict) else data
 
     def _order(self, rule, wanted, free, local, talk, is_lead):
         """A free model that just failed comes last, then the one asked for or named in the settings comes first. When the
@@ -510,6 +526,11 @@ class Attempt:
             await asyncio.gather(task, began, return_exceptions=True)
 
 
+def _with_length(scope, body):
+    headers = [pair for pair in scope["headers"] if pair[0].lower() != b"content-length"]
+    return {**scope, "headers": [*headers, (b"content-length", str(len(body)).encode())]}
+
+
 def _with_effort(data, effort):
     """It goes beside the fields that LiteLLM knows, because it drops or refuses this one for some providers."""
     data.pop(EFFORT_FIELD, None)
@@ -597,9 +618,12 @@ def main(descriptor: int, host: str = LOOPBACK) -> None:
     limits = guard["limits"]
     rotation = Rotation(guard["rotate"], guard["state"], facts=guard["facts"], rest_seconds=limits["rest"],
                         is_spread=guard["is_spread"])
+    own = [re.escape(os.environ[name]) for name in guard["own_keys"] if len(os.environ.get(name, "")) >= SHORTEST_KEY]
+    private = re.compile("|".join([*own, guard["private"]]))  # the providers' own keys first, whatever they look like
     app = Guard(app, os.environ["LITELLM_MASTER_KEY"], guard["local_key"], guard["models"], guard["rotating"], rotation,
                 answer_seconds=limits["answer"], patience=limits["patience"], whole=limits["whole"], auto=guard["auto"],
                 auto_local=guard["auto_local"], helper=guard["helper"], lead=guard["lead"], helpers=guard["helpers"], efforts=guard["efforts"],
+                private=private, mark=guard["mark"],
                 may_use_local=LocalCheck(guard["check"], guard["check_env"]))
     try:
         server(config(app)).run(sockets=[listener])

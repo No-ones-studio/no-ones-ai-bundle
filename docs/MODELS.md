@@ -56,7 +56,7 @@ The answers are in `<home>/free_tier.json` (`~/.notostack/free_tier.json` by def
 - The list starts empty. A project counts as listed when you run `notostack run` in that directory or below it, after following symlinks. Anywhere else the free tier is skipped: `run` uses a local model where the task's rule allows one, or the next paid tier, and says so on stderr. It is not an error. `route` gives the same answer.
 - **Never list a broad parent, such as your home folder or the folder that holds all your projects.** Everything below a listed directory is allowed, so that would include every private project in it. notostack does not stop you. List each project by itself. A second worktree of a project elsewhere needs its own entry.
 - The list is never read from a project, so a repository you clone cannot allow itself. A file that cannot be read or has a mistake in it turns the free tier off, with a warning.
-- notostack checks the directory, not the text. Private code pasted into a prompt in a listed project is sent. A model you put in the `local` tier is trusted to be local; Ollama's cloud models are not.
+- notostack checks the directory, and in the text only what has the form of a key ([what is kept back](AGENTS.md#what-an-agent-is-kept-from)). Private code pasted into a prompt in a listed project is sent. A model you put in the `local` tier is trusted to be local; Ollama's cloud models are not.
 
 Free providers may log prompts, even those that do not train on them. From their own pages on 2026-12-18 (terms change, check them yourself):
 

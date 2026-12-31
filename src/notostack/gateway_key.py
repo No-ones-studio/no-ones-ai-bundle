@@ -22,6 +22,8 @@ MODULE = "notostack.gateway_key"
 HOME_FLAG = "--home"
 # Set by `notostack delegate`, whose agent works in a copy: the project the copy was made from.
 PROJECT_ENV = "NOTOSTACK_PROJECT"
+# Set there too for a run in a sandbox, where this module and the key files cannot be reached.
+SANDBOX_KEY_ENV = "NOTOSTACK_SANDBOX_KEY"
 
 
 def agent_key(home: Path, project: Path | None) -> str:

@@ -4,6 +4,7 @@ import asyncio
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -17,6 +18,7 @@ from notostack import gateway, gateway_key, gateway_launcher, gateway_resume
 from notostack.free_tier import allow_project
 from notostack.gateway import GatewayError, gateway_dir, render_config, served_models, status
 from notostack.gateway_launcher import Guard, Rotation
+from notostack.private import MARK, PATTERN
 from notostack.settings import save
 from test_gateway import POSIX_ONLY, LifecycleTests
 
@@ -93,6 +95,23 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(self.asked, ["c"])
         health = self.health()
         self.assertEqual((health["a"].error, health["a"].retry_at, health["c"].served), ("HTTP 404", 1300.0, 2))
+
+    def test_no_model_gets_a_key_that_is_in_a_request(self):
+        key, seen = "gh" + "p_q7Zt9KfL2mXw8RbV4nYc6HdJ3sGp5TaE1uQo", []
+        self.guard._private, self.guard._mark = re.compile("own-key|" + PATTERN), MARK
+
+        async def app(scope, receive, send):
+            seen.append((await receive())["body"].decode())
+            self.assertEqual(int(dict(scope["headers"])[b"content-length"]), len(seen[-1]))
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"ok"})
+
+        self.guard._app = app
+        for model in ("notostack-free", "a", "home"):
+            for key_name in (MASTER, LOCAL):
+                self.ask(model, key_name, messages=[{"role": "tool", "content": [{"type": "text", "text": f"x {key} own-key"}]}])
+        self.assertEqual(len(seen), 3)
+        self.assertFalse([body for body in seen if key in body or "own-key" in body or MARK not in body])
 
     def test_a_silent_model_is_given_up(self):
         self.replies = {"a": None}

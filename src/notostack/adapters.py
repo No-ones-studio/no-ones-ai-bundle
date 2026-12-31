@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from notostack.catalog import TIMEOUT_SECONDS, load_models, read_data
+from notostack.private import redact
 from notostack.settings import DEFAULTS, read
 
 PROVIDERS_FILENAME = "providers.json"
@@ -247,7 +248,7 @@ def openai_compatible(
     url = base_url.rstrip("/") + CHAT_PATH
 
     def complete(model_id: str, prompt: str) -> Completion:
-        payload = {"model": model_id, "messages": [{"role": "user", "content": prompt}], "stream": False}
+        payload = {"model": model_id, "messages": [{"role": "user", "content": redact(prompt)}], "stream": False}
         headers = {"Content-Type": "application/json"}
         check = None
         if gateway_home is not None:

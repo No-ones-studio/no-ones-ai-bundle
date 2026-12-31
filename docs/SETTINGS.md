@@ -41,6 +41,7 @@ The first view shows in 3D what Claude Code, Hermes and the tasks between them d
 | `hand-over`, `sort-seconds` | `force`, 20 | a free or local model reads each longer message to Claude Code; large work goes to Hermes first (`advice`: Claude decides, `off`: no message is read); the longest wait for it |
 | `agents-to-hermes` | on | a hook asks Claude once to give the work of a general subagent to Hermes; the same call again goes through |
 | `delegate-subagents` | on | a handed-over Hermes may start subagents, on the models of `helpers` |
+| `sandbox` | off | Hermes and the project's check run in a sandbox when work is handed over (Linux, [more](AGENTS.md#what-an-agent-is-kept-from)) |
 | `claude-review`, `review-model` | on, `sonnet` | Claude reviews what Hermes built before Hermes ends, and with which model |
 | `compact-at` | 300000 | when Claude Code compacts a session (`autoCompactWindow`) |
 | `idle-minutes` | 50 | when an idle session writes its handoff note |

@@ -105,7 +105,7 @@ class CopyTests(DelegateSandbox):
         return sorted(found), err
 
     def test_new_files_come_along_when_the_task_names_them_or_their_folder(self):
-        for name in ("calc/engine.py", "calc/errors.py", "calc/.env", "calc/deep/x.py", "other/y.py", "top.py", ".env", "it's [odd].py"):
+        for name in ("calc/engine.py", "calc/errors.py", "calc/.tool", "calc/deep/x.py", "other/y.py", "top.py", ".tool", "it's [odd].py"):
             path = self.repo / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(name, encoding="utf-8")
@@ -115,7 +115,7 @@ class CopyTests(DelegateSandbox):
             "review calc/engine.py.": calc, "review calc/": calc, "review the `calc` folder": calc,
             f"look at {self.repo.as_posix()}/calc/engine.py": calc, "look at calc/deep/x.py": ["calc/deep/x.py"],
             "check top.py, please": ["top.py"], "what does ./top.py do?": ["top.py"], "read it's [odd].py": ["it's [odd].py"],
-            "the calc app": [], "stop.py or top.pyc": [], "read calc/.env": ["calc/.env", *calc], "see .env": [".env"],
+            "the calc app": [], "stop.py or top.pyc": [], "read calc/.tool": ["calc/.tool", *calc], "see .tool": [".tool"],
         }
         for task, expected in cases.items():
             with self.subTest(task=task):
@@ -124,11 +124,11 @@ class CopyTests(DelegateSandbox):
         self.assertEqual(self.git("status", "--porcelain", "-uall"), status)
 
     def test_include_brings_new_files_that_the_task_does_not_name(self):
-        for name in ("new.txt", "calc/x.py", "calc/.env", ".secret/k", "sub/y.py"):
+        for name in ("new.txt", "calc/x.py", "calc/.tool", ".secret/k", "sub/y.py"):
             path = self.repo / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("x", encoding="utf-8")
-        cases = {(".",): ["calc/x.py", "new.txt", "sub/y.py"], ("calc", "new.txt"): ["calc/x.py", "new.txt"], ("calc/.env",): ["calc/.env"],
+        cases = {(".",): ["calc/x.py", "new.txt", "sub/y.py"], ("calc", "new.txt"): ["calc/x.py", "new.txt"], ("calc/.tool",): ["calc/.tool"],
                  (".secret",): [".secret/k"], ("a.txt",): []}
         for include, expected in cases.items():
             found = []
