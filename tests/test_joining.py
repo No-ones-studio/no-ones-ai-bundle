@@ -153,7 +153,7 @@ class ReviewTests(JoiningSandbox):
 
     def test_an_agent_that_takes_its_change_back_has_not_succeeded(self):
         self.save_check("assert Path('a.txt').read_text() == 'one\\n', 'no'")
-        self.act = lambda cwd: (cwd / "a.txt").write_text("two\n" if len(self.calls) == 1 else "one\n")
+        self.act = lambda cwd: (cwd / "a.txt").write_text("two\n" if len(self.calls) == 1 else "one\n", newline="")
         code, out, _ = self.delegate("--apply", "x")
         self.assertEqual(code, 1, out)
         self.assertIn("took its own change back", out)
@@ -232,6 +232,7 @@ class JoinTests(JoiningSandbox):
         self.assertTrue(all(f"by {number}\n" in text and (self.repo / f"new{number}.txt").exists() for number in range(5)))
         self.assertEqual(self.left_over(), [])
 
+    @POSIX_ONLY
     def test_a_part_waits_for_the_other_one_instead_of_repairing(self):
         self.save_check("assert Path('b.txt').exists() or not Path('c.txt').exists(), 'b.txt is missing'")
         os.environ["CLAUDE_CODE_SESSION_ID"] = "s"
@@ -261,6 +262,7 @@ class JoinTests(JoiningSandbox):
         code, out, err = self.delegate("--apply", "x")
         self.assertEqual((code, len(self.calls), (self.repo / "c.txt").exists()), (0, 1, True), out + err)
 
+    @POSIX_ONLY
     def test_of_parts_that_wait_for_each_other_the_oldest_goes_on(self):
         (self.home / "delegate").mkdir(parents=True)
         one, two = (joining.Journal(self.home, name, self.repo, state=joining.WAITING, applies=True, caller="s") for name in ("1-a", "2-b"))

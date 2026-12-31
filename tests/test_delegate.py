@@ -151,6 +151,12 @@ class CopyTests(DelegateSandbox):
         with mock.patch("notostack.delegate.GIT_LOCK_SECONDS", 0), self.assertRaisesRegex(delegate.DelegateError, "Another git process"):
             delegate._git(self.repo, "add", "--all")
 
+    def test_two_that_store_the_same_content_at_once_do_not_fail_on_windows(self):
+        said = b"error: unable to write file C:/My Files/repo/.git/objects/c1/b0730e: Permission denied\nfatal: adding files failed"
+        answers = [subprocess.CompletedProcess([], 128, b"", said), subprocess.CompletedProcess([], 0, b"done", b"")]
+        with mock.patch("notostack.delegate.time.sleep"), mock.patch("notostack.delegate.subprocess.run", side_effect=answers):
+            self.assertEqual(delegate._git(self.repo, "add", "--all"), b"done")
+
     def test_a_report_without_a_shell_says_that_nothing_was_run(self):
         self.assertIn("run no test", self.delegate("look")[1])
         self.assertNotIn("run no test", self.delegate("--shell", "look")[1])

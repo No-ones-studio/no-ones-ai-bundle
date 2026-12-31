@@ -76,6 +76,7 @@ Start in either one. `cooperate` puts a short note in both agents' instructions:
 - **When the copy cannot tell:** if the check fails there in the same way without the change (a tool that is missing, or a `.env` it needs), the change is applied and checked in the project, with one repair.
 - **What the check gets:** a temporary folder of its own (`TMPDIR`), a free port in `NOTOSTACK_PORT` for a test server, and a link to an existing `node_modules`, unless the check installs packages. Other files that git ignores stay out. What the check writes is not part of the change.
 - **After a crash:** each run writes down what it is doing. The next `delegate` removes the copy of a run that was killed, keeps its changes so far as a patch, and takes half an applied change out again. It does not start the task again by itself.
+- **On Windows** two of these are missing, because notostack does not ask there whether another process still runs: a part does not wait for the others but repairs at once, and nothing is cleared up after a killed run.
 - Without a saved check, the change is applied unchecked, and the command says so. `notostack work` does not use this: it works in the project itself, one job at a time.
 
 ### The same way of working from both sides
