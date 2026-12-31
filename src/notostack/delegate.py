@@ -88,7 +88,8 @@ BEGUN = """It has changed these files, and may not have finished any of them: {f
 Read them first, then go on from there and finish the task."""
 NOT_BEGUN = "It has left nothing behind, so begin from the start."
 GIT_LOCK_SECONDS = 10  # another git command in the project holds its lock for a moment only
-GIT_LOCKED = re.compile(r"index\.lock|another git process", re.IGNORECASE)
+# The second: on Windows, two that store the same content at once.
+GIT_LOCKED = re.compile(r"index\.lock|another git process|unable to write file .*/objects/.*permission denied", re.IGNORECASE)
 PROGRESS_SECONDS = 60
 UNCHECKED = ("[notostack] Hermes had no shell in this run. It has run no test and no command, whatever the report below says, "
              "so check its claims yourself.")

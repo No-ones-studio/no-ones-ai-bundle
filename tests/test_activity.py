@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -405,6 +406,9 @@ class RunTests(FeedSandbox):
         self.assertEqual(self.news()[0], {})
         process.kill()
         process.wait()
+        end = time.monotonic() + 10
+        while activity.is_running(path) and time.monotonic() < end:  # Windows frees the lock of a killed process a moment later
+            time.sleep(0.05)
         agent = self.news()[0]["handover:1-k"]
         self.assertEqual((agent["state"], agent["ended"], activity.is_running(path)), ("stopped", self.now, False))
         self.assertEqual([event["type"] for event in self.feed.since(0)["events"]], ["prompt"])
