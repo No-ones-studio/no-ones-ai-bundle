@@ -24,7 +24,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
 
-from notostack import gateway, handover, reservations
+from notostack import gateway, handover, limits, reservations, task_log
 from notostack.activity import END, FAILED, HANDOVER, POLL_SECONDS, PROMPT, RUNS_DIRNAME, TEXT, Agent, Event, RunLog
 from notostack.adapters import AdapterError, Completion
 from notostack.agent_models import BLOCK_ID as GATEWAY_MODELS_BLOCK
@@ -393,7 +393,7 @@ def _result(out: str) -> str:
 
 
 def ask_claude(task: str, cwd: Path, write: bool, model: str | None, timeout: float, log: RunLog,
-               thinking: str | None = None) -> tuple[str, Completion]:
+               thinking: str | None = None, notostack_home: Path | None = None) -> tuple[str, Completion]:
     model = model or CLAUDE_MODEL
     # --restricted keeps the file tools inside the working directory and loads no hooks or project settings.
     command = [
@@ -403,6 +403,8 @@ def ask_claude(task: str, cwd: Path, write: bool, model: str | None, timeout: fl
     ]
     env = {**child_environment(os.environ), RUNNING_ENV: "1"}
     code, out, err = _run(command, cwd, env, timeout, stdin=task, on_line=log.claude_line())
+    if notostack_home:
+        limits.save(notostack_home, limits.from_output(out, time.time()), time.time())
     out = _result(out)
     failure = f"claude exit {code}: {_snippet(err or out)}" if code else None
     try:
@@ -735,7 +737,7 @@ class _Worker:
 
     def __post_init__(self) -> None:
         self.used: set[str] = set()  # the models that have worked on this
-        self.tokens, self.cost_usd = 0, 0.0
+        self.tokens, self.cost_usd, self.tries = 0, 0.0, 0
 
     def ask(self, prompt: str, thinking: str | None, wants_another: bool = False) -> Completion:
         answer = (self._ask_claude if self.peer == CLAUDE_CODE else self._ask_hermes)(prompt, thinking, wants_another)
@@ -743,8 +745,11 @@ class _Worker:
         return answer
 
     def _ask_claude(self, prompt: str, thinking: str | None, _: bool) -> Completion:
+        self.tries += 1
+        self.used.add(self.model or CLAUDE_MODEL)
         try:
-            model_id, answer = ask_claude(prompt, self.cwd, self.write, self.model, self.end - self.clock(), self.log, thinking)
+            model_id, answer = ask_claude(prompt, self.cwd, self.write, self.model, self.end - self.clock(), self.log, thinking,
+                                          self.home)
         except AdapterError as exc:
             if exc.completion:
                 _count(self.home, self.catalog, self.model or CLAUDE_MODEL, 1, exc.completion, self.clock)
@@ -775,6 +780,7 @@ class _Worker:
         tools = "file,terminal" if self.shell else "file"
         prompt, total = asked, 0
         for attempt in range(1, ATTEMPTS + 1):
+            self.tries += 1
             before, answered = gateway.model_health(home), routed.id if routed else None
             if routed:
                 log.agent.model, log.agent.provider = routed.id, PROVIDER
@@ -851,6 +857,9 @@ def delegate(
     journal = joining.Journal(home, name, snapshot.root, state=joining.RUNNING, commit=snapshot.commit, writes=write,
                               applies=apply, caller=caller)
     copy: joining.Copy | None = None
+    worker: _Worker | None = None
+    joiner: joining.Joiner | None = None
+    ended, begun = task_log.STOPPED, clock()
     try:
         journal.write()
         _git(snapshot.root, "worktree", "add", "--detach", "--quiet", str(worktree), snapshot.commit)
@@ -869,21 +878,24 @@ def delegate(
                 warn_stderr(f"the check fails in the copy; repair {number}")
                 return worker.ask(asked + rules, "high" if is_by_task else thinking, number > 1).text[:MAX_REPORT_CHARS]
 
-            outcome = joining.Joiner(
+            joiner = joining.Joiner(
                 home, project, copy, journal, task, include, check, joining.REPAIRS[peer], repair,
-                lambda text: log.note(TEXT, text), lambda: end - clock()).run()
+                lambda text: log.note(TEXT, text), lambda: end - clock())
+            outcome = joiner.run()
         log.agent.model = answer.model
         failure = None if outcome is None or outcome.is_applied else outcome.text[-1000:]
         log.agent.tokens["input"] = log.agent.tokens["input"] or worker.tokens
         patch = copy.patch if copy.patch.is_file() else None
+        ended = (task_log.REPORTED if not files else task_log.PATCH if outcome is None
+                 else task_log.APPLIED if outcome.is_applied else task_log.NOT_APPLIED)
         return Report(answer.text, answer.model, worker.tokens, worker.cost_usd, patch, files, outcome)
     except AdapterError as exc:
-        failure = str(exc)
+        failure, ended = str(exc), task_log.BROKEN
         if write and copy and copy.collect():
             raise DelegateError(f"{exc}; it may not have finished, but its changes so far are in {copy.patch}") from exc
         raise
     except Exception as exc:
-        failure = str(exc)
+        failure, ended = str(exc), task_log.BROKEN
         raise
     except Stopped:
         if write and copy:
@@ -891,6 +903,8 @@ def delegate(
         raise
     finally:
         log.end(failure is None, failure or (outcome.text if outcome else answer.text))
+        _write_down(home, peer, "apply" if apply else "patch" if write else "report", log.agent.model, thinking, ended,
+                    clock() - begun, clock(), journal.seconds(), copy, worker, joiner)
         usage.unlink(missing_ok=True)
         remove = ("worktree", "remove", "--force", "--force", str(worktree))
         try:
@@ -903,6 +917,26 @@ def delegate(
                 if worktree.exists():
                     warn_stderr(f"the temporary copy {worktree} was not removed: {exc}")
         journal.path.unlink(missing_ok=True)  # last: until then the next command clears up what is left
+
+
+def _write_down(
+    home: Path, peer: str, asks: str, model: str, thinking: str | None, ended: str, seconds: float, now: float,
+    states: Mapping[str, float], copy: "Copy | None", worker: _Worker | None, joiner: "Joiner | None",
+) -> None:
+    """The task's line in the task log."""
+    from notostack.joining import CHECKING, REPAIRING, RUNNING, WAITING
+
+    names = {RUNNING: "working", CHECKING: "checking", REPAIRING: "repairing", WAITING: "waiting"}
+    added, removed = copy.size if copy else (0, 0)
+    # Hermes on a provider of its own does not say what it costs; the gateway's models are local or free.
+    is_priced = worker is not None and (peer == CLAUDE_CODE or bool(worker.used))
+    task_log.write(
+        home, now=now, kind=task_log.HANDOVER, agent=peer, asks=asks, model=model, thinking=thinking,
+        models=sorted(worker.used) if worker else [], tries=worker.tries if worker else 0,
+        repairs=joiner.repairs if joiner else 0, check=task_log.check_word(joiner.checked if joiner else None), end=ended,
+        files=len(copy.names) if copy else 0, added=added, removed=removed, seconds=round(seconds, 1),
+        steps={name: round(states.get(state, 0.0), 1) for state, name in names.items()},
+        tokens=worker.tokens or None if worker else None, cost_usd=worker.cost_usd if is_priced else None)
 
 
 def _keep_changes(copy: "Copy", state: str) -> None:

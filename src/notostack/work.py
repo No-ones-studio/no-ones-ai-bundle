@@ -25,7 +25,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from notostack import gateway
+from notostack import gateway, task_log
 from notostack.adapters import AdapterError, Completion
 from notostack.agents import AGENTS, CLAUDE_CODE, HERMES
 from notostack.catalog import CatalogError, load_models
@@ -409,6 +409,20 @@ def _count_turn(home: Path, turn: Turn, before: Mapping[str, gateway.Health]) ->
         warn_stderr(f"the usage was not recorded ({exc})")
 
 
+def _write_down(home: Path, turns: Sequence[Turn], is_done: bool, check: str | None) -> None:
+    """The job's line in the task log. The check's time is not measured apart here."""
+    seconds = sum(turn.seconds for turn in turns)
+    # Hermes says which model it used, not what that costs.
+    is_priced = all(turn.agent == CLAUDE_CODE for turn in turns)
+    task_log.write(
+        home, now=time.time(), kind=task_log.WORK, agent="+".join(sorted({turn.agent for turn in turns})), asks="job",
+        model=turns[-1].model, models=sorted({turn.model for turn in turns}), tries=len(turns), repairs=0,
+        check=task_log.check_word(turns[-1].is_checked), end=task_log.FINISHED if is_done else task_log.UNFINISHED,
+        files=None, added=None, removed=None, seconds=seconds, steps={"working": seconds},
+        tokens=sum(turn.tokens for turn in turns) if all(turn.tokens for turn in turns) else None,
+        cost_usd=sum(turn.cost_usd for turn in turns) if is_priced else None)
+
+
 def _line(place: int, turn: Turn) -> str:
     check = {True: "; the check succeeds", False: "; the check fails", None: ""}[turn.is_checked]
     cost = f", ${turn.cost_usd:.4f} (list-price estimate)" if turn.cost_usd > 0 else ""
@@ -467,6 +481,7 @@ def run(args: argparse.Namespace, home: Path) -> int:
     except LockTimeout:
         print("error: another `notostack work` is at work in this project", file=sys.stderr)
         return USAGE_EXIT_CODE
+    _write_down(home, turns, is_done, check)
     if args.json:
         print(json.dumps({"is_done": is_done, "turns": [asdict(turn) for turn in turns]}, ensure_ascii=False))
     else:

@@ -4,8 +4,8 @@ import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
+from notostack import task_log
 from notostack.adapters import Adapter, ProviderConfigError
-
 from notostack.catalog import TASK_TYPES, CatalogError, load_models, load_rules
 from notostack.free_tier import current_project, is_allowed
 from notostack.ledger import (
@@ -163,6 +163,17 @@ def run_task_command(
     if not prompt.strip():
         print("error: prompt is empty", file=sys.stderr)
         return USAGE_EXIT_CODE
+    begun = clock()
+
+    def write_down(end: str, attempts: tuple, tokens: int | None = None, cost_usd: float | None = None) -> None:
+        now = clock()
+        seconds = round(now - begun, 1)
+        task_log.write(
+            home, now=now, kind=task_log.RUN, agent="notostack run", asks=args.task_type,
+            model=attempts[-1].model_id if attempts else None, models=sorted({attempt.model_id for attempt in attempts}),
+            tries=len(attempts), repairs=0, check=task_log.NO_CHECK, end=end, files=0, added=0, removed=0,
+            seconds=seconds, steps={"working": seconds}, tokens=tokens, cost_usd=cost_usd)
+
     try:
         result = run_task(
             prompt, args.task_type, home=home, adapters=build_adapters(home), clock=clock, size_tokens=args.size,
@@ -174,6 +185,7 @@ def run_task_command(
         print(f"no route: {exc.reason}", file=sys.stderr)
         return NO_ROUTE_EXIT_CODE
     except TaskFailed as exc:
+        write_down(task_log.BROKEN, exc.attempts)
         if args.json:
             print(json.dumps({"error": "failed", "reason": exc.reason, "attempts": _attempts_json(exc.attempts)}))
         print(f"error: {exc.reason}", file=sys.stderr)
@@ -181,6 +193,7 @@ def run_task_command(
     except (CatalogError, ProviderConfigError, RouteError, LedgerTooNew, SettingsError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return FAILURE_EXIT_CODE
+    write_down(task_log.FINISHED, result.attempts, result.tokens or None, result.cost_usd)
     if args.json:
         payload = {
             "tier": result.tier,

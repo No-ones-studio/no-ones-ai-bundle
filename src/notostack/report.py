@@ -7,11 +7,12 @@ A decision with no requested model has no observed counterfactual: it is priced 
 """
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from notostack import limits, task_log
 from notostack.catalog import load_models
 from notostack.ccusage import AgentUsage, RunReport, agent_usage, run_report
 from notostack.hook_log import SORTED_FIELD, read_records
@@ -95,6 +96,31 @@ class LedgerRow:
     cost_usd: float
 
 
+# Where a number comes from. An estimate is never shown without that word.
+PROVIDER, AGENT, NOTOSTACK, ESTIMATED = "reported by the provider", "reported by the agent", "counted by notostack", "estimated"
+SOURCES: Mapping[str, Mapping[str, str]] = {
+    "claude_limits": {"used_percent": PROVIDER, "resets_at": PROVIDER, "tokens": AGENT, "cost_usd": ESTIMATED},
+    "usage": {"responses": AGENT, "tokens": AGENT, "cost_usd": ESTIMATED},
+    "decisions": {"counts": NOTOSTACK, "tokens": AGENT, "actual_cost_usd": ESTIMATED, "counterfactual_cost_usd": ESTIMATED,
+                  "difference_usd": ESTIMATED},
+    "agents": {"tokens": AGENT, "cost_usd": ESTIMATED},
+    "tasks": {"counts": NOTOSTACK, "seconds": NOTOSTACK, "tokens": AGENT, "cost_usd": ESTIMATED},
+    "ledger": {"calls": NOTOSTACK, "tokens": AGENT, "cost_usd": ESTIMATED},
+}
+
+
+@dataclass(frozen=True)
+class LimitRow:
+    """One window of the Claude plan. The share is the account's; tokens and cost are Claude Code's on this computer."""
+    window: str
+    used_percent: float | None  # None: Claude Code has not said it since the window began
+    resets_at: str | None
+    seen_at: str | None
+    since: str
+    tokens: int
+    cost_usd: float | None
+
+
 @dataclass(frozen=True)
 class Report:
     days: int
@@ -108,6 +134,11 @@ class Report:
     ledger: tuple[LedgerRow, ...]
     ledger_warnings: tuple[str, ...]
     notes: tuple[str, ...]
+    claude_limits: tuple[LimitRow, ...] = ()
+    tasks: tuple[task_log.TaskRow, ...] = ()
+    slowest_tasks: tuple[task_log.SlowTask, ...] = ()
+    task_log_skipped_lines: int = 0
+    sources: Mapping[str, Mapping[str, str]] = field(default_factory=lambda: SOURCES)
     agents: tuple[AgentUsage, ...] | None = None  # None without ccusage; the output then has no trace of it
 
 
@@ -232,6 +263,22 @@ def _ledger_rows(home: Path, since: float) -> tuple[tuple[LedgerRow, ...], tuple
     return rows, tuple(warnings)
 
 
+def _limit_rows(home: Path, table: PriceTable, responses: Iterable[Response], now: float) -> tuple[LimitRow, ...]:
+    seen, rows = limits.load(home, now), []
+    items = tuple(responses)
+    for name, length in limits.WINDOWS.items():
+        window = seen.get(name)
+        since = window.resets_at - length if window else now - length
+        inside = [item for item in items if _in_window(item.timestamp, since, now)]
+        rows.append(LimitRow(
+            window=name, used_percent=window.used_percent if window else None,
+            resets_at=iso_utc(window.resets_at) if window else None, seen_at=iso_utc(window.seen_at) if window else None,
+            since=iso_utc(since), tokens=sum(item.counts.prompt_tokens + item.counts.output for item in inside),
+            cost_usd=_cost(table, ((item.model, item.counts) for item in inside if item.counts != TokenCounts())),
+        ))
+    return tuple(rows)
+
+
 def _hook_decisions(home: Path, since: float, until: float) -> tuple[list[dict[str, Any]], HookLogStats]:
     records, skipped = read_records(home)
     in_window = [item for item in records if _in_window(parse_timestamp(item.get("ts")), since, until)
@@ -255,6 +302,7 @@ def build_report(
     decision_rows = _decision_rows(table, decisions, responses, baseline)
     unpriced = any(row.requested is None and row.routed != NOT_ROUTED for row in decision_rows) and baseline is None
     agents = agent_usage(home, iso_utc(since)[:10], run)
+    task_rows, slowest, tasks_skipped = task_log.summary(home, since, until)
     return Report(
         days=days,
         since=iso_utc(since),
@@ -270,5 +318,6 @@ def build_report(
         ledger=ledger_rows,
         ledger_warnings=ledger_warnings,
         notes=NOTES + ((NO_SAVING_NOTE,) if unpriced else ()) + ((AGENTS_NOTE,) if agents else ()),
-        agents=agents,
+        claude_limits=_limit_rows(home, table, scan.responses, now), tasks=task_rows, slowest_tasks=slowest,
+        task_log_skipped_lines=tasks_skipped, agents=agents,
     )

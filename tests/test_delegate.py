@@ -236,6 +236,10 @@ class CopyTests(DelegateSandbox):
         self.assertEqual((code, (self.repo / "new.txt").read_text(), len(self.calls)), (0, "right", 2), out + err)
         self.assertIn("repair 1", out)
         self.assertIn("FAILS", self.calls[1][0][-1])
+        line = json.loads((self.home / "tasks.jsonl").read_text(encoding="utf-8"))
+        self.assertEqual([line[name] for name in ("asks", "end", "check", "repairs", "tries", "added")],
+                         ["apply", "applied", "passed", 1, 2, 1])
+        self.assertGreater(line["steps"]["checking"], 0)
         (self.repo / "new.txt").unlink()
         texts[:] = ["wrong", "right"]
         self.assertEqual((self.delegate("--apply", "--timeout", "50", "make it")[0], len(self.calls)), (1, 3), "no time is left")
@@ -383,6 +387,19 @@ class AgentTests(DelegateSandbox):
         allow_project(self.home, self.repo)
         self.delegate("look")
         self.assertEqual(self.command()[4], "notostack-free")
+
+    def test_each_handover_leaves_a_line_without_its_text(self):
+        self.use_gateway(LOCAL)
+        self.act = lambda cwd: Path(cwd, "a.txt").write_bytes(b"two\nthree\n")
+        self.delegate("--write", "a secret plan")
+        self.act, self.code = lambda cwd: None, 1
+        self.delegate("a secret plan", to="claude-code")
+        text = (self.home / "tasks.jsonl").read_text(encoding="utf-8")
+        first, second = map(json.loads, text.splitlines())
+        self.assertNotIn("secret", text)
+        self.assertEqual([first[name] for name in ("asks", "end", "models", "tries", "check", "files", "added", "removed", "tokens")],
+                         ["patch", "patch", ["loc"], 1, "none", 1, 2, 1, 9])
+        self.assertEqual((second["agent"], second["end"]), ("claude-code", "failed"))
 
     def test_two_runs_do_not_share_the_rest_of_one_limit(self):
         self.use_gateway(LOCAL, {**LOCAL, "id": "loc2"})

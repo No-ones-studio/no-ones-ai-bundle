@@ -25,7 +25,7 @@ Programming comes first. New work is made and tried on Linux first; what runs on
 | Joining the results | `--apply` puts in a patch whole or not at all, one after the other, each brought up to date and checked first (`joining.py`) | A trial on a real project; one on the small hand test's project went as planned |
 | Checking before Claude looks | `--apply` runs the project's check in the copy, and Hermes repairs there, at most twice | Where the check cannot run in the copy, the change is still applied first |
 | When a provider fails | Up to three gateway models try a task; a failing one rests; `Retry-After` and rate-limit headers are read | Little: this is the most mature part. The run log does not say why a model was chosen to lead |
-| Limits and use | The ledger counts requests and tokens for each model, with a lock, and leaves out used-up models | 5-hour and weekly windows, reservations before a start, task results, and a mark that says whether a number was reported or estimated |
+| Limits and use | The ledger counts requests and tokens for each model, with a lock, and leaves out used-up models. A run reserves before it starts. Each task leaves a line in a log, and the report marks where each number comes from | The gateway's automatic models choose behind notostack's back, so a handover on them reserves nothing. The 5-hour and weekly shares are known only when Claude Code tells them |
 | Planning a large job | Advice in text: Claude is told to split work into parts that touch different files. Hermes gets the same advice for its subagents | A plan that a program can check: there is no task list, no dependencies, no owner of a file. **Both plans treat a planner as existing; in the code it is this advice** |
 | Quick decisions by a small model | Three exist, and each asks a model that writes text: whether to hand over (`sorting.py`), how hard a task is (`effort.py`), and who does the next turn (`work.py`, which asks Claude Haiku) | A record of whether the decisions were right, and what they cost |
 | Finding local models | Ollama, and llama-swap or one server in its place. The context window is read from llama-swap's servers and from an Ollama model that sets `num_ctx` | Several servers at once, LM Studio and vLLM by themselves, and a real test with Ollama models |
@@ -68,11 +68,11 @@ Built 2026-12-31, not released ([how it works](AGENTS.md#what---apply-does)).
 
 ### 3. Honest numbers about limits
 
-- [ ] Record each task's kind, model, tries, check result, size of the change, time and end.
-- [ ] Record how long each step waits and works, so that a slow one can be seen.
-- [ ] Use in 5-hour and weekly windows in `notostack report`.
-- [ ] Mark each number as reported by the provider, reported by the agent, estimated, or unknown. Never show an estimate as a fact.
-- [ ] Reserve requests and tokens before a parallel start, and give them back after the end, a stop or a crash.
+- [x] Record each task's kind, model, tries, check result, size of the change, time and end.
+- [x] Record how long each step waits and works, so that a slow one can be seen.
+- [x] Use in 5-hour and weekly windows in `notostack report`, as far as Claude Code tells it ([how](MEASURING.md#the-5-hour-and-weekly-limits)).
+- [x] Mark each number as reported by the provider, reported by the agent, estimated, or unknown. Never show an estimate as a fact.
+- [x] Reserve requests and tokens before a parallel start, and give them back after the end, a stop or a crash. The tests start ten runs at once against a limit of four, and kill one that holds a reservation.
 
 *Done when* ten starts at once against one small limit never pass it and never damage the ledger, and a crash leaves nothing reserved.
 

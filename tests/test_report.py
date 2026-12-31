@@ -5,6 +5,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
+from notostack import limits, task_log
 from notostack.cli import Context, main
 from notostack.hook_log import append_record
 from notostack.ledger import Ledger, Usage, dumps_ledger
@@ -62,6 +63,43 @@ class ReportFixture(unittest.TestCase):
 
     def report(self, days=7):
         return build_report(self.home, self.claude, NOW, days)
+
+
+class LimitAndTaskTests(ReportFixture):
+    def task(self, **facts):
+        task_log.write(self.home, now=NOW - 60, **{
+            "kind": "handover", "agent": "hermes", "model": "m", "tries": 1, "repairs": 1, "check": "passed", "end": "applied",
+            "added": 3, "removed": 1, "seconds": 600, "steps": {"working": 100, "waiting": 480}, "tokens": 50, "cost_usd": 0.0,
+            **facts})
+
+    def test_a_limit_nobody_told_is_unknown_and_not_estimated(self):
+        self.main_session([assistant("claude-opus-5-5", USAGE_OPUS, "m1", "2027-01-15T07:00:00Z"),
+                           assistant("claude-opus-5-5", USAGE_OPUS, "m2", "2027-01-15T01:00:00Z")])
+        five, week = self.report().claude_limits
+        self.assertEqual((five.used_percent, five.resets_at, five.tokens, week.tokens), (None, None, 1200, 2400))
+        self.assertIn("unknown", render_text(self.report()))
+
+    def test_a_told_limit_counts_from_the_start_of_its_window(self):
+        limits.save(self.home, {"five_hour": limits.Window(21.0, NOW + 4.5 * 3600, NOW)}, NOW)
+        self.main_session([assistant("claude-opus-5-5", USAGE_OPUS, "m1", "2027-01-15T07:00:00Z")])  # before it began
+        five, _ = self.report().claude_limits
+        self.assertEqual((five.used_percent, five.since, five.tokens), (21.0, "2027-01-15T07:30:00+00:00", 0))
+
+    def test_tasks_are_summed_and_the_slowest_shows_where_its_time_went(self):
+        self.task()
+        self.task(seconds=20, check="failed", end="not applied", steps={"working": 20})
+        self.task(agent="claude-code", tokens=None, cost_usd=None)
+        claude, hermes = self.report().tasks
+        self.assertEqual((hermes.tasks, hermes.ended_well, hermes.check_passed, hermes.check_failed, hermes.lines_changed,
+                          hermes.median_seconds, hermes.tokens), (2, 1, 1, 1, 8, 310, 100))
+        self.assertEqual((claude.tokens, claude.cost_usd), (None, None))
+        text = render_text(self.report())
+        self.assertIn("10 min, applied: working 100 s, waiting 8 min", text)
+
+    def test_every_cost_says_that_it_is_an_estimate(self):
+        sources = json.loads(render_json(self.report()))["sources"]
+        costs = {source for section in sources.values() for name, source in section.items() if "usd" in name}
+        self.assertEqual(costs, {"estimated"})
 
 
 class UsageTests(ReportFixture):
@@ -262,7 +300,8 @@ class ReportCliTests(ReportFixture):
         document = json.loads(out)
         self.assertEqual(code, 0)
         self.assertEqual(sorted(document), sorted(["days", "since", "until", "baseline", "transcripts", "usage",
-                                                    "decisions", "hook_log", "ledger", "ledger_warnings", "notes"]))
+                                                    "decisions", "hook_log", "ledger", "ledger_warnings", "notes",
+                                                    "claude_limits", "tasks", "slowest_tasks", "task_log_skipped_lines", "sources"]))
         self.assertIsNone(document["usage"][0]["cost_usd"])
         self.assertEqual(document["days"], 7)
 

@@ -38,6 +38,7 @@ from notostack.fileio import atomic_write_text, file_lock
 from notostack.gateway import GatewayError
 from notostack.ledger import warn_stderr
 from notostack.settings import SettingsError
+from notostack.task_log import patch_size
 from notostack.work import CHECK_TIMEOUT_SECONDS, OUT_OF_TIME, SHOWN_CHARS, run_check
 
 LOCK_FILENAME = "delegate.lock"
@@ -92,12 +93,19 @@ class Journal:
     def __init__(self, home: Path, name: str, root: Path, **facts: Any) -> None:
         self.path = home / DIRNAME / f"{name}.pid"
         self._root, self._facts = root, facts
+        self._since, self._seconds = time.monotonic(), {}
 
     @property
     def state(self) -> str:
         return self._facts.get("state", RUNNING)
 
+    def seconds(self) -> dict[str, float]:
+        """How long the run has been in each state."""
+        now = time.monotonic()
+        return {**self._seconds, self.state: self._seconds.get(self.state, 0.0) + now - self._since}
+
     def write(self, **facts: Any) -> None:
+        self._seconds, self._since = self.seconds(), time.monotonic()
         self._facts = {**self._facts, **facts}
         atomic_write_text(self.path, f"{os.getpid()}\n{self._root}\n{json.dumps(self._facts)}")
 
@@ -215,6 +223,8 @@ class Copy:
     snapshot: Snapshot
     folder: Path  # the project's folder in it
     patch: Path
+    size: tuple[int, int] = (0, 0)  # lines added and removed by the last change that was collected
+    names: tuple[str, ...] = ()  # and its files
 
     def _git(self, *args: str) -> bytes:
         if not _is_safe_for_git(self.worktree, self.pointer):
@@ -235,7 +245,10 @@ class Copy:
         self.folder.mkdir(parents=True, exist_ok=True)  # git keeps no empty folder
 
     def collect(self) -> tuple[str, ...]:
-        return _collect(self.worktree, self.pointer, self.snapshot, self.patch)[1]
+        files = _collect(self.worktree, self.pointer, self.snapshot, self.patch)[1]
+        if files:
+            self.size, self.names = patch_size(self.patch), files
+        return files
 
     def tree(self, commit: str) -> str:
         return _git(self.snapshot.root, "rev-parse", f"{commit}^{{tree}}").decode().strip()
@@ -316,8 +329,9 @@ class Joiner:
     left: Callable[[], float]
 
     def __post_init__(self) -> None:
-        self._repairs, self._failure, self._said = 0, "", []
+        self.repairs, self._failure, self._said = 0, "", []
         self._is_applied = False
+        self.checked: bool | None = None  # what the last check said
         self._open = ""  # how the check fails in the project, while the agent repairs that
         self._new = frozenset(self.copy.snapshot.missing)  # files that git did not know, and this copy did not get
         self._was_there = False  # the project had the whole change when it was brought up to date
@@ -375,8 +389,9 @@ class Joiner:
         while True:
             self._state(CHECKING)
             is_good, output = self.copy.check(self.command, self.project, self.left())
+            self.checked = is_good
             if is_good:
-                if self._repairs:
+                if self.repairs:
                     self.note("the repair helped: the check succeeds")
                 return True
             shown = output[-SHOWN_CHARS:]
@@ -390,7 +405,7 @@ class Joiner:
             if (self.journal.is_first() or self._wait()) and self._has_moved():
                 continue  # what was missing may have come from another part
             if not self._repair(output, self.max_repairs):
-                return self._refuse(f"the check `{self.command}` fails with it, after {self._repairs} repairs, and ends with:\n{shown}")
+                return self._refuse(f"the check `{self.command}` fails with it, after {self.repairs} repairs, and ends with:\n{shown}")
 
     def _wait(self) -> bool:
         """Another part of the job may bring what is missing here."""
@@ -417,22 +432,22 @@ class Joiner:
     def _repair(self, output: str, most: int) -> bool:
         """Let the agent repair the change in the copy. False when that is over: too often, no time, or the same error again."""
         is_same = bool(self._failure) and _is_same(self._failure, output)
-        if self._repairs:
+        if self.repairs:
             self.note("the same error came back" if is_same else "the repair did not help enough")
-        if is_same or self._repairs >= most or self.left() < MIN_RETRY_SECONDS:
+        if is_same or self.repairs >= most or self.left() < MIN_RETRY_SECONDS:
             return False
         self._failure = output
         tree = self.copy.freeze()
         self._state(REPAIRING)
         try:
-            report = self.repair(f"the check `{self.command}` FAILS and ends with:\n{output[-SHOWN_CHARS:]}", self._repairs + 1, self.copy.collect())
+            report = self.repair(f"the check `{self.command}` FAILS and ends with:\n{output[-SHOWN_CHARS:]}", self.repairs + 1, self.copy.collect())
         except (AdapterError, GatewayError, SettingsError, CatalogError) as exc:
             self.copy.restore(tree)
             self.copy.collect()  # the patch too: it may hold what a model left that broke off
             warn_stderr(f"a repair broke off: {exc}")
             return False
-        self._repairs += 1
-        self._said.append(f"repair {self._repairs}, because the check failed:\n{report}\n")
+        self.repairs += 1
+        self._said.append(f"repair {self.repairs}, because the check failed:\n{report}\n")
         return True
 
     def _now(self, files: Sequence[str]) -> Snapshot:
@@ -474,6 +489,7 @@ class Joiner:
             return self._done(True, "no check is saved for this project, so run its tests")
         is_good, output = run_check(self.command, self.project, min(CHECK_TIMEOUT_SECONDS, max(self.left(), MIN_RETRY_SECONDS)),
                                     shown=WHOLE_OUTPUT)
+        self.checked = is_good or bool(judged and output.startswith(OUT_OF_TIME))
         shown = output[-SHOWN_CHARS:]
         if judged and output.startswith(OUT_OF_TIME):
             return self._done(True, f"the check `{self.command}` succeeded in the copy; here it did not end ({output})")

@@ -299,7 +299,7 @@ class StandaloneAndOfferTests(unittest.TestCase):
         self.assertIn(f'"notostack[secrets] @ https://github.com/No-ones-studio/no-ones-ai-bundle/{url}"',
                       self.plan("sh get.sh --dry-run").stdout)
         self.assertIn('"notostack @ https://', self.plan("sh get.sh --dry-run --no-secrets").stdout)
-        self.assertIn(f"file://{REPO_ROOT}", self.plan(f"sh '{INSTALL_SH}' --dry-run").stdout)
+        self.assertIn(REPO_ROOT.as_uri(), self.plan(f"sh '{INSTALL_SH}' --dry-run").stdout)
         self.assertIn("file:///x", self.plan("sh get.sh --dry-run", NOTOSTACK_SOURCE="/x").stdout)
 
     def test_piped_it_never_takes_the_current_directory_as_the_source(self):

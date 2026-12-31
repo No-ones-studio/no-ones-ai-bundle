@@ -20,6 +20,8 @@ from notostack.delegate import add_parsers as add_delegate_parsers
 from notostack.delegate import run as run_delegate
 from notostack.doctor import DoctorInputs, exit_code, real_inputs, render_json, render_text, run_checks
 from notostack.gateway import Run, run_command
+from notostack.limits import add_parsers as add_limits_parsers
+from notostack.limits import run as run_statusline
 from notostack.models_cli import add_parsers as add_models_parsers
 from notostack.models_cli import run as run_models
 from notostack.free_cli import add_parsers as add_free_parsers
@@ -99,6 +101,7 @@ def build_parser() -> argparse.ArgumentParser:
     consent.add_argument("--accept-license", action="store_true", help="accept without prompting")
     add_routing_parsers(subcommands)
     add_report_parsers(subcommands)
+    add_limits_parsers(subcommands)
     add_secret_parsers(subcommands)
     add_keys_parsers(subcommands)
     add_free_parsers(subcommands)
@@ -157,6 +160,8 @@ def main(argv: list[str] | None = None, context: Context | None = None) -> int:
         return _run_consent(args, active)
     if args.command in ("route", "ledger"):
         return run_routing(args, active.home(), active.epoch)
+    if args.command == "statusline":
+        return run_statusline(args, active.home(), active.epoch())
     if args.command == "gateway":
         return run_gateway(args, active.home(), active.secret_store)
     if args.command == "secret":
