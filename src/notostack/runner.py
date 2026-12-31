@@ -15,8 +15,9 @@ from typing import Any
 from notostack.adapters import Adapter, AdapterError, Completion, check_window
 from notostack.catalog import LOCAL_TIER, Model, load_models, load_rules
 from notostack.free_tier import ANSWER_HINT, FREE_TIER_FILENAME, current_project, is_allowed, is_unanswered
-from notostack.ledger import LEDGER_FILENAME, LedgerTooNew, Warn, load_ledger, record, warn_stderr
-from notostack.router import FREE_TIER, SKIP_NONE_FIT, SKIP_NOT_ALLOWED, NoRoute, next_tier, route
+from notostack.ledger import LEDGER_FILENAME, Ledger, LedgerTooNew, Warn, record, warn_stderr
+from notostack.reservations import ANSWER_TOKENS, hold
+from notostack.router import FREE_TIER, SKIP_NONE_FIT, SKIP_NOT_ALLOWED, Decision, NoRoute, next_tier, route
 
 DEFAULT_MAX_ATTEMPTS = 3
 FREE_REST_SECONDS = 1800.0
@@ -147,57 +148,63 @@ def run_task(
     attempts: list[Attempt] = []
     floor: str | None = None
     failed_free: set[str] = set()
+
+    def choose(ledger: Ledger) -> tuple[Decision, Model]:
+        found = route(task_type, size, [m for m in catalog if m.id not in failed_free], rules, ledger, clock(), floor,
+                      free_allowed, prompt_tokens)
+        return found, by_id[found.model_id]
+
     while True:
         try:
-            decision = route(
-                task_type, size, [m for m in catalog if m.id not in failed_free], rules,
-                load_ledger(ledger_path, warn), clock(), floor, free_allowed, prompt_tokens,
-            )
+            decision, release = hold(home, choose, max(size, prompt_tokens) + ANSWER_TOKENS, clock, warn)
         except NoRoute as exc:
             tell_skipped(exc.skipped)
             if not attempts:
                 raise
             raise TaskFailed(f"no higher tier to escalate to: {exc.reason}", tuple(attempts)) from exc
-        tried_tiers = {attempt.tier for attempt in attempts}
-        if decision.tier not in tried_tiers and len(tried_tiers) >= max_attempts:
-            break
-        tell_skipped(decision.skipped)
-        if attempts:
-            warn(f"trying {decision.model_id} ({decision.tier}) instead")
-        model = by_id[decision.model_id]
-        adapter = adapters.get(model.provider)
         try:
-            if adapter is None:
-                raise AdapterError(f"no adapter for provider {model.provider!r}")
-            completion = adapter(model.id, prompt)
-            if model.tier == LOCAL_TIER and model.context_tokens is not None:
-                check_window(completion, model.context_tokens)
-        except AdapterError as exc:
-            answered = exc.completion
-            is_answered = exc.headers is not None or answered is not None
-            is_free = decision.tier == FREE_TIER
-            is_resting = is_free and exc.is_model_down
-            if is_answered or is_resting:
-                # The provider answered, so the request counts and its rate-limit headers apply. Usage that
-                # came back with the failure (tokens, cost, the model that ran) is counted too.
-                _record_usage(
-                    ledger_path, catalog, model.id, answered, exc.headers, clock, warn, int(is_answered),
-                    FREE_REST_SECONDS if is_resting else None,
-                )
-            attempts.append(Attempt(decision.tier, model.id, str(exc)))
-            warn(f"{model.id} ({decision.tier}) failed: {exc}")
-            if is_free and (is_answered or exc.is_model_down):
-                failed_free.add(model.id)
-                floor = FREE_TIER
-                continue
-            floor = next_tier(decision.tier)  # also when nothing answered: the other free models share the gateway
-            if floor is None:
+            tried_tiers = {attempt.tier for attempt in attempts}
+            if decision.tier not in tried_tiers and len(tried_tiers) >= max_attempts:
                 break
-            continue
-        _record_usage(ledger_path, catalog, model.id, completion, completion.headers, clock, warn)
-        attempts.append(Attempt(decision.tier, model.id, None))
-        return RunResult(
-            completion.text, decision.tier, model.id, completion.model, completion.tokens, completion.cost_usd,
-            tuple(attempts),
-        )
+            tell_skipped(decision.skipped)
+            if attempts:
+                warn(f"trying {decision.model_id} ({decision.tier}) instead")
+            model = by_id[decision.model_id]
+            adapter = adapters.get(model.provider)
+            try:
+                if adapter is None:
+                    raise AdapterError(f"no adapter for provider {model.provider!r}")
+                completion = adapter(model.id, prompt)
+                if model.tier == LOCAL_TIER and model.context_tokens is not None:
+                    check_window(completion, model.context_tokens)
+            except AdapterError as exc:
+                answered = exc.completion
+                is_answered = exc.headers is not None or answered is not None
+                is_free = decision.tier == FREE_TIER
+                is_resting = is_free and exc.is_model_down
+                if is_answered or is_resting:
+                    # The provider answered, so the request counts and its rate-limit headers apply. Usage that
+                    # came back with the failure (tokens, cost, the model that ran) is counted too.
+                    _record_usage(
+                        ledger_path, catalog, model.id, answered, exc.headers, clock, warn, int(is_answered),
+                        FREE_REST_SECONDS if is_resting else None,
+                    )
+                attempts.append(Attempt(decision.tier, model.id, str(exc)))
+                warn(f"{model.id} ({decision.tier}) failed: {exc}")
+                if is_free and (is_answered or exc.is_model_down):
+                    failed_free.add(model.id)
+                    floor = FREE_TIER
+                    continue
+                floor = next_tier(decision.tier)  # also when nothing answered: the other free models share the gateway
+                if floor is None:
+                    break
+                continue
+            _record_usage(ledger_path, catalog, model.id, completion, completion.headers, clock, warn)
+            attempts.append(Attempt(decision.tier, model.id, None))
+            return RunResult(
+                completion.text, decision.tier, model.id, completion.model, completion.tokens, completion.cost_usd,
+                tuple(attempts),
+            )
+        finally:
+            release()
     raise TaskFailed(f"all {len(attempts)} attempts failed", tuple(attempts))

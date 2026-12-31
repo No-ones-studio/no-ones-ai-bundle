@@ -24,7 +24,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
 
-from notostack import gateway, handover
+from notostack import gateway, handover, reservations
 from notostack.activity import END, FAILED, HANDOVER, POLL_SECONDS, PROMPT, RUNS_DIRNAME, TEXT, Agent, Event, RunLog
 from notostack.adapters import AdapterError, Completion
 from notostack.agent_models import BLOCK_ID as GATEWAY_MODELS_BLOCK
@@ -37,7 +37,7 @@ from notostack.free_tier import current_project, is_allowed
 from notostack.gateway import GatewayError
 from notostack.gateway_key import PROJECT_ENV
 from notostack.gateway_resume import resume
-from notostack.ledger import LEDGER_FILENAME, LedgerTooNew, load_ledger, record, remaining, warn_stderr
+from notostack.ledger import LEDGER_FILENAME, LedgerTooNew, record, remaining, warn_stderr
 from notostack.manifest import ManifestError, read_manifest
 from notostack.router import FREE_TIER
 from notostack.secretstore import SecretsError
@@ -430,7 +430,7 @@ def pick_gateway_model(home: Path, project: Path, now: float, wanted: str | None
             raise DelegateError(f"{wanted} is a free model, and this project is not listed for free models: `notostack free yes` "
                                 "there allows them; only the user may decide that")
         return replace(auto, id=f"{gateway.AUTO_MODEL}:{wanted}")  # tried first, and another one when it fails
-    ledger = load_ledger(home / LEDGER_FILENAME)
+    ledger = reservations.load(home)
     is_free_allowed = is_allowed(home, project, warn_stderr)
     models = [model for model in gateway_models(load_models(home)) if model.id not in (gateway.AUTO_MODEL, gateway.HELPER_MODEL)]
     free = [model for model in models if model.tier != LOCAL_TIER] if is_free_allowed else []
@@ -752,10 +752,23 @@ class _Worker:
         _count(self.home, self.catalog, model_id, 1, answer, self.clock)
         return answer
 
+    def _take(self) -> tuple[Model | None, reservations.Release]:
+        """The model for a run of Hermes, with all that is left of its own limit, if it has one: nobody knows how often an
+        agent will ask. The models behind the gateway's automatic ones are the gateway's to choose, and not reserved."""
+        while True:
+            routed = pick_gateway_model(self.home, self.project, self.clock(), self.model)
+            if routed is None:
+                return None, lambda: None
+            is_left, release = reservations.hold(
+                self.home, lambda ledger: (remaining(ledger, routed, self.clock()).usable, routed), 0, self.clock, takes_all=True)
+            if is_left or self.model:
+                return routed, release
+            release()  # another run took the rest of it just now, so the next choice is a different one
+
     def _ask_hermes(self, asked: str, thinking: str | None, wants_another: bool) -> Completion:
         home, project, model, log, clock, catalog, usage = (
             self.home, self.project, self.model, self.log, self.clock, self.catalog, self.usage)
-        routed = pick_gateway_model(home, project, clock(), model)
+        routed, release = self._take()
         if routed and wants_another:
             routed = _another(home, project, self.used) or routed
         helper = _helper(home, project) if routed else None
@@ -783,6 +796,7 @@ class _Worker:
                     answered = _count_rotated(home, catalog, before, tokens, clock) or answered
                 elif routed and requests:
                     _count(home, catalog, routed.id, requests, Completion("", ran, tokens), clock)
+                release()
                 self.used |= {name for name in (answered, named) if name}
             other = _another(home, project, self.used)
             if other is None and attempt > 1:

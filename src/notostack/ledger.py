@@ -4,7 +4,7 @@ import re
 import shutil
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -70,11 +70,6 @@ class Usage:
 
 
 @dataclass(frozen=True)
-class Ledger:
-    models: Mapping[str, Usage]
-
-
-@dataclass(frozen=True)
 class Remaining:
     requests: int | None
     tokens: int | None
@@ -82,6 +77,13 @@ class Remaining:
     @property
     def usable(self) -> bool:
         return all(value is None or value > 0 for value in (self.requests, self.tokens))
+
+
+@dataclass(frozen=True)
+class Ledger:
+    models: Mapping[str, Usage]
+    # What runs that have not ended may still use, by model (reservations.py). It is not part of the ledger's file.
+    reserved: Mapping[str, Remaining] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -225,7 +227,7 @@ def apply_record(
         usage = _apply_headers(usage, parse_headers(headers), now)
     if rest_seconds is not None and (usage.blocked_until is None or usage.blocked_until <= now):
         usage = replace(usage, blocked_until=now + rest_seconds)
-    return Ledger(models={**ledger.models, model_id: usage})
+    return replace(ledger, models={**ledger.models, model_id: usage})
 
 
 def _header_value(value: int | None, reset_at: float | None, observed_at: float | None, now: float) -> int | None:
@@ -256,9 +258,12 @@ def remaining(ledger: Ledger, model: Model, now: float) -> Remaining:
     used_tokens = 0 if expired else usage.tokens
     header_requests = _header_value(usage.remaining_requests, usage.reset_requests_at, usage.observed_at, now)
     header_tokens = _header_value(usage.remaining_tokens, usage.reset_tokens_at, usage.observed_at, now)
+    held = ledger.reserved.get(model.id, Remaining(0, 0))
+    requests = _dimension(header_requests, limits.requests_per_window if limits else None, used_requests)
+    tokens = _dimension(header_tokens, limits.tokens_per_window if limits else None, used_tokens)
     return Remaining(
-        requests=_dimension(header_requests, limits.requests_per_window if limits else None, used_requests),
-        tokens=_dimension(header_tokens, limits.tokens_per_window if limits else None, used_tokens),
+        requests=None if requests is None else max(0, requests - held.requests),
+        tokens=None if tokens is None else max(0, tokens - held.tokens),
     )
 
 
@@ -291,7 +296,7 @@ def _field_value(name: str, value: Any, kind: type) -> Any:
 
 
 def _parse_usage(model_id: str, value: Any) -> Usage:
-    names = {field.name for field in fields(Usage)}
+    names = {item.name for item in fields(Usage)}
     if not isinstance(value, dict) or value.keys() - names:
         raise LedgerFormatError(f"entry for {model_id!r} is malformed")
     integer_fields = {"requests", "tokens", "remaining_requests", "remaining_tokens"}

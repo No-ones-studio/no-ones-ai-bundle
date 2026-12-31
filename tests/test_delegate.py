@@ -384,6 +384,20 @@ class AgentTests(DelegateSandbox):
         self.delegate("look")
         self.assertEqual(self.command()[4], "notostack-free")
 
+    def test_two_runs_do_not_share_the_rest_of_one_limit(self):
+        self.use_gateway(LOCAL, {**LOCAL, "id": "loc2"})
+        used = []
+
+        def act(cwd):
+            used.append(self.command()[4])
+            if len(used) == 1:
+                self.delegate("the second, while the first is at work")
+
+        self.act = act
+        self.assertEqual(self.delegate("the first")[0], 0)
+        self.assertEqual(used, ["loc", "loc2"])
+        self.assertEqual(list((self.home / "reserved").iterdir()), [])
+
     def test_a_run_on_the_rotating_model_is_counted_for_the_models_that_answered(self):
         self.use_gateway(FREE, {**FREE, "id": "other"})
         allow_project(self.home, self.repo)
@@ -557,7 +571,7 @@ class SeparateHermesTests(DelegateSandbox):
                               json.loads((home / "config.yaml").read_text(encoding="utf-8"))))
 
         self.act = act
-        with mock.patch("notostack.delegate.pick_gateway_model", lambda *args: Model(**LOCAL)):
+        with mock.patch("notostack.delegate.pick_gateway_model", lambda *args: Model(**{**LOCAL, "limits": None})):
             code, out, err = self.delegate("look")
         self.assertEqual(code, 0, err)
         [(home, plugin, settings)] = self.seen
@@ -569,7 +583,7 @@ class SeparateHermesTests(DelegateSandbox):
     def test_it_thinks_as_long_as_the_task_needs_and_longer_after_a_failing_check(self):
         self.separately()
         self.act = lambda cwd: self.seen.append(json.loads((Path(self.calls[-1][2]["HERMES_HOME"]) / "config.yaml").read_text(encoding="utf-8")))
-        with (mock.patch("notostack.delegate.pick_gateway_model", lambda *args: Model(**LOCAL)),
+        with (mock.patch("notostack.delegate.pick_gateway_model", lambda *args: Model(**{**LOCAL, "limits": None})),
               mock.patch("notostack.effort.judge", return_value="medium") as judge):
             self.delegate("look")
             self.delegate("--thinking", "low", "look")
@@ -589,7 +603,7 @@ class SeparateHermesTests(DelegateSandbox):
                 (cwd / "new.txt").write_text(texts.pop(0))
 
             self.act = act
-            with (self.subTest(value), mock.patch("notostack.delegate.pick_gateway_model", lambda *args: Model(**LOCAL)),
+            with (self.subTest(value), mock.patch("notostack.delegate.pick_gateway_model", lambda *args: Model(**{**LOCAL, "limits": None})),
                   mock.patch("notostack.effort.judge", return_value="medium" if value == "by-task" else value)):
                 code, out, err = self.delegate("--apply", "make it")
                 self.assertEqual((code, [config["agent"]["reasoning_effort"] for config in self.seen]), (0, expected), out + err)
@@ -617,7 +631,7 @@ class SeparateHermesTests(DelegateSandbox):
         self.act = act
         for settings, backend in (({}, "notostack"), ({"agent-picks-model": "off"}, None), ({"delegate-subagents": "off"}, None)):
             save(self.home, settings)
-            with mock.patch("notostack.delegate.pick_gateway_model", lambda *args: Model(**LOCAL)):
+            with mock.patch("notostack.delegate.pick_gateway_model", lambda *args: Model(**{**LOCAL, "limits": None})):
                 self.assertEqual(self.delegate("look")[0], 0)
             config, has_plugin = self.seen[-1]
             command, is_on = self.calls[-1][0], "delegate-subagents" not in settings

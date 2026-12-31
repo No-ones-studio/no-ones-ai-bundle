@@ -18,6 +18,7 @@ from notostack.ledger import (
     record,
     warn_stderr,
 )
+from notostack.reservations import load, reserved
 from notostack.router import FREE_TIER, NoRoute, RouteError, route
 from notostack.runner import TaskFailed, run_task
 from notostack.settings import SettingsError, read
@@ -63,7 +64,7 @@ def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser
 def _route(args: argparse.Namespace, home: Path, now: float) -> int:
     catalog = load_models(home)
     rules = load_rules(home, warn_stderr)
-    ledger = load_ledger(home / LEDGER_FILENAME)
+    ledger = load(home)
     has_free = any(model.tier == FREE_TIER for model in catalog)
     free_allowed = has_free and is_allowed(home, current_project(), warn_stderr)  # the answer `run` would give here
     try:
@@ -101,6 +102,8 @@ def _show(args: argparse.Namespace, home: Path) -> int:
             f"{model_id}: requests={usage.requests} tokens={usage.tokens} "
             f"window_start={usage.window_start} blocked_until={usage.blocked_until}"
         )
+    for model_id, held in reserved(home).items():
+        print(f"{model_id}: reserved by runs at work: requests={held.requests} tokens={held.tokens}")
     return 0
 
 
