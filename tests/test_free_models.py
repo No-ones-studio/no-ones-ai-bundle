@@ -14,6 +14,7 @@ from notostack import free_models, gateway, models_cli
 from notostack.catalog import FOUND_FILENAME, Model, load_models, read_found
 from notostack.free_models import QUESTIONS, Tested, candidates, check, is_due, save
 from notostack.free_providers import FreeProvider, load_free_providers
+from notostack.local_servers import Server
 from notostack.settings import save as save_settings
 
 RIGHT = [number for _, number in QUESTIONS]
@@ -182,7 +183,7 @@ class LocalTests(unittest.TestCase):
             return 200, reply(RIGHT[:score])
 
         with mock.patch("notostack.free_models._fetch_local", fetch):
-            return free_models.check_local(1, names, may_run, lambda _: None)
+            return free_models.check_local(Server("llama-swap", 1, tuple(names)), may_run, lambda _: None)
 
     def saved(self):
         return [(item["model"]["id"], item["name"], item["model"]["context_tokens"], item["score"]) for item in read_found(self.home)["models"]]
@@ -234,14 +235,58 @@ class LocalTests(unittest.TestCase):
 
     def test_the_command_shows_the_real_names(self):
         rows = [mock.patch("notostack.models_cli.choose_options", lambda *_: ("pc", 1)),
-                mock.patch("notostack.models_cli.local_models", lambda port: ["boss"]),
-                mock.patch("notostack.models_cli.check_local", lambda port, names, *_: self.check(names))]
+                mock.patch("notostack.models_cli.find", lambda ports: [Server("llama-swap", 1, ("boss",))]),
+                mock.patch("notostack.models_cli.check_local", lambda server, *_: self.check(server.names))]
         with rows[0], rows[1], rows[2], redirect_stderr(io.StringIO()):
             self.assertEqual(models_cli.run_local_check(self.home), 1)
         out = io.StringIO()
         with redirect_stdout(out):
             models_cli._show(self.home)
         self.assertRegex(out.getvalue(), r"boss = Qwen3\.6-35B-Q4 .*5 of 5")
+
+    def test_the_window_is_the_one_seen_after_loading(self):
+        for kind, before, after, expected in (("LM Studio", None, 70000, (70000, True)), ("LM Studio", None, 4096, (4096, False)),
+                                              ("vLLM", 4096, 4096, (4096, False)), ("another server", None, None, (None, True)),
+                                              ("ollama", None, None, (None, False)), ("ollama", None, 65536, (65536, True))):
+            with self.subTest(kind=kind, after=after):
+                windows, self.tested = [before, after], []
+                with (mock.patch("notostack.free_models.local_servers.window", lambda server, name: windows.pop(0)),
+                      mock.patch("notostack.free_models.configured_window", lambda *_: windows.pop(0)),
+                      mock.patch("notostack.free_models._fetch_local", lambda *_: (200, reply(RIGHT)))):
+                    [tested] = free_models.check_local(Server(kind, 1234, ("m",)), lambda: True, lambda _: None)
+                self.assertEqual((tested.context_tokens, tested.has_tools), expected)
+        free_models.save_local(self.home, [tested])
+        [model] = [m for m in load_models(self.home) if m.tier == "local"]
+        self.assertEqual((model.server, model.local_port, model.context_tokens), ("ollama:1234", 1234, 65536))
+
+    def test_one_name_on_two_servers_keeps_the_usable_one(self):
+        def found(server, window, works, file=None):
+            return Tested("local", "gemma", 200, 1.0, works, 5 if works else 0, window, name=file, server=server)
+
+        for results, expected in (([found("openai:8080", 131072, True, "gemma-4-Q4"), found("openai:1234", 70000, True)], "openai:8080"),
+                                  ([found("openai:8000", None, True), found("openai:1234", 4096, False)], "openai:8000")):
+            free_models.save_local(self.home, results)
+            self.assertEqual([m.server for m in load_models(self.home) if m.tier == "local"], [expected])
+        late = Tested("local", "gemma", 0, 450.0, server="openai:9292")
+        free_models.save_local(self.home, [late])
+        self.assertEqual([m.server for m in load_models(self.home) if m.tier == "local"], ["openai:9292"], "it moved, and was slow")
+
+    def test_an_unknown_program_is_used_only_where_the_user_named_its_port(self):
+        servers = [Server("another server", 8000, ("m",)), Server("ollama", 11434, ("o",)), Server("vLLM", 4000, ("own",))]
+        asked, sent = [], []
+        with (mock.patch("notostack.models_cli.choose_options", lambda *_: ("pc", None)),
+              mock.patch("notostack.models_cli.find", lambda ports: servers),
+              mock.patch("notostack.free_models._fetch_local", lambda url, key, body, seconds: (sent.append((url, body)), (200, None))[1]),
+              mock.patch("notostack.models_cli.check_local", lambda server, *_: (asked.append(server.port), [Tested("local", server.names[0], 200, 1.0)])[1]),
+              redirect_stderr(io.StringIO()) as err):
+            models_cli.run_local_check(self.home)
+            self.assertEqual(asked, [11434])
+            self.assertIn("local-port 8000", err.getvalue())
+            save_settings(self.home, {"local-port": 8000})
+            servers.reverse()
+            models_cli.run_local_check(self.home)
+        self.assertEqual(asked, [11434, 11434, 8000])
+        self.assertEqual(sent, [("http://127.0.0.1:11434/api/generate", {"model": "o", "keep_alive": 0})], "room for the next server")
 
     def test_a_model_with_a_small_window_is_only_named(self):
         free_models.save_local(self.home, self.check(["narrow"]))

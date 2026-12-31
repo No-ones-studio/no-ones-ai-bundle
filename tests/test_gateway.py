@@ -121,6 +121,12 @@ class RenderConfigTests(unittest.TestCase):
         self.assertEqual(laptop, [{"model_name": "qwen", "litellm_params": {
             "model": "ollama_chat/qwen2.5:0.5b", "api_base": "http://127.0.0.1:11434",
             "use_chat_completions_api": True}}])
+        taken = render_config([self.with_fields(catalog[0], id="x", server="openai:4000"), catalog[0]], "laptop", set())
+        self.assertEqual(([entry["model_name"] for entry in taken.config["model_list"]], len(taken.skipped)), (["qwen"], 1))
+        for profile in ("laptop", "pc"):  # a model that names its own server does not ask the profile
+            named = [self.with_fields(catalog[0], id=name, server=name) for name in ("ollama:11500", "openai:1234")]
+            self.assertEqual([entry["litellm_params"]["api_base"] for entry in render_config(named, profile, set()).config["model_list"]],
+                             ["http://127.0.0.1:11500", "http://127.0.0.1:1234/v1"])
         pc = render_config(catalog, "pc", set()).config["model_list"][0]["litellm_params"]
         self.assertEqual((pc["model"], pc["api_base"]), ("openai/qwen2.5:0.5b", "http://127.0.0.1:8080/v1"))
 

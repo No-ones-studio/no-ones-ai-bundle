@@ -330,12 +330,17 @@ def render_config(
         if model.tier in CLAUDE_TIERS:
             raise GatewayError(f"model {model.id!r}: Claude tiers never go through the gateway (subscription OAuth)")
         upstream = model.upstream or model.id
-        if model.tier == "local" and profile == "laptop":
-            params = {"model": f"ollama_chat/{upstream}", "api_base": local_base}
+        if model.local_port == own_port:
+            skipped.append(f"{model.id}: it was found on port {own_port}, which is the gateway's own now (notostack models --check)")
+            continue
+        is_ollama = model.server.startswith("ollama:") if model.server else profile == "laptop"
+        base = _local_base(profile, model.local_port, own_port) if model.server else local_base
+        if model.tier == "local" and is_ollama:
+            params = {"model": f"ollama_chat/{upstream}", "api_base": base}
             if model.context_tokens:  # else Ollama takes a window of its own choice and cuts a longer prompt
                 params["num_ctx"] = model.context_tokens
         elif model.tier == "local":
-            params = {"model": f"openai/{upstream}", "api_base": f"{local_base}/v1", "api_key": "none"}
+            params = {"model": f"openai/{upstream}", "api_base": f"{base}/v1", "api_key": "none"}
         elif model.secret is None:
             params = {"model": upstream}
         elif model.secret in secret_names:
@@ -348,7 +353,9 @@ def render_config(
             params["extra_body"] = {"reasoning_effort": model.effort}
         # Codex CLI speaks only the Responses API. LiteLLM answers it from Chat Completions, which every upstream has.
         params["use_chat_completions_api"] = True
-        entries.append({"model_name": model.id, "litellm_params": params})
+        # The mark is for gateway_resume.last_options: LiteLLM keeps it and does nothing with it.
+        mark = {"model_info": {"server": model.server}} if model.server else {}
+        entries.append({"model_name": model.id, "litellm_params": params, **mark})
     # Without retries of LiteLLM's own, a busy model fails at once and the rotation goes on to the next one.
     settings = {"router_settings": {"num_retries": 0}}
     return GatewayConfig({"model_list": entries, **settings}, tuple(dict.fromkeys(needed)), tuple(skipped))

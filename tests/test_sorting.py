@@ -7,7 +7,7 @@ import unittest
 from dataclasses import replace
 from unittest import mock
 
-from notostack import gateway, sorting
+from notostack import gateway, limits, sorting
 from notostack.adapters import AdapterError
 from notostack.free_tier import allow_project
 from notostack.hook_log import read_records
@@ -62,6 +62,31 @@ class SortingTests(SortingSandbox):
         self.assertIsNone(self.respond(answer="KEEP"))
         self.assertEqual([item["sorted"] for item in read_records(self.home)[0]], ["hand", "hand", "keep"])
         self.assertNotIn("parser", (self.home / "hook_log.jsonl").read_text(encoding="utf-8"))
+
+    def test_more_goes_to_hermes_as_the_plan_fills(self):
+        sizes = {"LARGE piece": sorting.LARGE, "half an hour": sorting.MIDDLE, "also when it is small": sorting.ALL}
+        for pace, expected in (("fast", (0, 1, 2)), ("balanced", (1, 2, 3)), ("saving", (2, 3, 3))):
+            save(self.home, {"pace": pace})
+            for used, size in zip((None, 60, 85), expected):
+                with self.subTest(pace=pace, used=used):
+                    limits.save(self.home, {} if used is None else {"seven_day": limits.Window(used, 2_000_000.0, 1.0),
+                                                                    "five_hour": limits.Window(3, 2_000_000.0, 1.0)}, 1_000_000.0)
+                    self.asked.clear()
+                    text = self.respond()
+                    self.assertEqual([number for words, number in sizes.items() if self.asked and words in self.asked[0]], [size] if size else [])
+                    self.assertEqual(bool(text), bool(size))
+                    self.assertEqual("large piece" in (text or ""), size == sorting.LARGE)
+                    self.assertEqual("also about the size" in "".join(self.asked), size in (sorting.LARGE, sorting.MIDDLE))
+                    self.assertEqual(f"{used}% of the Claude plan's weekly limit" in (text or ""), size > max(expected[0], 1))
+            (self.home / limits.FILENAME).unlink()
+
+    def test_small_is_no_way_out_when_small_work_goes_too(self):
+        save(self.home, {"hand-over": "advice"})
+        self.assertIn("or that it is small", self.respond())
+        limits.save(self.home, {"seven_day": limits.Window(90, 2_000_000.0, 1.0)}, 1_000_000.0)
+        text = self.respond()
+        self.assertNotIn("small, ignore", text)
+        self.assertIn("cannot do it, ignore this", text)
 
     def test_the_projects_own_check_is_named(self):
         (self.home / "projects.json").write_text(json.dumps({"projects": {str(self.repo): {"check": "make test"}}}), encoding="utf-8")

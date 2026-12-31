@@ -22,7 +22,8 @@ OTHER_SUBAGENTS = "*"
 MODELS_FILENAME = "models.json"
 FOUND_FILENAME = "found_models.json"  # what `notostack models --check` found (free_models.py)
 RULES_FILENAME = "rules.json"
-MODEL_FIELDS = frozenset({"id", "tier", "provider", "context_tokens", "limits", "upstream", "secret", "timeout_seconds", "effort"})
+MODEL_FIELDS = frozenset({"id", "tier", "provider", "context_tokens", "limits", "upstream", "secret", "timeout_seconds", "effort", "server"})
+SERVER = re.compile(r"(ollama|openai):(\d{1,5})")
 EFFORTS = ("none", "low", "medium", "high")
 MODEL_REQUIRED = frozenset({"id", "tier", "provider"})
 LIMIT_FIELDS = frozenset({"requests_per_window", "tokens_per_window", "window_seconds"})
@@ -55,6 +56,11 @@ class Model:
     secret: str | None = None
     timeout_seconds: int | None = None
     effort: str | None = None  # gateway only: how long it thinks before it answers; None leaves that to the provider
+    server: str | None = None  # gateway only: the local program that has it, "ollama:PORT" or "openai:PORT"; None: the one of the settings
+
+    @property
+    def local_port(self) -> int | None:
+        return int(self.server.partition(":")[2]) if self.server else None
 
     @property
     def timeout(self) -> int:
@@ -123,6 +129,8 @@ def _parse_model(value: Any, index: int) -> Model:
         raise CatalogError(f"{where}.tier must be one of {list(TIERS)}, got {tier!r}")
     if entry.get("effort", "low") not in EFFORTS:
         raise CatalogError(f"{where}.effort must be one of {list(EFFORTS)}")
+    if "server" in entry and (tier != LOCAL_TIER or not SERVER.fullmatch(_text(entry["server"], f"{where}.server"))):
+        raise CatalogError(f"{where}.server must be ollama:PORT or openai:PORT, for a local model")
     limits = _parse_limits(entry["limits"], f"{where}.limits") if "limits" in entry else None
     return Model(
         id=_text(entry["id"], f"{where}.id"),
@@ -134,6 +142,7 @@ def _parse_model(value: Any, index: int) -> Model:
         secret=_text(entry["secret"], f"{where}.secret") if "secret" in entry else None,
         timeout_seconds=_optional_int(entry, "timeout_seconds", where, 1),
         effort=entry.get("effort"),
+        server=entry.get("server"),
     )
 
 

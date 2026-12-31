@@ -2,7 +2,7 @@
 
 For each provider in free_providers.json that has a ``check`` entry and a stored key: read the provider's own model
 list, keep what is free there, and send each candidate one request with a few questions of rising difficulty, to be answered through a tool.
-The models of a llama-swap on this computer get the same questions (``check_local``), and their real names are looked up.
+The models that programs on this computer serve get the same questions (``check_local``). Of llama-swap's, the real names are looked up.
 The result is ``<home>/found_models.json``. ``catalog.load_models`` adds its models to those of models.json, which is
 never changed here. Keys go only to the provider they belong to, and no project text is sent.
 """
@@ -20,10 +20,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
+from notostack import local_servers
 from notostack.adapters import local_opener
 from notostack.catalog import FOUND_FILENAME, LOCAL_TIER, is_small, read_found
 from notostack.fileio import atomic_write_text, make_private_dir
 from notostack.free_providers import FreeProvider
+from notostack.local_servers import LLAMA_SWAP, OLLAMA, Server
+from notostack.ollama import OllamaError, configured_window, fetch_json
 from notostack.settings import read
 
 ANSWER_SECONDS = 150  # NVIDIA itself gives up after 125
@@ -75,6 +78,7 @@ class Tested:
     context_tokens: int | None = None
     effort: str | None = None  # the field that it was tested with
     name: str | None = None  # of a local model: the file it is in
+    server: str | None = None  # of a local model: the program that has it (catalog.Model.server)
     is_unfinished: bool = False  # the answer was cut off at its token limit
 
     @property
@@ -216,39 +220,68 @@ def _real_name(port: int, name: str) -> tuple[str | None, int | None]:
         return None, None
 
 
-def check_local(port: int, names: Iterable[str], may_run: Callable[[], bool],
-                write: Callable[[str], None] = print) -> list[Tested]:
-    """Test the chat models that llama-swap has, one after the other: it loads each for its test. ``may_run`` is asked
+def _window_before(server: Server, name: str) -> int | None:
+    """What is known of the window without loading the model."""
+    if server.kind != OLLAMA:
+        return local_servers.window(server, name)
+    try:
+        # Not the one it is loaded with now: another program may have asked for that.
+        return configured_window(f"http://127.0.0.1:{server.port}", name, fetch_json)
+    except OllamaError:
+        return None
+
+
+def check_local(server: Server, may_run: Callable[[], bool], write: Callable[[str], None] = print) -> list[Tested]:
+    """Test the chat models that this program has, one after the other: it loads each for its test. ``may_run`` is asked
     before each one, so that a game that starts meanwhile gets the graphics card."""
     results: list[Tested] = []
-    for name in names:
+    for name in server.names:
         if OTHER_KINDS.search(name):
             continue
         if not may_run():
             write("the setting local-check says that local models may not run now, so the others were not tested")
             break
-        file, window = _real_name(port, name)
+        file, window = _real_name(server.port, name) if server.kind == LLAMA_SWAP else (None, _window_before(server, name))
         if file and OTHER_KINDS.search(file):
             continue
         is_roomy = window is None or window >= MIN_CONTEXT_TOKENS  # a long thought does not fit into a small window
-        tested = replace(test_local(port, name) if is_roomy else Tested("local", name, 200, 0), name=file, context_tokens=window)
-        write(f"local: {name} is {file or 'of an unknown file'}, {window or '?'} tokens of context: "
+        tested = test_local(server.port, name) if is_roomy else Tested("local", name, 200, 0)
+        if is_roomy and server.kind != LLAMA_SWAP:  # now that it is loaded, its real window can be seen
+            window = local_servers.window(server, name) or window
+        # Ollama cuts a longer prompt without a word, so a model with a window that nobody knows is not for an agent.
+        is_roomy = is_roomy and (window or (0 if server.kind == OLLAMA else MIN_CONTEXT_TOKENS)) >= MIN_CONTEXT_TOKENS
+        tested = replace(tested, name=file, context_tokens=window, server=server.address, has_tools=tested.has_tools and is_roomy)
+        write(f"local: {name} is {file or f'on {server.kind}'}, {window or 'an unknown number of'} tokens of context: "
               + (f"{tested.score} of {len(QUESTIONS)} right in {tested.seconds:.0f} s" if tested.has_tools else "no usable answer"
-                 if is_roomy else f"not tested, since an agent needs {MIN_CONTEXT_TOKENS}"))
+                 if is_roomy else f"not used, since an agent needs {MIN_CONTEXT_TOKENS}"))
         results.append(tested)
     return results
 
 
+def make_room(server: Server, results: Iterable[Tested]) -> None:
+    """Let go of what the test has loaded, so that the next server's models find a free graphics card. Only Ollama and
+    llama-swap have a request for that; if it fails, the next model is only slower."""
+    base = f"http://127.0.0.1:{server.port}"
+    if server.kind == LLAMA_SWAP:
+        _fetch_local(f"{base}/unload", "", None, LIST_SECONDS)
+    elif server.kind == OLLAMA:
+        for tested in results:
+            if tested.seconds:
+                _fetch_local(f"{base}/api/generate", "", {"model": tested.upstream, "keep_alive": 0}, LIST_SECONDS)
+
+
 def save_local(home: Path, results: Iterable[Tested]) -> None:
-    """Write the results beside those of the free models. Of several names for one file, the largest window is kept. A
+    """Write the results beside those of the free models. Of several names for one file, and of one name on
+    several servers, the usable one with the largest window is kept. A
     model that was not tested this time, or that did not answer in time although it has passed before, keeps its last
     result."""
-    best: dict[str, Tested] = {}
-    for tested in results:
-        other = best.get(tested.name or tested.upstream)
-        if other is None or (tested.context_tokens or 0) > (other.context_tokens or 0):
-            best[tested.name or tested.upstream] = tested
-    ranked = sorted(best.values(), key=lambda t: (is_small(t.name or t.upstream), -t.score, t.seconds))
+    results, best, taken = list(results), [], set()
+    for tested in sorted(results, key=lambda t: (t.has_tools, t.context_tokens or 0), reverse=True):
+        names = {tested.upstream, tested.name or tested.upstream}
+        if not names & taken:
+            best.append(tested)
+            taken |= names
+    ranked = sorted(best, key=lambda t: (is_small(t.name or t.upstream), -t.score, t.seconds))
     if not ranked:
         return
     data = read_found(home) or {"checked_at": 0, "providers": [], "models": []}
@@ -256,7 +289,8 @@ def save_local(home: Path, results: Iterable[Tested]) -> None:
            for key in (item["model"]["upstream"], item.get("name")) if key}
     seen = {tested.upstream for tested in results} | {tested.name for tested in ranked}
     models = [{"model": {"id": tested.upstream, "tier": LOCAL_TIER, "provider": "litellm", "upstream": tested.upstream,
-                         **({"context_tokens": tested.context_tokens} if tested.context_tokens else {})},
+                         **({"context_tokens": tested.context_tokens} if tested.context_tokens else {}),
+                         **({"server": tested.server} if tested.server else {})},
                "name": tested.name, "is_usable": tested.has_tools, "tools": tested.has_tools, "score": tested.score,
                "seconds": tested.seconds, "status": tested.status} for tested in ranked]
     models = [_passed_before(old, tested) or model for tested, model in zip(ranked, models)]
@@ -269,7 +303,10 @@ def _passed_before(old: dict[str, dict], tested: Tested) -> dict | None:
     """The last result of a model that only failed to answer this time, with the same window as then or an unknown one."""
     before = old.get(tested.upstream) or old.get(tested.name or "")
     is_same = before and tested.context_tokens in (None, before["model"].get("context_tokens"))
-    return before if is_same and not tested.has_tools and tested.may_recover else None
+    if not is_same or tested.has_tools or not tested.may_recover:
+        return None
+    model = {key: value for key, value in before["model"].items() if key != "server"}
+    return {**before, "model": {**model, **({"server": tested.server} if tested.server else {})}}  # it may have moved
 
 
 def _write(home: Path, data: dict[str, Any]) -> None:

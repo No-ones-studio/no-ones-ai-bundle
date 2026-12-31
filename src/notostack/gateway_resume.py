@@ -63,10 +63,11 @@ def local_models(port: int) -> list[str]:
 
 
 def last_options(home: Path) -> tuple[str, int] | None:
-    """The profile and local port of the last start; None when it had no local model or there was none."""
+    """The profile and local port of the last start; None when it had no local model or there was none. A model that names
+    its own server says nothing about them."""
     try:
         config = json.loads((gateway_dir(home) / CONFIG_FILENAME).read_text(encoding="utf-8"))
-        for params in (entry["litellm_params"] for entry in config["model_list"]):
+        for params in (entry["litellm_params"] for entry in config["model_list"] if "server" not in entry.get("model_info", {})):
             base = urlsplit(params.get("api_base") or "")
             if base.hostname == HOST and base.port:
                 return PROFILES[0 if params["model"].startswith(OLLAMA_PREFIX) else 1], base.port

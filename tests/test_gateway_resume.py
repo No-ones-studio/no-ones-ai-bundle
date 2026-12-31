@@ -90,6 +90,14 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual(gateway_resume.choose_options(self.home, None, 9393), ("pc", 9393))
         self.assertEqual(gateway_resume.choose_options(self.home, "laptop", None), ("laptop", None))
 
+    def test_a_model_with_its_own_server_says_nothing_about_the_options(self):
+        config = {"model_list": [{"model_name": "a", "litellm_params": {"model": "openai/a", "api_base": "http://127.0.0.1:1234/v1"},
+                                  "model_info": {"server": "openai:1234"}}]}
+        path = gateway.gateway_dir(self.home) / gateway.CONFIG_FILENAME
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(config), encoding="utf-8")
+        self.assertIsNone(gateway_resume.last_options(self.home))
+
     def test_a_settings_file_with_a_mistake_is_an_error_message(self):
         (self.home / "settings.json").write_text('{"lead": 3}', encoding="utf-8")
         self.assertEqual(self.cli("start"), 1)

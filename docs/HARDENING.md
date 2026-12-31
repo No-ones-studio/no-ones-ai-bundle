@@ -125,10 +125,12 @@ It stands before parts 7 to 9, because it must be finished before notostack hand
 
 ### 8. Local servers and pacing
 
-- [ ] Find Ollama, llama.cpp, LM Studio and vLLM by themselves, several at once, with their real context window, or "unknown".
-- [ ] Modes for fast, balanced and saving, which hand over sooner as a 5-hour or weekly limit gets close.
+- [x] Find Ollama, llama.cpp, LM Studio and vLLM by themselves, several at once, with their real context window, or "unknown". `notostack models --check` does it.
+- [x] Modes for fast, balanced and saving, which hand over sooner as a 5-hour or weekly limit gets close: the setting `pace` ([table](SETTINGS.md#pace)).
 
 *Done when* a tested local server works without editing a model list, and the mode changes what is handed over as a limit fills.
+
+*Result, 2026-12-31:* a real Ollama and a stand-in for LM Studio were found side by side. The model of the stand-in passed and got its place in the gateway's configuration; no real model answered through the gateway this way yet. All three models of that Ollama have windows too small for an agent (4,096 and 16,384 tokens), which only asking the loaded model shows. That the mode changes what is handed over is shown in tests with set limits, not yet in daily use, and the steps at 60% and 85% are a guess.
 
 ### 9. Proof from real use
 

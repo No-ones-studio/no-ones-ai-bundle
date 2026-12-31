@@ -58,8 +58,13 @@ def run(args: argparse.Namespace, home: Path, open_store: Callable[[Path], Secre
             return 0
         store = cache(lambda: open_store(home))  # opened only when a model needs an API key
         profile, local_port = choose_options(home, args.profile, args.local_port)
+        catalog = load_models(home)
+        others = sorted({model.local_port for model in catalog if model.local_port} - {local_port})
+        if args.local_port is not None and others:
+            print(f"note: models that `notostack models --check` found on port {', '.join(map(str, others))} stay there. If that program "
+                  "has moved, run the check again", file=sys.stderr)
         state, rendered = start(
-            home, load_models(home), profile, lambda name: get_secret(store(), name), local_port=local_port
+            home, catalog, profile, lambda name: get_secret(store(), name), local_port=local_port
         )
         mark_stopped(home, False)
         for reason in rendered.skipped:

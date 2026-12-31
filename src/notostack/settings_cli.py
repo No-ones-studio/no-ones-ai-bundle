@@ -120,7 +120,7 @@ def _offer_local_test(home: Path, ask: Callable[[str], str]) -> None:
     if not is_accepted_answer(ask(f"Test {model.id} now? It is loaded for that and gets {len(QUESTIONS)} questions. [y/N] ")):
         return
     print("testing, up to 5 minutes...")
-    found = test_local(_local_port(home), model.upstream or model.id)
+    found = test_local(model.local_port or _local_port(home), model.upstream or model.id)
     if not found.has_tools:
         print(f"{model.id} did not use its tool ({f'HTTP {found.status}' if found.status != 200 else 'wrong answer format'}), "
               "so it cannot lead an agent.")

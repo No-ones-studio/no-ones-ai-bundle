@@ -62,6 +62,7 @@ The page and the terminal call the same functions, so a change works the same wa
 | `hook_log.py` | The hook's decision log `<home>/hook_log.jsonl`: `append_record` (one JSON line, created 0600 and tightened if broader, never creates `<home>`, rotates to `.1` past 5 MB) and `read_records`. |
 | `task_log.py` | The task log `<home>/tasks.jsonl`: one line for each `delegate`, `run` and `work`, without its text, and `summary` for the report. |
 | `limits.py` | The used share of the Claude plan's 5-hour and weekly windows, as Claude Code tells it: `notostack statusline`, and the events of `claude -p`. |
+| `local_servers.py` | Which programs on this computer serve local models (`find`), and the context window that a model really has there (`window`; None is unknown). `free_models.check_local` tests what it finds, and `Model.server` keeps the address for the gateway. |
 | `doctor.py` | `notostack doctor`: environment checks (platform, Python, uv, PATH, Claude Code version and flags from `claude --help`, the recorded hook, the gateway when installed, local Ollama models: GPU use and context window). Asks only Ollama, on localhost, and loads no model. |
 | `observer.py`, `observer_server.py` | `notostack observe`: installs FastAPI into `<home>/observer/lib`, and serves the page, the settings and the live data on 127.0.0.1. |
 | `observer_app.py` | The page without a terminal: its server in the background (`open_page`, `stop`; a server of another `build` is replaced) and its entry in the app menu. |

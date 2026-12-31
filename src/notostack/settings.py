@@ -21,6 +21,7 @@ FREE_FIRST, LOCAL_FIRST, FREE_ONLY, LOCAL_ONLY = ORDERS = ("free-first", "local-
 BY_TASK = "by-task"  # setting `thinking`
 CHOICE, ORDER, NUMBER, SWITCH, TEXT, NAMES, COMMAND = "choice", "order", "number", "switch", "text", "names", "command"
 FORCE, ADVICE, OFF = "force", "advice", "off"  # hand-over
+FAST, BALANCED, SAVING = "fast", "balanced", "saving"  # pace
 MODEL_NAME = re.compile(r"[^\s\"'\\]+")
 MODELS, LOCAL, TOGETHER, SESSIONS, TAKEOVER, LIMITS = (
     "models", "local model", "Claude Code and Hermes together", "Claude Code sessions", "when an agent fails (notostack work)", "time and other limits")
@@ -97,6 +98,13 @@ SETTINGS = (
             "gateway.",
             ((FORCE, "Claude cannot edit the project until Hermes has done its part"),
              (ADVICE, "Claude is told, and decides"), (OFF, "no message is sorted"))),
+    Setting("pace", TOGETHER, CHOICE, BALANCED, "How soon your messages go to Hermes as the Claude plan fills",
+            "Counts for the setting `hand-over`. Large work is something like a feature with several modules, middle-sized work a "
+            "module with its tests. The share used is the fuller one of the 5-hour and the weekly limit, as Claude Code told it "
+            "`notostack statusline` or in a handover. While it is unknown, it counts as under 60%.",
+            ((FAST, "nothing under 60%, then large work, and middle-sized from 85%"),
+             (BALANCED, "large work, middle-sized from 60%, and from 85% all that Hermes can do"),
+             (SAVING, "large and middle-sized work, and from 60% all that Hermes can do"))),
     Setting("agents-to-hermes", TOGETHER, SWITCH, True, "Claude's own subagents: ask Hermes first",
             "When Claude wants to start a general subagent, a hook tells it once to give that task to Hermes. Asked again, "
             "the subagent starts. Custom subagents are left alone. Needs the item `cooperate` and the gateway."),

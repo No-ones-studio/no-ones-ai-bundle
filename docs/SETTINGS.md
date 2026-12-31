@@ -47,9 +47,24 @@ The first view shows in 3D what Claude Code, Hermes and the tasks between them d
 | `idle-minutes` | 50 | when an idle session writes its handoff note |
 | `handoff-at` | 0 (off) | also hand off at this many tokens |
 | `spread`, `skip-models`, `check-days` | on, none, 7 | spreading over the providers, models never to use, how often `install` tests the free ones |
+| `pace` | `balanced` | how soon your messages go to Hermes as the Claude plan fills ([details](#pace)) |
 | `local-server`, `local-port`, `gateway-port` | `auto`, 0, 4000 | which program serves the local models, and the ports |
 | `takeovers`, `takeover-model`, `turn-seconds` | 3, `auto`, 1800 | `notostack work`: how often another agent goes on, which Claude model it gets, and the time for one turn |
 | `patience-seconds`, `answer-seconds`, `whole-answer-seconds`, `rest-seconds`, `delegate-seconds`, `run-tiers` | 45, 180, 300, 300, 1500, 3 | time limits and retries |
+
+### Pace
+
+`pace` decides what goes to Hermes, together with `hand-over`. The share used is the fuller one of the 5-hour and the weekly limit.
+
+| | under 60% | from 60% | from 85% |
+|---|---|---|---|
+| `fast` | nothing | large work | middle-sized work too |
+| `balanced` | large work | middle-sized work too | all that Hermes can do |
+| `saving` | large and middle-sized work | all that Hermes can do | all that Hermes can do |
+
+Large is something like a feature with several modules, middle-sized a module with its tests. The share comes from Claude Code itself, through [`notostack statusline`](MEASURING.md) or a task that was handed to Claude Code. Without either it is unknown, and unknown counts as under 60%. The limits of 60 and 85 are a first guess, not measured. Small work often costs more to explain than to do, so `saving` can also cost more. While nothing goes to Hermes by itself with `fast`, you can still ask for Hermes in your message.
+
+### Good to know
 
 - **A local model as leader** has to plan, use tools and check results. When you choose one, the screen offers a short test with five questions. A 4B model failed our test project as leader (23 of 64 checks), and did fine as helper. The test gives a hint; the choice stays yours.
 - A change takes effect at once: the gateway restarts, and the agents' files and the plugin options follow. Restart open Claude Code and Hermes sessions.

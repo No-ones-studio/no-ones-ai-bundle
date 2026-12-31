@@ -11,10 +11,11 @@ from typing import TYPE_CHECKING
 
 from notostack import gateway
 from notostack.catalog import FOUND_FILENAME, LOCAL_TIER, CatalogError, load_models, parse_models, read_found
-from notostack.free_models import BUSY, MIN_CONTEXT_TOKENS, QUESTIONS, check, check_local, is_due, save, save_local
+from notostack.free_models import BUSY, MIN_CONTEXT_TOKENS, QUESTIONS, check, check_local, is_due, make_room, save, save_local
 from notostack.free_providers import load_free_providers
 from notostack.gateway import GatewayError
-from notostack.gateway_resume import bring_up, choose_options, local_models
+from notostack.gateway_resume import bring_up, choose_options
+from notostack.local_servers import OTHER, find
 from notostack.manifest import ManifestError, read_manifest
 from notostack.secretstore import SecretsError, get_secret
 from notostack.settings import SettingsError, read
@@ -31,8 +32,8 @@ LOCAL_CHECK_SECONDS = 5
 def add_parsers(subcommands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     parser = subcommands.add_parser("models", help="the local and free models, and how each did in the last check")
     parser.add_argument("--check", action="store_true",
-                        help="find the free models of every provider you have a key for, and those of a llama-swap on this "
-                             "computer, and send each one test request")
+                        help="find the free models of every provider you have a key for, and the models that programs on this "
+                             "computer serve, and send each one test request")
     parser.add_argument("--json", action="store_true", help="print machine-readable output")
 
 
@@ -61,13 +62,20 @@ def _may_run_local(home: Path) -> bool:
 
 
 def run_local_check(home: Path) -> int:
-    """Test what llama-swap serves. Ollama's models have their real names already, and no window of their own."""
-    profile, port = choose_options(home, None, None)
-    names = local_models(port or gateway.LOCAL_PORTS[profile]) if profile == "pc" else []
-    if not names:
-        return 0
-    print(f"testing the local models: {len(names)}, one after the other", file=sys.stderr)
-    results = check_local(port or gateway.LOCAL_PORTS[profile], names, lambda: _may_run_local(home), lambda line: print(line, file=sys.stderr))
+    """Test what every local server that answers has."""
+    port = choose_options(home, None, None)[1]
+    settings, results = read(home), []
+    servers = [server for server in find([port] if port else []) if server.port != settings["gateway-port"]]
+    for number, server in enumerate(servers):
+        if server.kind == OTHER and server.port != settings["local-port"]:
+            print(f"port {server.port}: this program does not say what it is, and it may pass requests on to another computer. If its models "
+                  f"run here, `notostack settings local-port {server.port}` and check again", file=sys.stderr)
+            continue
+        print(f"testing the models of {server.kind} on port {server.port}: {len(server.names)}, one after the other", file=sys.stderr)
+        tested = check_local(server, lambda: _may_run_local(home), lambda line: print(line, file=sys.stderr))
+        if number + 1 < len(servers):
+            make_room(server, tested)
+        results += tested
     save_local(home, results)
     return sum(tested.has_tools for tested in results)
 
@@ -114,7 +122,7 @@ def _rows(home: Path) -> list[dict]:
             continue
         found, seen = tested.get((model.tier, model.upstream or model.id)), health.get(model.id)
         rows.append({
-            "id": model.id, "name": found.get("name") if found else None, "tier": model.tier, "provider": model.secret, "context_tokens": model.context_tokens,
+            "id": model.id, "name": found.get("name") if found else None, "tier": model.tier, "provider": model.secret or model.server, "context_tokens": model.context_tokens,
             "score": found["score"] if found and found["tools"] else None, "of": len(QUESTIONS),
             "seconds": found["seconds"] if found else None,
             "result": _result(found) if found else NOT_TESTED,
