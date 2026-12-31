@@ -246,7 +246,7 @@ class CopyTests(DelegateSandbox):
         self.assertEqual([line[name] for name in ("asks", "end", "check", "repairs", "tries", "added")],
                          ["apply", "applied", "passed", 1, 2, 1])
         self.assertGreater(line["steps"]["checking"], 0)
-        self.assertAlmostEqual(line["seconds"], sum(line["steps"].values()), delta=1)
+        self.assertLessEqual(sum(line["steps"].values()), line["seconds"] + 0.5, "making and removing the copy is no step")
         (self.repo / "new.txt").unlink()
         texts[:] = ["wrong", "right"]
         self.assertEqual((self.delegate("--apply", "--timeout", "50", "make it")[0], len(self.calls)), (1, 3), "no time is left")

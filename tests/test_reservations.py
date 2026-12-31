@@ -87,7 +87,7 @@ class ReservationTests(unittest.TestCase):
         self.assertEqual(self.files(), [])
 
     def test_reservations_are_not_in_the_ledger_file(self):
-        self.hold()
+        self.addCleanup(self.hold()[1])  # Windows removes no file that is open
         record(self.home / "ledger.json", [self.model], "m", 1, 5, 100.0)
         self.assertNotIn("reserved", json.loads((self.home / "ledger.json").read_text(encoding="utf-8")))
 
