@@ -413,7 +413,7 @@ def _write_down(home: Path, turns: Sequence[Turn], is_done: bool, check: str | N
     """The job's line in the task log. The check's time is not measured apart here."""
     seconds = sum(turn.seconds for turn in turns)
     # Hermes says which model it used, not what that costs.
-    is_priced = all(turn.agent == CLAUDE_CODE for turn in turns)
+    is_priced = all(turn.agent == CLAUDE_CODE and turn.tokens for turn in turns)
     task_log.write(
         home, now=time.time(), kind=task_log.WORK, agent="+".join(sorted({turn.agent for turn in turns})), asks="job",
         model=turns[-1].model, models=sorted({turn.model for turn in turns}), tries=len(turns), repairs=0,

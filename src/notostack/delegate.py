@@ -439,8 +439,10 @@ def pick_gateway_model(home: Path, project: Path, now: float, wanted: str | None
     local = [model for model in models if model.tier == LOCAL_TIER]
     lead = read(home)["lead"]
     order = {LOCAL_FIRST: (*local, *free), LOCAL_ONLY: local, FREE_ONLY: free}.get(lead, (*free, *local))
-    return next((model for model in sorted(order, key=lambda model: model.id != lead)
-                 if remaining(ledger, model, now).usable), None)
+    order = sorted(order, key=lambda model: model.id != lead)
+    # What only other runs have reserved is shared as a last resort: Hermes's own provider could cost money.
+    return next((model for known in (ledger, replace(ledger, reserved={})) for model in order
+                 if remaining(known, model, now).usable), None)
 
 
 def _another(home: Path, project: Path, used: Collection[str]) -> Model | None:
@@ -738,11 +740,10 @@ class _Worker:
     def __post_init__(self) -> None:
         self.used: set[str] = set()  # the models that have worked on this
         self.tokens, self.cost_usd, self.tries = 0, 0.0, 0
+        self.is_known = True  # False: a call failed without saying what it used
 
     def ask(self, prompt: str, thinking: str | None, wants_another: bool = False) -> Completion:
-        answer = (self._ask_claude if self.peer == CLAUDE_CODE else self._ask_hermes)(prompt, thinking, wants_another)
-        self.tokens, self.cost_usd = self.tokens + answer.tokens, self.cost_usd + answer.cost_usd
-        return answer
+        return (self._ask_claude if self.peer == CLAUDE_CODE else self._ask_hermes)(prompt, thinking, wants_another)
 
     def _ask_claude(self, prompt: str, thinking: str | None, _: bool) -> Completion:
         self.tries += 1
@@ -753,29 +754,37 @@ class _Worker:
         except AdapterError as exc:
             if exc.completion:
                 _count(self.home, self.catalog, self.model or CLAUDE_MODEL, 1, exc.completion, self.clock)
+                self.tokens, self.cost_usd = self.tokens + exc.completion.tokens, self.cost_usd + exc.completion.cost_usd
+            else:
+                self.is_known = False
             raise
+        self.tokens, self.cost_usd = self.tokens + answer.tokens, self.cost_usd + answer.cost_usd
         _count(self.home, self.catalog, model_id, 1, answer, self.clock)
         return answer
 
-    def _take(self) -> tuple[Model | None, reservations.Release]:
-        """The model for a run of Hermes, with all that is left of its own limit, if it has one: nobody knows how often an
-        agent will ask. The models behind the gateway's automatic ones are the gateway's to choose, and not reserved."""
-        while True:
+    def _hold(self, routed: Model) -> tuple[bool, reservations.Release]:
+        """Reserve all that is left of a model's own limit, if it has one: nobody knows how often an agent will ask. The
+        models behind the gateway's automatic ones are the gateway's to choose, and not reserved."""
+        return reservations.hold(self.home, lambda ledger: (remaining(ledger, routed, self.clock()).usable, routed), 0, self.clock,
+                                 takes_all=True)
+
+    def _take(self, wants_another: bool) -> tuple[Model | None, reservations.Release]:
+        """The model for a run of Hermes, reserved for it."""
+        for attempt in range(1, ATTEMPTS + 1):
             routed = pick_gateway_model(self.home, self.project, self.clock(), self.model)
             if routed is None:
                 return None, lambda: None
-            is_left, release = reservations.hold(
-                self.home, lambda ledger: (remaining(ledger, routed, self.clock()).usable, routed), 0, self.clock, takes_all=True)
-            if is_left or self.model:
+            if wants_another:
+                routed = _another(self.home, self.project, self.used) or routed
+            is_left, release = self._hold(routed)
+            if is_left or self.model or attempt == ATTEMPTS:
                 return routed, release
-            release()  # another run took the rest of it just now, so the next choice is a different one
+            release()  # another run took the rest of it just now, so the next choice may be a different one
 
     def _ask_hermes(self, asked: str, thinking: str | None, wants_another: bool) -> Completion:
         home, project, model, log, clock, catalog, usage = (
             self.home, self.project, self.model, self.log, self.clock, self.catalog, self.usage)
-        routed, release = self._take()
-        if routed and wants_another:
-            routed = _another(home, project, self.used) or routed
+        routed, release = self._take(wants_another)
         helper = _helper(home, project) if routed else None
         tools = "file,terminal" if self.shell else "file"
         prompt, total = asked, 0
@@ -797,6 +806,7 @@ class _Worker:
             finally:
                 ran, tokens, requests, _ = _hermes_usage(usage)
                 total += tokens
+                self.tokens += tokens
                 own, _, named = routed.id.partition(":") if routed else ("", "", "")
                 if own in gateway.OWN_MODELS:
                     answered = _count_rotated(home, catalog, before, tokens, clock) or answered
@@ -808,6 +818,7 @@ class _Worker:
             if other is None and attempt > 1:
                 raise broken  # there is only this one model, and it has failed twice
             routed = other or routed
+            release = self._hold(routed)[1]
             begun = self.collect() if self.write else ()
             prompt = GO_ON.format(task=asked, state=BEGUN.format(files=", ".join(begun)) if begun else NOT_BEGUN)
             said = f"{answered} broke off ({broken}); {routed.id.partition(':')[2] or 'another model'} goes on"
@@ -929,14 +940,15 @@ def _write_down(
     names = {RUNNING: "working", CHECKING: "checking", REPAIRING: "repairing", WAITING: "waiting"}
     added, removed = copy.size if copy else (0, 0)
     # Hermes on a provider of its own does not say what it costs; the gateway's models are local or free.
-    is_priced = worker is not None and (peer == CLAUDE_CODE or bool(worker.used))
+    is_known = worker is not None and worker.is_known
+    is_priced = is_known and (peer == CLAUDE_CODE or bool(worker.used))
     task_log.write(
         home, now=now, kind=task_log.HANDOVER, agent=peer, asks=asks, model=model, thinking=thinking,
         models=sorted(worker.used) if worker else [], tries=worker.tries if worker else 0,
         repairs=joiner.repairs if joiner else 0, check=task_log.check_word(joiner.checked if joiner else None), end=ended,
         files=len(copy.names) if copy else 0, added=added, removed=removed, seconds=round(seconds, 1),
         steps={name: round(states.get(state, 0.0), 1) for state, name in names.items()},
-        tokens=worker.tokens or None if worker else None, cost_usd=worker.cost_usd if is_priced else None)
+        tokens=worker.tokens or None if is_known else None, cost_usd=worker.cost_usd if is_priced else None)
 
 
 def _keep_changes(copy: "Copy", state: str) -> None:

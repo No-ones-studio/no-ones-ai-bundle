@@ -104,6 +104,10 @@ class Journal:
         now = time.monotonic()
         return {**self._seconds, self.state: self._seconds.get(self.state, 0.0) + now - self._since}
 
+    def add(self, state: str, seconds: float) -> None:
+        """Time for a step that the file does not name, because it says what to do after the run was killed."""
+        self._seconds = {**self._seconds, state: self._seconds.get(state, 0.0) + seconds}
+
     def write(self, **facts: Any) -> None:
         self._seconds, self._since = self.seconds(), time.monotonic()
         self._facts = {**self._facts, **facts}
@@ -487,8 +491,10 @@ class Joiner:
         None: the agent repaired once more, because the copy could not tell."""
         if self.command is None:
             return self._done(True, "no check is saved for this project, so run its tests")
+        begun = time.monotonic()
         is_good, output = run_check(self.command, self.project, min(CHECK_TIMEOUT_SECONDS, max(self.left(), MIN_RETRY_SECONDS)),
                                     shown=WHOLE_OUTPUT)
+        self.journal.add(CHECKING, time.monotonic() - begun)
         self.checked = is_good or bool(judged and output.startswith(OUT_OF_TIME))
         shown = output[-SHOWN_CHARS:]
         if judged and output.startswith(OUT_OF_TIME):

@@ -240,6 +240,7 @@ class CopyTests(DelegateSandbox):
         self.assertEqual([line[name] for name in ("asks", "end", "check", "repairs", "tries", "added")],
                          ["apply", "applied", "passed", 1, 2, 1])
         self.assertGreater(line["steps"]["checking"], 0)
+        self.assertAlmostEqual(line["seconds"], sum(line["steps"].values()), delta=1)
         (self.repo / "new.txt").unlink()
         texts[:] = ["wrong", "right"]
         self.assertEqual((self.delegate("--apply", "--timeout", "50", "make it")[0], len(self.calls)), (1, 3), "no time is left")
@@ -414,6 +415,25 @@ class AgentTests(DelegateSandbox):
         self.assertEqual(self.delegate("the first")[0], 0)
         self.assertEqual(used, ["loc", "loc2"])
         self.assertEqual(list((self.home / "reserved").iterdir()), [])
+
+    def test_the_only_model_is_shared_rather_than_left_for_another_provider(self):
+        self.use_gateway(LOCAL)
+        used = []
+
+        def act(cwd):
+            used.append(self.command()[2:5])
+            if len(used) == 1:
+                self.delegate("the second")
+
+        self.act = act
+        self.delegate("the first")
+        self.assertEqual(used, [["notostack", "-m", "loc"]] * 2)
+
+    def test_a_claude_that_says_nothing_has_an_unknown_cost(self):
+        with mock.patch("notostack.delegate.ask_claude", side_effect=AdapterError("stopped after 5 s")):
+            self.delegate("look", to="claude-code")
+        line = json.loads((self.home / "tasks.jsonl").read_text(encoding="utf-8"))
+        self.assertEqual((line["tokens"], line["cost_usd"], line["end"]), (None, None, "failed"))
 
     def test_a_run_on_the_rotating_model_is_counted_for_the_models_that_answered(self):
         self.use_gateway(FREE, {**FREE, "id": "other"})
