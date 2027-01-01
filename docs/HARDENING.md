@@ -109,7 +109,9 @@ What speaks for care: [a study of October 2026](https://arxiv.org/abs/2610.02267
 - [x] A list of paths that never go to a model outside the computer (`.notoignore`), and a filter for secrets, for every provider and not only free ones.
 - [x] Say clearly what each agent can and cannot be kept from: enforced, only advised, or impossible.
 - [x] An optional sandbox on Linux around the whole agent, not only around its tests: Bubblewrap ([why, and what it holds back](AGENTS.md#what-an-agent-is-kept-from)). Podman and Docker were not tried: both need an image with the same tools for each project.
-- [ ] Try it with a real Hermes that has a shell. That runs commands unattended, so it waits for the owner's yes.
+- [x] Try it with a real Hermes that has a shell (owner's yes, 2027-01-01).
+
+*Result, 2027-01-01,* three handovers on NVIDIA's Nemotron 3.5 Super in the hand test's project. Two ran scripts that try to get out and look around. They could not read a file beside the project, the original project, a private file, the keys of notostack or the git history, could not write outside the copy, and reached neither the internet nor Ollama's port, only the gateway. A process it left behind was gone afterwards. The third was real work: Hermes repaired all 6 planted faults, ran the tests itself, and was done in 78 seconds. The trial also found a gap: variables that Claude Code sets, among them the email address and the id of the account, were visible inside. They are taken away now, as is every variable with EMAIL in its name.
 
 *Done when* planted fake secrets never reach a stand-in provider, and hostile test commands cannot read or write outside the copy in the sandbox.
 

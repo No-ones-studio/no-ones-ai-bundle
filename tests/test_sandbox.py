@@ -63,6 +63,7 @@ class SandboxTests(unittest.TestCase):
 
     def test_keys_of_the_environment_stay_outside(self):
         env = sandbox.clean_env({"OPENAI_API_KEY": "a", "GH_TOKEN": "b", "SSH_AUTH_SOCK": "c", "DB_PASSWORD": "d", "LANG": "C", "PATH": "/bin",
+                                 "CLAUDE_CODE_USER_EMAIL": "a@example.invalid", "CLAUDE_CODE_ACCOUNT_UUID": "f",
                                  "DATABASE_URL": "postgres://app:hunter2@db/prod", "MYSQL_PWD": "e", "PWD_OF": "gh" + "p_" + "q7Zt9KfL2m" * 4})
         self.assertEqual(env, {"LANG": "C", "PATH": "/bin"})
 

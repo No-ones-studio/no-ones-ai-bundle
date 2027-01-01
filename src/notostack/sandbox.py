@@ -22,7 +22,7 @@ SYSTEM = ("/usr", "/etc", "/opt", "/nix", "/bin", "/sbin", "/lib", "/lib32", "/l
 # Where programs of the user keep what they need to start. Folders with accounts in them do not belong here.
 TOOLS = (".local/share/uv/python", ".local/share/uv/tools", ".local/share/pnpm", ".local/share/mise/installs", ".nvm/versions", ".pyenv",
          ".rustup", ".volta", ".bun/bin", ".deno/bin", ".sdkman/candidates", ".cargo/registry", ".cargo/git", "go/pkg/mod", ".m2/repository")
-PRIVATE_ENV = re.compile(r"KEY|TOKEN|SECRET|PASS(?:WORD|WD|PHRASE)|CREDENTIAL|_AUTH|COOKIE|_SOCK$|^DBUS_|DISPLAY$|^XAUTHORITY$|^XDG_RUNTIME_DIR$|_(?:PWD|PAT|DSN)$",
+PRIVATE_ENV = re.compile(r"KEY|TOKEN|SECRET|PASS(?:WORD|WD|PHRASE)|CREDENTIAL|_AUTH|COOKIE|_SOCK$|^DBUS_|DISPLAY$|^XAUTHORITY$|^XDG_RUNTIME_DIR$|_(?:PWD|PAT|DSN)$|^CLAUDE|^ANTHROPIC|EMAIL",
                          re.IGNORECASE)
 PRIVATE_VALUE = re.compile(r"://[^/\s@:]*:[^/\s@]+@")  # an address with a password in it
 COPY_BYTES = 65536
