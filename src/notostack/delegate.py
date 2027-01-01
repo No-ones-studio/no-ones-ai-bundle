@@ -897,7 +897,7 @@ def delegate(
     only: Sequence[str] = (),
 ) -> Report:
     """``apply``: also check and repair the change in the copy, and put it into the project."""
-    from notostack import effort, joining  # imported here: they import this module
+    from notostack import effort, joining, reviews  # imported here: they import this module
     from notostack.project import ProjectError, saved_check
 
     is_boxed = read(home)["sandbox"]
@@ -966,7 +966,8 @@ def delegate(
 
             joiner = joining.Joiner(
                 home, project, copy, journal, task, include, check, joining.REPAIRS[peer], repair,
-                lambda text: log.note(TEXT, text), lambda: end - clock())
+                lambda text: log.note(TEXT, text), lambda: end - clock(),
+                reviews.for_handover(home, worktree, task, reviews.Tools(clock=clock, end=end)) if peer == HERMES else None)
             outcome = joiner.run()
         log.agent.model = answer.model
         failure = None if outcome is None or outcome.is_applied else outcome.text[-1000:]
@@ -1010,9 +1011,9 @@ def _write_down(
     states: Mapping[str, float], copy: "Copy | None", worker: _Worker | None, joiner: "Joiner | None",
 ) -> None:
     """The task's line in the task log."""
-    from notostack.joining import CHECKING, REPAIRING, RUNNING, WAITING
+    from notostack.joining import CHECKING, REPAIRING, REVIEWING, RUNNING, WAITING
 
-    names = {RUNNING: "working", CHECKING: "checking", REPAIRING: "repairing", WAITING: "waiting"}
+    names = {RUNNING: "working", CHECKING: "checking", REPAIRING: "repairing", REVIEWING: "reviewing", WAITING: "waiting"}
     added, removed = copy.size if copy else (0, 0)
     # Hermes on a provider of its own does not say what it costs; the gateway's models are local or free.
     is_known = worker is not None and worker.is_known
@@ -1155,7 +1156,7 @@ def _run_task(args: argparse.Namespace, home: Path, clock: Callable[[], float]) 
     is_good = True
     if report.outcome:
         is_good = report.outcome.is_good
-        print(f"\n{report.outcome.text}", flush=True)
+        print(f"\n{report.outcome.short if report.outcome.is_read else report.outcome.text}", flush=True)
     elif report.patch:
         print(f"\nchanged {len(report.files)} files: {', '.join(report.files[:20])}\nnot applied. Read it, then from the "
               f"repository's top directory: git apply {shlex.quote(str(report.patch))}")

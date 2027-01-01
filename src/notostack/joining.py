@@ -46,7 +46,12 @@ from notostack.work import CHECK_TIMEOUT_SECONDS, OUT_OF_TIME, SHOWN_CHARS, run_
 LOCK_FILENAME = "delegate.lock"
 JOINED_FILENAME = "delegate-joined.json"  # the files new to git that changes have brought, for each repository
 LOCK_SECONDS = 120  # held only while a snapshot is taken or a patch goes in
-RUNNING, CHECKING, REPAIRING, WAITING, READY, APPLYING = "running", "checking", "repairing", "waiting", "ready", "applying"
+RUNNING, CHECKING, REPAIRING, REVIEWING, WAITING, READY, APPLYING = (
+    "running", "checking", "repairing", "reviewing", "waiting", "ready", "applying")
+NO_FAULT = ("A fresh Claude has compared the whole change with the task and found no fault. So do not read the change, the task's "
+            "description or the files again: tell the user what was built, and that this review was done.")
+LEFT = ("A fresh Claude has compared the whole change with the task. These faults are left. Look only at the places it names, and repair "
+        "what is really wrong:\n{faults}")
 REPAIRS = {HERMES: 2, CLAUDE_CODE: 1}  # Claude's cost the plan
 MAX_JOINS = 10  # so often the project may move while a change is checked
 RESERVE_SECONDS = 300  # what a part that waits for the others keeps for its own repair
@@ -367,6 +372,7 @@ class Outcome:
     is_applied: bool
     changes: tuple[str, ...] = ()  # the changes as printed in ``text``
     failed_before: bool = False  # it is applied, and the project's check fails as it did without it
+    is_read: bool = False  # a review has read the change
 
     @property
     def short(self) -> str:
@@ -390,6 +396,7 @@ class Joiner:
     repair: Callable[[str, int, Sequence[str]], str]  # the failure, which repair this is, the changed files; the agent's report
     note: Callable[[str], None]
     left: Callable[[], float]
+    review: Callable[[Sequence[str], Path], str | None] | None = None  # the faults that a fresh Claude finds in the change, or None
 
     def __post_init__(self) -> None:
         self.repairs, self._failure, self._said = 0, "", []
@@ -399,6 +406,8 @@ class Joiner:
         self._open = ""  # how the check fails in the project, while the agent repairs that
         self._new = frozenset(self.copy.snapshot.missing)  # files that git did not know, and this copy did not get
         self._was_there = False  # the project had the whole change when it was brought up to date
+        self._is_read, self._faults = False, ""  # a review has read the change, so the caller need not; what it found
+        self._verdict = ""  # what the review said, for the caller
         self._before: dict[str, tuple[bool, str]] = {}  # the check without the change, for each state of the project
 
     def _state(self, state: str, **facts: Any) -> None:
@@ -425,6 +434,8 @@ class Joiner:
             judged = self._pass_check() if self.command else None
             if isinstance(judged, Outcome):
                 return judged
+            if self.review and not self._verdict:
+                self._review(may_repair=judged is not False)
             self._state(READY)
             files = self.copy.collect()
             if not files:
@@ -442,6 +453,47 @@ class Joiner:
             if outcome:
                 return outcome
         return self._refuse("the project kept changing")
+
+    def _review(self, may_repair: bool) -> None:
+        """A fresh Claude compares the change with the task. The agent gets one try at the faults, and a try that the check
+        does not like is taken back.
+        ponytail: a change that is only brought up to date afterwards is checked again, and not reviewed again"""
+        files, faults = self.copy.collect(), None
+        if not files:
+            return
+        try:
+            self._state(REVIEWING)
+            faults = self.review(files, self.copy.patch)
+            if faults and may_repair and self._repair_faults(faults):
+                self._state(REVIEWING)
+                faults = self.review(self.copy.collect(), self.copy.patch)
+            self._is_read = True
+            self._verdict = LEFT.format(faults=faults) if faults else NO_FAULT
+        except (AdapterError, CatalogError, SettingsError) as exc:
+            self._verdict = f"The change was not reviewed to the end, because Claude gave no answer ({exc})"
+            if faults:
+                self._verdict += f". Before the last repair a review had found:\n{faults}"
+        self._faults = faults or ""
+        self.note(self._verdict)
+
+    def _repair_faults(self, faults: str) -> bool:
+        if self.left() < 2 * MIN_RETRY_SECONDS:
+            return False
+        tree, said = self.copy.freeze(), list(self._said)
+        try:
+            if not self._let_repair(f"a review reports:\n{faults}", "a review found faults"):
+                return False
+            if self.copy.collect():
+                self._state(CHECKING)
+                if self.command is None or self.copy.check(self.command, self.project, self.left())[0]:
+                    return True
+            why = "the check fails with it"
+        except (DelegateError, OSError) as exc:  # the change was good before it
+            why = str(exc)
+        self.copy.restore(tree)
+        self.copy.collect()
+        self._said = [*said, f"a repair after the review was taken back: {why}\n"]
+        return False
 
     def _follow(self, now: Snapshot) -> str | None:
         problem = self.copy.bring_up_to_date(now)
@@ -504,17 +556,21 @@ class Joiner:
         if is_same or self.repairs >= most or self.left() < MIN_RETRY_SECONDS:
             return False
         self._failure = output
+        return self._let_repair(f"the check `{self.command}` FAILS and ends with:\n{output[-SHOWN_CHARS:]}", "the check failed")
+
+    def _let_repair(self, why: str, short: str) -> bool:
+        self._is_read, self._verdict, self._faults = False, "", ""  # what was reviewed is changed now
         tree = self.copy.freeze()
         self._state(REPAIRING)
         try:
-            report = self.repair(f"the check `{self.command}` FAILS and ends with:\n{output[-SHOWN_CHARS:]}", self.repairs + 1, self.copy.collect())
+            report = self.repair(why, self.repairs + 1, self.copy.collect())
         except (AdapterError, GatewayError, SettingsError, CatalogError) as exc:
             self.copy.restore(tree)
             self.copy.collect()  # the patch too: it may hold what a model left that broke off
             warn_stderr(f"a repair broke off: {exc}")
             return False
         self.repairs += 1
-        self._said.append(f"repair {self.repairs}, because the check failed:\n{report}\n")
+        self._said.append(f"repair {self.repairs}, because {short}:\n{report}\n")
         return True
 
     def _now(self, files: Sequence[str]) -> Snapshot:
@@ -546,7 +602,7 @@ class Joiner:
                     self.copy.patch.write_bytes(patch)
                     self.journal.write(state=READY)
                     return None, str(exc)
-                self._said.append(f"applied to {_names(files)}\n{shown}\n")
+                self._said.append("\n".join(filter(None, (f"applied to {_names(files)}", shown, self._verdict))) + "\n")
                 self._changes.append(shown)
                 self._is_applied = True
                 self.note(f"applied to {_names(files)}")
@@ -589,10 +645,12 @@ class Joiner:
 
     def _outcome(self, is_good: bool, text: str, is_applied: bool) -> Outcome:
         return Outcome(is_good, "\n".join([*self._said, *self.copy.said(), text]), is_applied, tuple(self._changes),
-                       is_applied and not is_good and self._failed_before)
+                       is_applied and not is_good and self._failed_before, self._is_read)
 
     def _refuse(self, why: str) -> Outcome:
         where = f"\nThe change is in {shlex.quote(str(self.copy.patch))}" if self.copy.patch.is_file() else ""
+        if self._faults and where:
+            where += f"\nA review found in it:\n{self._faults}"
         if self._is_applied:
             return self._outcome(False, f"The change above IS in the files, and in the project {self._open or 'its check has not run'}\n"
                                         f"Its repair did not go in: {why}{where}", True)

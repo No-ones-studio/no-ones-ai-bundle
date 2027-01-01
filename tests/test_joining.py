@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 from notostack import delegate, joining
+from notostack.settings import save
 from test_delegate import DelegateSandbox
 
 POSIX_ONLY = unittest.skipIf(os.name == "nt", "a process is not asked about on Windows")
@@ -332,6 +333,7 @@ class JoinTests(JoiningSandbox):
 
         with mock.patch("notostack.joining.time.sleep", finish):
             (self.home / "delegate").mkdir()
+            save(self.home, {"handover-review": "off"})
             other.write()
             self.git("add", "a.txt")
             code, out, err = self.delegate("--apply", "write c.txt, which needs `b.txt`")

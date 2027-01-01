@@ -120,6 +120,10 @@ SETTINGS = (
             "agent-picks-model is on."),
     Setting("review-model", TOGETHER, CHOICE, "sonnet", "Claude model for that review",
             "", (("haiku", "the cheapest"), ("sonnet", "in between"), ("opus", "the strongest"))),
+    Setting("handover-review", TOGETHER, CHOICE, "haiku", "Claude model that compares a handed-over change with its task",
+            "For `notostack delegate --apply` started in Claude Code. A new, small session reads the change, so that the long one need "
+            "not. On a fault Hermes gets one try before the change goes into your files. Uses a little of your Claude plan.",
+            (("haiku", "the cheapest"), ("sonnet", "in between, and about ten times the cost"), ("opus", "the strongest"), (OFF, "no such review"))),
     Setting("sort-seconds", TOGETHER, NUMBER, 20, "Longest wait for the model that reads your message",
             "Without an answer by then, Claude goes on as usual, and no message is sorted for the next 5 minutes.",
             minimum=2, maximum=25, is_advanced=True),

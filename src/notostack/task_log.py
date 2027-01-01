@@ -21,7 +21,7 @@ PASSED, NOT_PASSED, NO_CHECK = "passed", "failed", "none"
 APPLIED, NOT_APPLIED, PATCH, REPORTED, FINISHED = "applied", "not applied", "patch", "reported", "finished"
 UNFINISHED, BROKEN, STOPPED = "not finished", "failed", "stopped"
 GOOD_ENDS = (APPLIED, PATCH, REPORTED, FINISHED)
-STEPS = ("working", "checking", "repairing", "waiting")
+STEPS = ("working", "checking", "repairing", "reviewing", "waiting")
 SLOWEST = 3
 
 

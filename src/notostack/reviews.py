@@ -33,10 +33,11 @@ from notostack.catalog import CatalogError, load_models
 from notostack.delegate import FAILURE_EXIT_CODE, RUNNING_ENV, _count, ask_claude
 from notostack.fileio import LockTimeout, atomic_write_text, file_lock
 from notostack.free_tier import current_project, project_root
+from notostack.handover import SESSION_ENV
 from notostack.ledger import warn_stderr
 from notostack.manifest import ManifestError, read_manifest
 from notostack.project import ProjectError, saved_check
-from notostack.settings import BY_TASK, SettingsError, read
+from notostack.settings import BY_TASK, OFF, SettingsError, read
 from notostack.shared_rules import COOPERATION_BLOCK_ID
 from notostack.work import CHECK_TIMEOUT_SECONDS, _lock_path, run_check
 
@@ -47,6 +48,8 @@ MAX_WAITING = 50
 MAX_TASK_CHARS = 20_000
 MAX_DIFF_CHARS = 60_000
 SHOWN_FILES = 40
+FAULT_LISTED = re.compile(r"^\W*\d+[.)]\s|\w\.\w+:\d", re.MULTILINE)  # a numbered point, or a file with a line
+HANDOVER_SECONDS, HANDOVER_RESERVE = 300, 120  # for one look at a handed-over change, and what is kept for putting it in
 MIN_SECONDS = 30  # with less time left, Claude does not begin
 
 REVIEW = """Another coding agent, with a simpler model, has done the task below in this directory. Review its work. Read the
@@ -67,6 +70,7 @@ what is wrong, and an input or a case that shows it.
 # The change
 
 {diff}"""
+ONLY_THE_CHANGE = "\n\n(For the review: a fault that was there before the change, and that the task does not name, is none of this change.)"
 REPAIR = """Another coding agent, with a simpler model, has done the task below in this directory, and faults are left. Repair
 them in the files, with your file editing tool. Change nothing else, do not commit, and leave no notes behind. You have
 no shell. End with a list of at most 10 lines: what you changed.
@@ -122,6 +126,7 @@ class Change:
     task: str
     files: tuple[str, ...]
     commit: str | None = None
+    patch: str | None = None  # the change itself, when it is known already
 
 
 @dataclass(frozen=True)
@@ -176,22 +181,26 @@ def _names(files: Sequence[str]) -> str:
     return "\n".join([*(f"- {name}" for name in files[:SHOWN_FILES]), *more])
 
 
+def _cut(text: str) -> str:
+    return text if len(text) <= MAX_DIFF_CHARS else text[:MAX_DIFF_CHARS] + "\n[cut here: read the files]"
+
+
 def _diff(change: Change) -> str:
+    if change.patch is not None:
+        return f"```diff\n{_cut(change.patch)}\n```"
     base = change.commit or _head(change.root)
     text = _git(change.root, "diff", "--no-ext-diff", "--no-textconv", base, "--", *change.files) if base else None
     known = set((_git(change.root, "ls-files", "-z", "--", *change.files) or "").split("\0"))
     new = [name for name in change.files if name not in known and (change.root / name).exists()]
-    if text and len(text) > MAX_DIFF_CHARS:
-        text = text[:MAX_DIFF_CHARS] + "\n[cut here: read the files]"
-    parts = [f"```diff\n{text}\n```"] if text else []
+    parts = [f"```diff\n{_cut(text)}\n```"] if text else []
     return "\n\n".join([*parts, *(["New files, read them: " + ", ".join(new[:SHOWN_FILES])] if new else [])]) or "Read the files."
 
 
-def _ask(home: Path, change: Change, prompt: str, *, write: bool, tools: Tools) -> str:
+def _ask(home: Path, change: Change, prompt: str, *, write: bool, tools: Tools, model: str | None = None) -> str:
     if tools.left() < MIN_SECONDS:
         raise AdapterError("no time was left before Hermes ends")
     settings = read(home)
-    model, name = settings["review-model"], f"{int(tools.clock())}-review-{os.getpid()}"
+    model, name = model or settings["review-model"], f"{int(tools.clock())}-review-{os.getpid()}"
     log = RunLog(home, name, Agent(f"{HANDOVER}:{name}", CLAUDE_CODE, HANDOVER, folder=str(change.root), model=model), tools.clock)
     log.note(PROMPT, ("Repair: " if write else "Review: ") + change.task)
 
@@ -214,12 +223,30 @@ def _ask(home: Path, change: Change, prompt: str, *, write: bool, tools: Tools) 
     return answer.text.strip()
 
 
-def ask_review(home: Path, change: Change, tools: Tools) -> str | None:
+def ask_review(home: Path, change: Change, tools: Tools, model: str | None = None) -> str | None:
     """The faults that Claude found, None when there are none. Raises AdapterError when Claude gives no answer."""
-    said = _ask(home, change, REVIEW.format(task=change.task, files=_names(change.files), diff=_diff(change)), write=False, tools=tools)
+    said = _ask(home, change, REVIEW.format(task=change.task, files=_names(change.files), diff=_diff(change)), write=False, tools=tools, model=model)
     if not said:
         raise AdapterError("claude gave an empty answer")
-    return None if re.fullmatch(r"\W*OK\W*", said.splitlines()[0], re.IGNORECASE) else said
+    if not re.match(r"\W*(?:OK|no faults?)\b", said, re.IGNORECASE):
+        return said
+    if FAULT_LISTED.search(said):
+        raise AdapterError("claude's answer says OK and names faults too")
+    return None
+
+
+def for_handover(home: Path, root: Path, task: str, tools: Tools) -> Callable[[Sequence[str], Path], str | None] | None:
+    """The review of a change that Claude Code handed over, in the copy ``root``. None when there is to be none."""
+    model = read(home)["handover-review"]
+    if model == OFF or not os.environ.get(SESSION_ENV) or not shutil.which(AGENTS[CLAUDE_CODE].command):
+        return None
+
+    def ask(files: Sequence[str], patch: Path) -> str | None:
+        text = patch.read_text(encoding="utf-8", errors="replace")
+        limited = replace(tools, end=min(tools.end - HANDOVER_RESERVE, tools.clock() + HANDOVER_SECONDS))
+        return ask_review(home, Change(root, task + ONLY_THE_CHANGE, tuple(files), patch=text), limited, model)
+
+    return ask
 
 
 def read_waiting(home: Path) -> list[Waiting]:

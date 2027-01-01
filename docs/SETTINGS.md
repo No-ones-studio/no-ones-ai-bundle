@@ -43,6 +43,7 @@ The first view shows in 3D what Claude Code, Hermes and the tasks between them d
 | `delegate-subagents` | on | a handed-over Hermes may start subagents, on the models of `helpers` |
 | `sandbox` | off | Hermes and the project's check run in a sandbox when work is handed over (Linux, [more](AGENTS.md#what-an-agent-is-kept-from)) |
 | `claude-review`, `review-model` | on, `sonnet` | Claude reviews what Hermes built before Hermes ends, and with which model |
+| `handover-review` | `haiku` | a new, small Claude session compares a handed-over change with its task before it goes into your files, so the long session need not read it (`sonnet`, `opus`, `off`; [more](AGENTS.md#the-same-way-of-working-from-both-sides)) |
 | `compact-at` | 300000 | when Claude Code compacts a session (`autoCompactWindow`) |
 | `idle-minutes` | 50 | when an idle session writes its handoff note |
 | `handoff-at` | 0 (off) | also hand off at this many tokens |

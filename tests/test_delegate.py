@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from notostack import delegate as delegate_module
-from notostack import delegate
+from notostack import delegate, handover
 from notostack.adapters import AdapterError
 from notostack.agent_models import BLOCK_ID, HERMES_PLUGIN
 from notostack.catalog import Model
@@ -45,6 +45,7 @@ class DelegateSandbox(Sandbox):
         self.git("commit", "-qm", "first")
         self.calls, self.act, self.code, self.failed = [], lambda cwd: None, 0, False
         os.environ.pop(delegate.RUNNING_ENV, None)
+        os.environ.pop(handover.SESSION_ENV, None)  # the tests may run inside Claude Code
         for name, value in {
             "notostack.delegate._run": self.agent, "notostack.delegate._separate_hermes": lambda: None,
             "notostack.delegate.current_project": lambda: self.repo,
