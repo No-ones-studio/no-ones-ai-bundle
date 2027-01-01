@@ -32,7 +32,7 @@ from notostack.agent_models import HERMES_CHOICE, HERMES_PLUGIN, PROVIDER, gatew
 from notostack.agents import AGENTS, CLAUDE_CODE, HERMES
 from notostack.catalog import LOCAL_TIER, CatalogError, Model, is_small, load_models
 from notostack.claude_adapter import child_environment, parse_result
-from notostack.fileio import make_private_dir
+from notostack.fileio import atomic_write_text, make_private_dir
 from notostack.free_tier import current_project, is_allowed
 from notostack.gateway import GatewayError
 from notostack.gateway_key import PROJECT_ENV, SANDBOX_KEY_ENV, agent_key
@@ -50,6 +50,7 @@ DIRNAME = "delegate"
 RUNNING_ENV = "NOTOSTACK_DELEGATED"
 MAX_TASK_CHARS = 100_000  # Hermes takes the task as one argument, and Linux allows 128 KiB for one
 MAX_REPORT_CHARS = 12_000  # the report goes into the caller's context, which is what this should save
+BRIEF_CHARS = 1_200  # of a report that is saved in a file, when little in it needs a look
 CLAUDE_MODEL = "sonnet"
 PEERS = (CLAUDE_CODE, HERMES)
 READ_TOOLS = "Read,Grep,Glob"
@@ -1027,6 +1028,21 @@ def _write_down(
         tokens=worker.tokens or None if is_known else None, cost_usd=worker.cost_usd if is_priced else None)
 
 
+def cut(report: str) -> str:
+    report = report.strip()
+    return report if len(report) <= BRIEF_CHARS else f"{report[:BRIEF_CHARS].rstrip()} ..."
+
+
+def save_whole(home: Path, name: str, now: float, report: str, result: str) -> tuple[Path | None, str]:
+    """Keep the whole report and the change for whoever wants them, and say where. Without a path they are not saved."""
+    path = home / DIRNAME / f"{int(now)}-{name}.txt"
+    try:
+        atomic_write_text(path, f"{report}\n\n{result}\n")
+    except (OSError, UnicodeError) as exc:  # the change itself may be in
+        return None, f"The whole report could not be saved: {exc}"
+    return path, f"The whole report and the change: {path}"
+
+
 def _some(names: Sequence[str]) -> str:
     return ", ".join([*names[:MAX_MISSING_NAMES], *(["..."] if len(names) > MAX_MISSING_NAMES else [])])
 
@@ -1147,20 +1163,28 @@ def _run_task(args: argparse.Namespace, home: Path, clock: Callable[[], float]) 
             "report": text, "patch": str(report.patch) if report.patch else None, "files": report.files,
             "warning": NO_CHANGE if (args.write or args.apply) and not report.files else None, "could_run_commands": args.shell,
             **({"thrown_away": report.outside} if report.outside else {}),
-            **({"result": report.outcome.short if report.outcome else report.outside, "whole_result": report.outcome.text if report.outcome else "",
+            **({"result": report.outcome.brief if report.outcome else report.outside, "whole_result": report.outcome.text if report.outcome else "",
                 "applied": bool(report.outcome and report.outcome.is_applied),
+                "is_clean": bool(report.outcome and report.outcome.is_clean),
                 "failed_before": bool(report.outcome and report.outcome.failed_before)} if args.apply else {}),
         }, ensure_ascii=False))
         return 0 if report.outcome is None or report.outcome.is_good else FAILURE_EXIT_CODE
-    print(text if args.shell or args.to != HERMES else f"{UNCHECKED}\n\n{text}")
-    is_good = True
-    if report.outcome:
+    is_good, is_saved = True, False
+    if report.outcome and report.outcome.is_clean:
+        is_saved, where = save_whole(home, f"{os.getpid()}-report", clock(), text, report.outcome.text)
+        if is_saved:
+            print(f"{cut(text)}\n\n{report.outcome.brief}\n{where}", flush=True)
+        else:
+            warn_stderr(where)
+    if not is_saved:
+        print(text if args.shell or args.to != HERMES else f"{UNCHECKED}\n\n{text}")
+    if report.outcome and not is_saved:
         is_good = report.outcome.is_good
         print(f"\n{report.outcome.short if report.outcome.is_read else report.outcome.text}", flush=True)
-    elif report.patch:
+    elif report.patch and not report.outcome:
         print(f"\nchanged {len(report.files)} files: {', '.join(report.files[:20])}\nnot applied. Read it, then from the "
               f"repository's top directory: git apply {shlex.quote(str(report.patch))}")
-    elif args.write or args.apply:
+    elif (args.write or args.apply) and not report.outcome:
         print(f"\n{NO_CHANGE}")
     if report.outside and not report.outcome:
         print(report.outside)

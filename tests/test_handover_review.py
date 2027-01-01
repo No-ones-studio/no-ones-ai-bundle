@@ -53,6 +53,12 @@ class HandoverReviewTests(JoiningSandbox):
         self.assertEqual((code, text, self.project_had, len(self.reviews)), (0, "right", [None, None], 2), out + err)
         self.assertIn("new.txt:1 is wrong", self.calls[1][0][-1])
         self.assertIn("found no fault", out)
+        self.assertNotIn("repair 1", out)
+        self.assertNotIn("check its claims yourself", out)
+        [path] = (self.home / "delegate").glob("*-report.txt")
+        self.assertIn(str(path), out)
+        self.assertIn("repair 1", path.read_text())
+        self.assertIn("+right", path.read_text())
 
     def test_faults_that_are_left_are_named(self):
         code, text, out, err = self.hand_over("wrong", "worse", verdicts=["first", "second fault"])
@@ -97,6 +103,9 @@ class HandoverReviewTests(JoiningSandbox):
         self.assertIn("+right words", said["whole_result"])
         self.assertNotIn("+right words", said["result"])
         self.assertIn("found no fault", said["result"])
+        self.assertTrue(said["is_clean"])
+        (self.repo / "new.txt").unlink()
+        self.assertFalse(json.loads(self.hand_over("a", "b", verdicts=["x", "y"], args=("--json",))[2])["is_clean"])
 
     def test_faults_are_named_when_the_change_does_not_go_in(self):
         with mock.patch("notostack.joining.Joiner._apply_if_unmoved", lambda *_: (None, "it does not fit")):

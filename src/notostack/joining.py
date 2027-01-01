@@ -373,6 +373,8 @@ class Outcome:
     changes: tuple[str, ...] = ()  # the changes as printed in ``text``
     failed_before: bool = False  # it is applied, and the project's check fails as it did without it
     is_read: bool = False  # a review has read the change
+    is_clean: bool = False  # and found no fault in it
+    repairs: tuple[str, ...] = ()  # the reports of the repairs, as printed in ``text``
 
     @property
     def short(self) -> str:
@@ -380,6 +382,14 @@ class Outcome:
         text = self.text
         for change in self.changes:
             text = text.replace(f"\n{change}", "")
+        return text
+
+    @property
+    def brief(self) -> str:
+        """Without the reports of the repairs too, when a review found nothing that is left to look at."""
+        text = self.short
+        for repair in self.repairs if self.is_clean else ():
+            text = text.replace(f"{repair}\n", "")
         return text
 
 
@@ -402,6 +412,7 @@ class Joiner:
         self.repairs, self._failure, self._said = 0, "", []
         self._is_applied = self._failed_before = False
         self._changes: list[str] = []
+        self._reports: list[str] = []  # of the repairs
         self.checked: bool | None = None  # what the last check said
         self._open = ""  # how the check fails in the project, while the agent repairs that
         self._new = frozenset(self.copy.snapshot.missing)  # files that git did not know, and this copy did not get
@@ -570,7 +581,8 @@ class Joiner:
             warn_stderr(f"a repair broke off: {exc}")
             return False
         self.repairs += 1
-        self._said.append(f"repair {self.repairs}, because {short}:\n{report}\n")
+        self._reports.append(f"repair {self.repairs}, because {short}:\n{report}\n")
+        self._said.append(self._reports[-1])
         return True
 
     def _now(self, files: Sequence[str]) -> Snapshot:
@@ -645,7 +657,8 @@ class Joiner:
 
     def _outcome(self, is_good: bool, text: str, is_applied: bool) -> Outcome:
         return Outcome(is_good, "\n".join([*self._said, *self.copy.said(), text]), is_applied, tuple(self._changes),
-                       is_applied and not is_good and self._failed_before, self._is_read)
+                       is_applied and not is_good and self._failed_before, self._is_read,
+                       is_good and self._is_read and not self._faults, tuple(self._reports))
 
     def _refuse(self, why: str) -> Outcome:
         where = f"\nThe change is in {shlex.quote(str(self.copy.patch))}" if self.copy.patch.is_file() else ""

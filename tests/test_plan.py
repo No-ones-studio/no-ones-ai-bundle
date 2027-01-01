@@ -26,7 +26,8 @@ if "BREAK" in task:
     print(json.dumps({"error": "no model answered"}))
     sys.exit(1)
 print(json.dumps({"report": "r" * 5000, "files": ["x"], "result": "applied to 1 files: x", "whole_result": "THE CHANGE", "applied": True,
-                  "failed_before": "OLD FAULT" in task}))
+                  "failed_before": "OLD FAULT" in task, "is_clean": "CLEAN" in task,
+                  **({"thrown_away": "it also changed z.py"} if "OUTSIDE" in task else {})}))
 sys.exit("FAIL" in task or "OLD FAULT" in task)
 """
 
@@ -61,6 +62,7 @@ class CheckTests(PlanSandbox):
         self.assertIn("c names src/b.py, which b makes: if it uses that file, it must need b", out)
         code, out, err = self.plan("check", part("a", ["src/a.py", "tests"]), part("b", ["src/b.py"]), part("c", ["src/a.py"], ["a", "b"], "use src/b.py"))
         self.assertEqual((code, out), (0, "The plan can start: 3 parts.\n"), err)
+        self.assertEqual(self.plan("check", part("text_csv", ["a.py"]))[0], 0)
 
     def test_bad_plans_are_refused_with_the_reason(self):
         a, b = part("a", ["a.py"]), part("b", ["b.py"])
@@ -139,6 +141,29 @@ class RunTests(PlanSandbox):
         self.assertIn("THE CHANGE", path.read_text())
         self.assertIn(str(path), out)
 
+    def test_a_part_that_a_review_passed_takes_one_line(self):
+        code, out, err = self.plan("run", part("a", ["a.py"], goal="CLEAN"), part("b", ["b.py"], goal="CLEAN"), part("c", ["c.py"]))
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("found no fault", out)
+        [path] = (self.home / "delegate").glob("*-a.txt")
+        self.assertIn(f"- a: x ({path.name})", out)
+        self.assertIn("rrr", path.read_text())
+        self.assertNotIn("## a", out)
+        self.assertIn("## c: done", out)
+        self.assertEqual(out.count("rrr" * 100), 4)  # only c's report, and that is cut
+
+    def test_a_reviewed_part_whose_check_fails_or_that_went_outside_is_shown_in_full(self):
+        self.assertIn("## a: done", self.plan("run", part("a", ["a.py"], goal="CLEAN OUTSIDE"))[1])
+        out = self.plan("run", part("a", ["a.py"], goal="CLEAN FAIL"))[1]
+        self.assertIn("## a: NOT done", out)
+        self.assertNotIn("found no fault", out)
+
+    def test_a_reviewed_part_whose_report_could_not_be_saved_is_shown(self):
+        with mock.patch("notostack.delegate.atomic_write_text", side_effect=OSError("disk full")):
+            out = self.plan("run", part("a", ["a.py"], goal="CLEAN"))[1]
+        self.assertIn("could not be saved: disk full", out)
+        self.assertIn("rrr", out)
+
     def test_what_needs_a_failed_part_does_not_start_and_the_rest_goes_on(self):
         for word, why in (("BREAK", "no model answered"), ("FAIL", "applied to 1 files")):
             with self.subTest(word):
@@ -160,7 +185,7 @@ class RunTests(PlanSandbox):
         code, out, _ = self.plan("run", part("a", ["a.py"], goal="half \ud83d"), part("b", ["b.py"]))
         self.assertEqual((code, (self.times / "b.ended").exists()), (1, True))
         self.assertIn("## a: NOT done\n\nit failed: ", out)
-        with mock.patch("notostack.plan.atomic_write_text", side_effect=OSError("disk full")):
+        with mock.patch("notostack.delegate.atomic_write_text", side_effect=OSError("disk full")):
             code, out, _ = self.plan("run", part("a", ["a.py"]))
         self.assertEqual(code, 0)
         self.assertIn("could not be saved: disk full", out)

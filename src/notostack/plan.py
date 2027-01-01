@@ -23,8 +23,7 @@ from typing import Any
 
 from notostack import handover, private
 from notostack.agents import HERMES
-from notostack.delegate import DIRNAME, MAX_TASK_CHARS, PART, RUNNING_ENV, DelegateError, Stopped, _git, _stop, _stop_signals
-from notostack.fileio import atomic_write_text
+from notostack.delegate import DIRNAME, MAX_TASK_CHARS, PART, RUNNING_ENV, DelegateError, Stopped, _git, _some, _stop, _stop_signals, cut, save_whole
 from notostack.joining import covers
 from notostack.ledger import warn_stderr
 from notostack.settings import SettingsError, read
@@ -32,15 +31,16 @@ from notostack.settings import SettingsError, read
 FAILURE_EXIT_CODE, USAGE_EXIT_CODE = 1, 2
 MAX_PARTS = 12  # more is a plan that nobody reads
 AT_ONCE = 5
-SHOWN_CHARS = 1_200  # of each part's report; the rest is in a file
 START = "from notostack.cli import main; raise SystemExit(main())"
-NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,30}")
+NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,30}")
 PATH = re.compile(r"(?<![\w/.:@-])(?:[\w.-]+/)+[\w-]+(?:\.\w+)+")
 FIELDS = {"name": str, "goal": str, "files": list, "done": str, "needs": list}
 OPTIONAL = ("needs",)
 FORM = '{"parts": [{"name": "stock", "goal": "...", "files": ["depot/stock.py"], "needs": [], "done": "..."}]}'
 REFUSED = ("The plan is refused, and nothing has started. Correct these points and give it once more. If it is refused again, show the "
            "user what is left and ask.")
+CLEAN = ("A fresh Claude has compared each of these parts with its task and found no fault, and the project's check, where one is saved, "
+         "succeeds. So do not read their changes, the task's description or the files again. Their whole reports are in {folder}:")
 TASK = """{goal}
 
 It is done when: {done}
@@ -70,6 +70,7 @@ class Result:
     seconds: float = 0.0
     files: tuple[str, ...] = ()  # what it changed, as whole paths
     failed_before: bool = False  # its change is in, and the project's check fails as it did without it
+    line: str = ""  # all there is to say about a part that a review passed
 
     @property
     def is_in(self) -> bool:
@@ -159,7 +160,7 @@ def _named(goal: str, owned: Sequence[str]) -> list[str]:
 
 
 def _faults(part: Part, names: Collection[str]) -> list[str]:
-    found = [] if NAME.fullmatch(part.name) else ["the name may have small letters, digits and `-`, up to 31"]
+    found = [] if NAME.fullmatch(part.name) else ["the name may have small letters, digits, `-` and `_`, up to 31"]
     found += [f"{name!r} is empty" for name in ("goal", "files", "done") if not getattr(part, name)]
     if len(_task(part)) > MAX_TASK_CHARS:
         found.append(f"the goal is longer than {MAX_TASK_CHARS} characters; name files instead")
@@ -264,18 +265,11 @@ class Runner:
             said = {}
         if "report" not in said:
             return Result(part, False, f"it failed: {said.get('error') or err.strip()[-600:] or f'exit {code}'}", seconds)
-        path = self.home / DIRNAME / f"{int(begun)}-{part.name}.txt"
-        try:
-            atomic_write_text(path, f"{said['report']}\n\n{said['whole_result']}\n")
-            where = f"The whole report and the change: {path}"
-        except (OSError, UnicodeError) as exc:  # the change itself may be in
-            where = f"The whole report could not be saved: {exc}"
-        report = said["report"].strip()
-        if len(report) > SHOWN_CHARS:
-            report = f"{report[:SHOWN_CHARS].rstrip()} ..."
-        result = said["result"] or "nothing was changed"
-        return Result(part, code == 0 and bool(said["files"]), f"{result}\n\nIts report:\n{report}\n\n{where}", seconds,
-                      tuple(str(self.root / name) for name in said["files"]), said["failed_before"])
+        path, where = save_whole(self.home, part.name, begun, said["report"], said["whole_result"])
+        is_good, result = code == 0 and bool(said["files"]), said["result"] or "nothing was changed"
+        line = f"- {part.name}: {_some(said['files'])} ({path.name})" if is_good and said["is_clean"] and path and not said.get("thrown_away") else ""
+        return Result(part, is_good, f"{result}\n\nIts report:\n{cut(said['report'])}\n\n{where}", seconds,
+                      tuple(str(self.root / name) for name in said["files"]), said["failed_before"], line)
 
     def _start(self, part: Part) -> tuple[int, str, str]:
         earlier = [self.results[one.name] for one in self.parts if one.name in self.before[part.name]]
@@ -356,6 +350,11 @@ def _run_all(home: Path, project: Path, parts: Sequence[Part], timeout: float | 
             handover.ended(home, session, PART, clock())
     good = sum(result.is_good for result in results)
     print(f"{good} of {len(results)} parts are done.")
+    passed = [result.line for result in results if result.line]
+    if passed:
+        print("\n".join([CLEAN.format(folder=home / DIRNAME), *passed]))
     for result in results:
+        if result.line:
+            continue
         print(f"\n## {result.part.name}: {result.state}\n\n{result.text}")
     return 0 if good == len(results) else FAILURE_EXIT_CODE
