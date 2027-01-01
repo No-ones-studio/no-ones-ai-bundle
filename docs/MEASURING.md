@@ -85,5 +85,10 @@ The decisions to look at are: does a message go to Hermes, is it split and into 
 | Find and fix in one message, `main` | 3 | 0.052 to 0.120 after the first answer | | 1, 1 and 3 handovers | 6 of 6 faults each time |
 | The same, with the change printed | 3 | 0.049 to 0.063 after the first answer | | 1 handover each | 6 of 6 faults each time |
 | Large, as a plan of five parts | 1 | no session, so none | 6 min 56 s | 5 tasks, no repairs, no check saved | 9 of 9 checks; 1 of 33 of the project's tests fails |
+| Small, `main` and new | 3 each | 0.101 and 0.102 | 12 s and 11 s | no handover | 1 of 1 check each time |
+| Find, then fix, `main` and new | 3 each | 0.221 and 0.193 | 276 s both | 2 handovers, once 4 with `main` | 6 of 6 faults each time |
+| Large, `main` and new | 3 each | 0.187 and 0.193 | 557 s and 542 s | 1 handover, once 2 with `main`; once a plan and once not applied with new | 9 of 9 checks each time |
 
-So there is no measurement yet of the small task alone, of the large one as a plan inside a Claude Code session, or of anything after parts 3 to 8 of the [hardening plan](HARDENING.md) went in.
+The last three rows are from 2027-01-01 and give averages. "New" holds parts 1, 2, 3, 4, 6 and 8 of the [hardening plan](HARDENING.md). [Each session, and what it means](CONTEXT_COST.md#before-and-after-the-hardening-so-far-18-sessions).
+
+Not measured yet: `pace` and the sandbox in such sessions, and other projects than the hand test's.

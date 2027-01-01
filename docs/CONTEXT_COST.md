@@ -51,6 +51,26 @@ What the sessions did: in all three with the printed change Claude read the desc
 
 `notostack report --session` shows these numbers for any session ([Measuring](MEASURING.md)).
 
+### Before and after the hardening so far: 18 sessions
+
+2027-01-01, on Linux: three of the [fixed tasks](MEASURING.md#the-fixed-tasks) (find and fix are two messages of one session), three times each with `main` (b023213) and with the version that holds parts 1, 2, 3, 4, 6 and 8 of the [hardening plan](HARDENING.md). Unattended sessions (`claude -p`, Claude Sonnet 5.6, automatic permissions), old and new side by side, each in a fresh copy of the hand test's project.
+
+| Claude's cost at list price, USD | `main` | New | Mean, `main` to new |
+|---|---|---|---|
+| Small, whole session | 0.103, 0.100, 0.101 | 0.102, 0.102, 0.102 | no difference |
+| Find and fix, whole session | 0.245, 0.215, 0.204 | 0.201, 0.181, 0.198 | 0.221 to 0.193, 13% less |
+| Find and fix, without writing the start | 0.162, 0.132, 0.121 | 0.116, 0.097, 0.113 | 0.138 to 0.109, 21% less |
+| Large, whole session | 0.215, 0.178, 0.169 | 0.225, 0.183, 0.171 | 0.187 to 0.193, no saving |
+| Large, without writing the start | 0.132, 0.095, 0.086 | 0.140, 0.099, 0.087 | 0.104 to 0.109, no saving |
+
+Every session passed all its hidden checks and the project's tests, and nobody had to step in. No saving in time shows: find and fix took 276 seconds on average with both, the large task 557 with `main` and 542 with the new version, from 294 to 940.
+
+- **Find and fix is a little cheaper.** Every new session cost less than every old one, but three against three is few, and the lead is small. After the fix came in, the new sessions read the printed result and stopped. The old ones read the change as well and tried the new tests on the old code. Nothing was lost by leaving that out: tried afterwards, the tests of all six sessions find all 6 faults in the old code.
+- **The large task is not cheaper.** In all six sessions Claude read the description and the new code again after the handover, and in five it changed something itself. One of the three new sessions split the work into parts (`notostack plan run`) without being told to.
+- **The start of a session still costs much**: writing it once is about two fifths of the cost of the longer sessions and four fifths of the small one. The new version's is 271 to 454 tokens longer.
+
+So the next things to try stay a smaller start, and a review of large changes that does not read everything in the long conversation.
+
 ## What the logs showed
 
 43 transcript files, 11 active days between 2026-11-13 and 2026-12-23.
