@@ -110,9 +110,29 @@ The first session with short results, in brackets, **did not finish**. The free 
 
 - **The two pairs that finished cost 39% less**, 0.136 against 0.222 USD on average, with the reviews counted. Both are cheaper than every session before. Two pairs are few.
 - **Claude read much less.** One session read nothing after the printed result. The other looked at the description and one module, for the one point that the review had left open. All three sessions before read the new code.
-- **The split case is still not measured.** Both finished sessions gave the task to Hermes in one piece, and the only plan was the one that was cut off. So the one line for each part has not been seen at work in a whole session.
+- **The split case is still not measured.** Both finished sessions gave the task to Hermes in one piece, and the only plan was the one that was cut off. So the one line for each part has not been seen at work in a whole session. (Measured later the same day: [next section](#a-split-task-with-short-results-six-sessions).)
 - **The finished code is as good where it was compared:** in all five finished sessions the text report works without rows, puts numbers on the right, and adds up the tax of each order. Claude had repaired such faults by hand in two of the sessions before.
 - **Something is lost, as in the last measurement.** One of the three sessions before told the user about older faults outside the task, in `depot/discounts.py`, `depot/stock.py` and `depot/money.py`. Neither finished session with short results did.
+
+### A split task with short results: six sessions
+
+2027-01-01, on Linux: the case that the last measurement left open. The same large task, three pairs, but the message also asks to hand it over "as one plan of several parts, with notostack plan run". "Before" is the same version as above. "Short results" is the build with the fixed report form as well. All six sessions finished.
+
+| Large task as a plan, one value per session | Before | Review and short results | Mean |
+|---|---|---|---|
+| Parts in the plan | 9, 7, 7 | 7, 7, 9 | |
+| Printed result that Claude read, characters | 15,889; 13,402; 11,523 | 6,310; 2,239; 1,524 | 13,605 to 3,358, 75% less |
+| Cost of the long session, USD | 0.236, 0.188, 0.170 | 0.168, 0.158, 0.153 | 0.198 to 0.160, 19% less |
+| Cost of the reviews, USD (from their tokens) | none | 0.032, 0.031, 0.037 | 0.033 |
+| **Both together, USD** | 0.236, 0.188, 0.170 | 0.200, 0.189, 0.190 | **0.198 to 0.193, no clear saving** |
+| Time, seconds | 677, 769, 869 | 858, 567, 591 | 772 to 672 |
+| Hidden checks passed | 9, 9, 9 of 9 | 9, 9, 9 of 9 | |
+
+- **The printed result is fixed.** Before the short results, plans with a review printed 18,000 and 26,000 characters. Where the review passed all nine parts, it was 1,524.
+- **The reviews cost about what the shorter reading saves.** There were 9, 8 and 11 of them, one for each part and one more after each repair. In one pair of three the sum was lower. The dearest session before also lost a turn, because its plan was refused for a `_` in a part's name, which the new build allows. Without that pair nothing is saved.
+- **So the 39% above belongs to a handover in one piece**, as far as two pairs can show. A plan is not cheaper for Claude with the review.
+- **One review was thrown away for a good remark.** It said OK and added a note on an older fault outside the change, in `depot/discounts.py`. Because the note names a file and a line, the answer counted as unclear. Claude read that part itself, and nobody told the user about the older fault. One session before found the same fault and repaired it.
+- **One difference passed the review and the hidden checks:** in the second session with short results, the report by country takes the tax of each country's sum, and the other five add up the tax of each order. That can differ by a cent. The description does not say which is right.
 
 ### A fixed form for reports: twelve runs on a free model
 
