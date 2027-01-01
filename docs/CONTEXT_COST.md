@@ -93,6 +93,59 @@ Every session passed its 9 hidden checks and the project's tests. In both groups
 
 The next thing to try is a short result for plans: one line for each part that was reviewed without a fault, and the report only where something is left.
 
+### A review with short results: six sessions
+
+2027-01-01, on Linux: the large task again, three pairs, run as above. "Before" is the same version as there, without the review. "Short results" has the review with its corrections, prints one line for each part of a plan that its review passed, and cuts the report of a single handover that left nothing open.
+
+| Large task, one value per session | Before | Review and short results |
+|---|---|---|
+| Cost of the long session, USD | 0.251, 0.241, 0.202 | (0.156), 0.112, 0.137 |
+| Cost of the reviews, USD | none | (0.010), 0.007, 0.016 |
+| **Both together, USD** | 0.251, 0.241, 0.202 | **(0.166), 0.119, 0.153** |
+| Time, seconds | 1398, 1344, 719 | (1553), 746, 1323 |
+| Printed results that Claude read, characters | 13,018; 17,156; 12,055 | (cut off); 3,512; 9,207 |
+| Hidden checks passed | 9, 9, 9 of 9 | (3), 9, 9 of 9 |
+
+The first session with short results, in brackets, **did not finish**. The free model worked until the limit of 25 minutes and left almost nothing. Claude then split the task into a plan, as it should, and the trial's own limit of 40 minutes ended the session while that plan was at work. Its numbers are no result.
+
+- **The two pairs that finished cost 39% less**, 0.136 against 0.222 USD on average, with the reviews counted. Both are cheaper than every session before. Two pairs are few.
+- **Claude read much less.** One session read nothing after the printed result. The other looked at the description and one module, for the one point that the review had left open. All three sessions before read the new code.
+- **The split case is still not measured.** Both finished sessions gave the task to Hermes in one piece, and the only plan was the one that was cut off. So the one line for each part has not been seen at work in a whole session.
+- **The finished code is as good where it was compared:** in all five finished sessions the text report works without rows, puts numbers on the right, and adds up the tax of each order. Claude had repaired such faults by hand in two of the sessions before.
+- **Something is lost, as in the last measurement.** One of the three sessions before told the user about older faults outside the task, in `depot/discounts.py`, `depot/stock.py` and `depot/money.py`. Neither finished session with short results did.
+
+### A fixed form for reports: twelve runs on a free model
+
+2027-01-01: three tasks of the hand test, twice with the old wording and twice with the fixed form, all on Nemotron 3.5 Super through the gateway. None of it used the Claude plan.
+
+| Length of the report, characters | Old wording | Fixed form | Mean |
+|---|---|---|---|
+| Find the faults (reading only) | 2096, 1651 | 1225, 890 | 1874 to 1058, 44% less |
+| One small function with a test | 778, 730 | 342, 252 | 754 to 297, 61% less |
+| A new module with its tests | 1273, 1145 | 375, 389 | 1209 to 382, 68% less |
+
+- **No finding was lost.** All four reading reports name all 6 planted faults, with file and line. One report in the fixed form has a detail wrong: it says that 50 pieces get 0% discount, and the code gives 5%.
+- **The model keeps to the form**, without exception in the four writing runs. In the reading runs one report still began with a sentence of its own.
+- **One thing drops out:** all four old writing reports said that no test was run, and only one of the four new ones does. `delegate --apply` runs the check itself, so nothing is lost there. With `--write` alone, nobody has run a test, and the report may not say so.
+- These are lengths, not costs: a report is a small part of what a session reads.
+
+### A note from the last session: six sessions
+
+2027-01-01, on Linux: three pairs of a session that goes on with an earlier one. Its message says that the last session compared the code with its description and listed the differences, and asks to fix every one and to add tests. The list itself is not in the message. "With note" has the two hooks of `vault.py`, and a note made from the real answer of an earlier session. Everything else is the same.
+
+| One value per session | Without | With note | Mean |
+|---|---|---|---|
+| Claude's cost at list price, USD | 0.161, 0.215, 0.193 | 0.150, 0.138, 0.139 | **0.190 to 0.142, 25% less** |
+| Without writing the start, USD | 0.078, 0.133, 0.110 | 0.067, 0.055, 0.056 | 0.107 to 0.059, 45% less |
+| Requests | 4, 6, 7 | 4, 4, 4 | |
+| Time, seconds | 29, 58, 64 | 37, 28, 60 | 50 to 42 |
+
+Every session fixed all 6 faults, and the tests passed.
+
+- **What the note saves is the search.** All three sessions without it looked for the list, two of them also in Claude Code's own files, did not find it, and compared everything again. All three with it read the note, and then the description, the tests and only the six modules that the note names.
+- **The test suits the note.** The message asks for something that only the earlier session knew, and the earlier conversation was not on the computer. In daily use its file is there, and Claude may find the list in it at some cost. So 25% is the good case.
+- **Where no session goes on with an earlier one, it costs a little:** the start was 185 to 248 tokens longer with one note in the list, and grows with up to ten lines.
+
 ## What the logs showed
 
 43 transcript files, 11 active days between 2026-11-13 and 2026-12-23.

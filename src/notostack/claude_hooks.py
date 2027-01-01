@@ -14,7 +14,8 @@ from typing import Any
 
 from notostack import handover
 from notostack.hook_handler import (
-    EVENT, HANDOVER_MODULE, HOME_FLAG, MODULE, PROMPT_EVENT, SORTING_MODULE, SORTING_TIMEOUT_SECONDS, matcher,
+    EVENT, HANDOVER_MODULE, HOME_FLAG, MODULE, PROMPT_EVENT, SORTING_MODULE, SORTING_TIMEOUT_SECONDS, VAULT_EVENTS,
+    VAULT_MODULE, matcher,
 )
 from notostack.jsonkey import JsonKeyError, parse_object, serialize_like
 from notostack.manifest import HOOK_CREATED, HookEntry, Manifest, hook_module, update_manifest
@@ -33,6 +34,7 @@ HOOKS = {
     MODULE: (EVENT, matcher(), HOOK_TIMEOUT_SECONDS),
     SORTING_MODULE: (PROMPT_EVENT, None, SORTING_TIMEOUT_SECONDS),
     HANDOVER_MODULE: (EVENT, "|".join((*handover.EDITS, *handover.SHELLS, *handover.AGENTS)), HOOK_TIMEOUT_SECONDS),
+    VAULT_MODULE: (VAULT_EVENTS[0], None, HOOK_TIMEOUT_SECONDS),  # and the other event, which `install` is told
 }
 
 
@@ -64,9 +66,9 @@ def hook_group(home: Path, python: str = sys.executable, module: str = MODULE) -
     }
 
 
-def recorded(manifest: Manifest, settings: Path, module: str) -> HookEntry | None:
+def recorded(manifest: Manifest, settings: Path, module: str, event: str) -> HookEntry | None:
     """The group of this hook that an earlier install added to the file."""
-    return next((h for h in manifest.hooks if h.path == str(settings) and hook_module(h.group) == module), None)
+    return next((h for h in manifest.hooks if (h.path, h.event, hook_module(h.group)) == (str(settings), event, module)), None)
 
 
 def _event_groups(data: dict[str, Any], event: str) -> list[Any] | None:
@@ -161,16 +163,18 @@ def _uninstall_hook(entry: HookEntry) -> bool:
     return found
 
 
-def install(home: Path, claude: Path | None = None, python: str = sys.executable, module: str = MODULE) -> None:
+def install(
+    home: Path, claude: Path | None = None, python: str = sys.executable, module: str = MODULE, event: str | None = None,
+) -> None:
     """Add (or refresh) the group of one hook in <claude>/settings.json. The CLAUDE.md block is shared_rules'."""
     claude = claude_dir() if claude is None else claude
     if not claude.is_dir():
         raise HooksError(missing_claude_message(claude))
     settings = claude / SETTINGS_FILENAME
-    group, event = hook_group(home, python, module), HOOKS[module][0]
+    group, event = hook_group(home, python, module), event or HOOKS[module][0]
 
     def change(manifest: Manifest) -> Manifest:
-        old = recorded(manifest, settings, module)
+        old = recorded(manifest, settings, module, event)
         hook = _install_hook(settings, group, old, event)
         # In its old place: uninstall goes backwards, so that the one that created the file is removed last.
         kept = tuple(hook if h is old else h for h in manifest.hooks)

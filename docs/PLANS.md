@@ -75,7 +75,7 @@ Any chat app should be able to use the gateway, its models and its limits. [Odys
 
 With several agents, each one learns things that the others do not know. They get one shared [Obsidian](https://obsidian.md) vault. It is a folder of Markdown files, so the agents need no running app. It is decided for all agents, and comes after hardening; the date is open.
 
-- [ ] The installer sets up the vault for every agent.
+- [ ] The installer sets up the vault for every agent. Since 2027-01-01 it does for Claude Code, with short notes from each session in `<home>/vault`.
 - [ ] An index that is short enough to read each time. An agent opens only the notes that it needs.
 - [ ] Each note says who wrote it, when, and whether the user confirmed it.
 - [ ] One change at a time, with a history that can be undone.

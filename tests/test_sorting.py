@@ -178,7 +178,7 @@ class SortingTests(SortingSandbox):
 
 class InstallTests(Sandbox):
     @POSIX_ONLY
-    def test_both_hooks_go_in_and_out_of_the_settings(self):
+    def test_all_hooks_go_in_and_out_of_the_settings(self):
         settings = self.claude / "settings.json"
         (self.root / ".hermes").mkdir()
         (self.root / ".hermes" / "SOUL.md").write_text("Hermes\n")
@@ -190,7 +190,7 @@ class InstallTests(Sandbox):
                         code, out, err = self.run_cli("install", "--yes", "--only", item)
                         self.assertEqual(code, 0, out + err)
                     hooks = json.loads(settings.read_text(encoding="utf-8"))["hooks"]
-                    self.assertEqual({name: len(groups) for name, groups in hooks.items()}, {"PreToolUse": 2, "UserPromptSubmit": 1})
+                    self.assertEqual({name: len(groups) for name, groups in hooks.items()}, {"PreToolUse": 2, "UserPromptSubmit": 1, "SessionStart": 1, "Stop": 1})
                     self.assertTrue(any({"Edit", "Bash", "Agent"} <= set(group["matcher"].split("|")) for group in hooks["PreToolUse"]))
                     group = hooks["UserPromptSubmit"][0]
                     self.assertEqual((group["hooks"][0]["args"][:3], "matcher" in group), (["-I", "-m", "notostack.sorting"], False))

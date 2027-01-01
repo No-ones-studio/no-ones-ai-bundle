@@ -19,12 +19,13 @@ from notostack.claude_adapter import STARTED_ENV
 from notostack.delegate import RUNNING_ENV
 from notostack.fileio import atomic_write_text, file_lock, make_private_dir
 from notostack.free_tier import project_root
-from notostack.hook_handler import HOME_FLAG
+from notostack.hook_handler import HOME_FLAG, VAULT_EVENTS as EVENTS
 from notostack.paths import notostack_home
 from notostack.private import redact
 from notostack.project import read_projects
+from notostack.settings import read
 
-START_EVENT, STOP_EVENT = "SessionStart", "Stop"
+START_EVENT, STOP_EVENT = EVENTS
 NEW_SESSIONS = ("startup", "clear")  # the others bring their own context along
 DIRNAME, INDEX, LOCK_FILENAME = "vault", "index.md", "vault.lock"
 MAX_LINES, MAX_CHARS, TITLE_CHARS = 12, 2_000, 90
@@ -107,7 +108,7 @@ def respond(payload: Any, home: Path, now: float) -> dict[str, Any] | None:
     if not isinstance(cwd, str) or not isinstance(session, str) or not re.fullmatch(r"[\w-]{8,100}", session):
         return None
     root = project_root(Path(cwd))
-    if str(root) not in read_projects(home):
+    if str(root) not in read_projects(home) or not read(home)["session-notes"]:
         return None
     if event == START_EVENT and payload.get("source") in NEW_SESSIONS:
         where = folder(home, root)

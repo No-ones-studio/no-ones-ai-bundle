@@ -7,6 +7,9 @@ from contextlib import redirect_stdout
 from unittest import mock
 
 from notostack import vault
+from notostack.claude_hooks import install, uninstall
+from notostack.manifest import read_manifest
+from notostack.hook_handler import VAULT_MODULE
 from notostack.project import Project, _keep
 from test_setup import Sandbox
 
@@ -65,6 +68,27 @@ class VaultTests(Sandbox):
         self.ask("Stop")
         for source in ("resume", "compact", "fork"):
             self.assertEqual(self.ask("SessionStart", source=source), "")
+
+    def test_switched_off_it_leaves_and_shows_nothing(self):
+        self.ask("Stop")
+        (self.home / "settings.json").write_text(json.dumps({"session-notes": False}), encoding="utf-8")
+        self.assertEqual(self.ask("SessionStart"), "")
+        self.ask("Stop", session_id="f" * 16)
+        self.assertEqual(len(self.notes()), 1)
+
+    def test_both_of_its_hooks_go_in_once_and_out_again(self):
+        settings = self.claude / "settings.json"
+        before = '{\n  "model": "opus"\n}\n'
+        settings.write_text(before, encoding="utf-8")
+        for _ in range(2):
+            for event in vault.EVENTS:
+                install(self.home, self.claude, module=VAULT_MODULE, event=event)
+        hooks = json.loads(settings.read_text(encoding="utf-8"))["hooks"]
+        self.assertEqual({event: len(groups) for event, groups in hooks.items()}, {"SessionStart": 1, "Stop": 1})
+        self.assertEqual(hooks["Stop"][0]["hooks"][0]["args"][:3], ["-I", "-m", "notostack.vault"])
+        self.assertEqual(len(read_manifest(self.home).hooks), 2)
+        self.assertEqual(uninstall(self.home), [])
+        self.assertEqual(settings.read_text(encoding="utf-8"), before)
 
     def test_a_project_that_was_not_added_and_a_helpers_session_leave_nothing(self):
         with mock.patch.dict(os.environ, {"NOTOSTACK_DELEGATED": "1"}):

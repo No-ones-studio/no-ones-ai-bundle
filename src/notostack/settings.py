@@ -127,6 +127,9 @@ SETTINGS = (
     Setting("sort-seconds", TOGETHER, NUMBER, 20, "Longest wait for the model that reads your message",
             "Without an answer by then, Claude goes on as usual, and no message is sorted for the next 5 minutes.",
             minimum=2, maximum=25, is_advanced=True),
+    Setting("session-notes", SESSIONS, SWITCH, True, "Short notes from one Claude Code session to the next",
+            "In projects of `notostack add`: the start of Claude's last answer is kept as a note on this computer, and a new session "
+            "gets one line for each of the last ten. Needs the item `cooperate`."),
     Setting("compact-at", SESSIONS, NUMBER, 300_000, "Compact a Claude Code session at this many tokens",
             "Smaller is cheaper, and Claude forgets details sooner. It is `autoCompactWindow` in Claude Code's settings.",
             minimum=100_000, maximum=1_000_000),
