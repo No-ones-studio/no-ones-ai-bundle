@@ -88,7 +88,8 @@ The decisions to look at are: does a message go to Hermes, is it split and into 
 | Small, `main` and new | 3 each | 0.101 and 0.102 | 12 s and 11 s | no handover | 1 of 1 check each time |
 | Find, then fix, `main` and new | 3 each | 0.221 and 0.193 | 276 s both | 2 handovers, once 4 with `main` | 6 of 6 faults each time |
 | Large, `main` and new | 3 each | 0.187 and 0.193 | 557 s and 542 s | 1 handover, once 2 with `main`; once a plan and once not applied with new | 9 of 9 checks each time |
+| Large, new and with a review in a fresh session | 3 each | 0.205 and 0.211, reviews included | 1118 s and 1177 s | a plan in all, except one single handover with review; in each group one part not applied | 9 of 9 checks each time |
 
-The last three rows are from 2027-01-01 and give averages. "New" holds parts 1, 2, 3, 4, 6 and 8 of the [hardening plan](HARDENING.md). [Each session, and what it means](CONTEXT_COST.md#before-and-after-the-hardening-so-far-18-sessions).
+The last four rows are from 2027-01-01 and give averages. "New" holds parts 1, 2, 3, 4, 6 and 8 of the [hardening plan](HARDENING.md). [Each session, and what it means](CONTEXT_COST.md#before-and-after-the-hardening-so-far-18-sessions). The last row compares that version with the next one, [in six more sessions](CONTEXT_COST.md#a-review-in-a-fresh-session-six-sessions).
 
 Not measured yet: `pace` and the sandbox in such sessions, and other projects than the hand test's.

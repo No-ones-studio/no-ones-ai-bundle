@@ -71,6 +71,28 @@ Every session passed all its hidden checks and the project's tests, and nobody h
 
 So the next things to try stay a smaller start, and a review of large changes that does not read everything in the long conversation.
 
+### A review in a fresh session: six sessions
+
+2027-01-01, on Linux: the large task only, three pairs, run as the 18 sessions above. "Before" is the version called "New" there. "With review" adds a small Claude Haiku 5.5 session that compares each handed-over change with its task, and lets Hermes repair once what it finds ([how it works](AGENTS.md#what---apply-does)). It was the first build of that feature, before the ten corrections from its code review, so these numbers belong to that build.
+
+| Large task, one value per session | Before | With review | Mean |
+|---|---|---|---|
+| Cost of the long session, USD | 0.226, 0.195, 0.194 | 0.251, 0.184, 0.119 | 0.205 to 0.185 |
+| Cost of the reviews, USD | none | 0.040, 0.032, 0.008 | 0.027 |
+| **Both together, USD** | 0.226, 0.195, 0.194 | 0.291, 0.216, 0.127 | **0.205 to 0.211, no saving** |
+| Time, seconds | 1645, 892, 817 | 2026, 950, 555 | 1118 to 1177 |
+| Number of reviews | none | 10, 8, 1 | |
+
+Every session passed its 9 hidden checks and the project's tests. In both groups the first session had a part whose check failed, and Claude finished it by hand.
+
+- **With one handover it did what it should.** The third session gave the task to Hermes in one piece. Claude read the result, believed the review, read no code and no description again, and the whole cost was 0.127 USD. This is one session, and all three sessions before split the task, so the smaller number comes from the single handover as well as from the review.
+- **With a plan of seven or nine parts it cost more.** Every part is reviewed on its own, and the printed result grew, from about 13,000 characters to 18,000 and 26,000. Each part repeats the same advice, and a repair adds a report of its own. Claude still looked at the code, in the second session only at one file.
+- **The review found real things.** In the first session it saw that the text report put numbers on the left, which the project's check had not noticed. Hermes's one try repaired only half of it, and Claude did the rest.
+- **It also contradicted itself once.** The first look asked for the literal rule for negative stock, Hermes followed it, and the second look called the result a fault.
+- **Something can be lost.** Two of the three sessions before, and the second with review, told the user about an older fault in `depot/discounts.py`. The third, which did not read the code, did not.
+
+The next thing to try is a short result for plans: one line for each part that was reviewed without a fault, and the report only where something is left.
+
 ## What the logs showed
 
 43 transcript files, 11 active days between 2026-11-13 and 2026-12-23.
