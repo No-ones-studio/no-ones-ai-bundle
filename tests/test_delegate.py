@@ -164,6 +164,20 @@ class CopyTests(DelegateSandbox):
         self.assertNotIn("run no test", self.delegate("look", to="claude-code")[1])
         self.assertFalse(json.loads(self.delegate("--json", "look")[1])["could_run_commands"])
 
+    def test_the_open_points_are_found_in_a_report(self):
+        for report, points in (
+                ("done: yes\nopen: none\nchanged: a.py:1-3", ""), ("done: yes\nopen: None.\n", ""), ("open:\nchanged: a.py", ""),
+                ("Done. All is well.", ""), ("the door is open: no fault", ""),
+                ("done: yes\nopen: a.py:3 rounds down\nb.py:7 is never used\nchanged: c.py", "a.py:3 rounds down b.py:7 is never used"),
+                ("- **done:** yes\n- **open:** a.py:3 rounds down\n- **changed:** c.py", "a.py:3 rounds down"),
+                ("open: " + "x" * 900, "x" * 400 + " ...")):
+            with self.subTest(report[:60]):
+                self.assertEqual(delegate_module.still_open(report), points)
+
+    def test_a_task_asks_for_the_report_that_fits_it(self):
+        self.assertIn("changed: one line for each file", delegate_module.REPORT_REQUEST.format(rule="", form=delegate_module.WRITE_FORM))
+        self.assertNotIn("changed:", delegate_module.READ_FORM)
+
     def test_a_repository_inside_the_project_is_named_as_missing(self):
         (self.repo / "other").mkdir()
         subprocess.run(["git", "init", "-q", str(self.repo / "other")], check=True)

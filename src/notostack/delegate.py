@@ -59,9 +59,23 @@ USAGE_EXIT_CODE = 2
 STOP_WAIT_SECONDS = 5
 REPORT_REQUEST = (
     "\n\nYou work alone in a temporary copy of the repository, and another agent reads your answer. {rule} "
-    "Finish with a report of at most 40 lines: what you found or changed, with file paths and line numbers, and "
-    "what you could not check."
+    "{form}"
 )
+# Short, because every line is read by an agent that pays for it. The open points come first: a long report loses its end.
+WRITE_FORM = (
+    "End with a report of these lines and nothing else, without an introduction or a summary. What went well needs no word.\n"
+    "done: yes, partly or no, and if not yes, what is missing\n"
+    "open: one line for each fault or doubt the reader must know of, with path:line, also outside your files. Write `open: none` "
+    "when there is none, and do not list here that nothing was run\n"
+    "changed: one line for each file: path:lines, and what, in at most 15 words"
+)
+READ_FORM = (
+    "End with a report of at most 40 lines that holds the answer and nothing else, without an introduction or a summary: one line for "
+    "each finding, as path:line and what it is. Do not list what is in order. If you could not check something, say so in a last "
+    "line that begins with `open:`."
+)
+OPEN = re.compile(r"^\W*open\W*:\W*(.*?)(?=^\W*(?:changed|done)\W*:|\Z)", re.IGNORECASE | re.MULTILINE | re.DOTALL)
+OPEN_CHARS = 400
 READ_RULE = "Do not change any file."
 WRITE_RULE = (
     "Make the change yourself, in the files of the working directory, with your file editing tool: describing it "
@@ -70,7 +84,7 @@ WRITE_RULE = (
 )
 NO_SHELL_RULE = (
     " Nobody here can run anything, neither you nor a subagent: there is no shell. So write no script to check your work, ask no "
-    "subagent to run tests, and never say that a test or a command passed. Name what still has to be run."
+    "subagent to run tests, and never say that a test or a command passed."
 )
 MISSING = "\n\nThese files of the project are new and not in your copy. If you need one, say so and do not look for it: {names}"
 PRIVATE = ("\n\nThe user keeps these files from you, because they may hold secrets. Do not look for them, and do not write new ones in "
@@ -928,7 +942,8 @@ def delegate(
     make_private_dir(home)
     make_private_dir(base)
     worktree, usage = base / name, base / f"{name}.usage.json"
-    rules = REPORT_REQUEST.format(rule=(WRITE_RULE if write else READ_RULE) + ("" if shell else NO_SHELL_RULE))
+    rules = REPORT_REQUEST.format(rule=(WRITE_RULE if write else READ_RULE) + ("" if shell else NO_SHELL_RULE),
+                                  form=WRITE_FORM if write else READ_FORM)
     rules += "".join(text.format(names=names) for text, names in ((MISSING, missing), (PRIVATE, listed), (CLEANED, cleaned)) if names)
     task = private.redact(task)
     end, caller = clock() + timeout, _caller(peer)
@@ -1031,6 +1046,15 @@ def _write_down(
 def cut(report: str) -> str:
     report = report.strip()
     return report if len(report) <= BRIEF_CHARS else f"{report[:BRIEF_CHARS].rstrip()} ..."
+
+
+def still_open(report: str) -> str:
+    """The open points a report names, on one line. Empty when it names none, or does not keep to the form."""
+    found = OPEN.search(report)
+    text = " ".join(found[1].split()) if found else ""
+    if re.fullmatch(r"(none|nothing|no|n/a)?\W*", text, re.IGNORECASE):
+        return ""
+    return text if len(text) <= OPEN_CHARS else f"{text[:OPEN_CHARS].rstrip()} ..."
 
 
 def save_whole(home: Path, name: str, now: float, report: str, result: str) -> tuple[Path | None, str]:

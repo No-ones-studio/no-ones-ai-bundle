@@ -23,7 +23,7 @@ from typing import Any
 
 from notostack import handover, private
 from notostack.agents import HERMES
-from notostack.delegate import DIRNAME, MAX_TASK_CHARS, PART, RUNNING_ENV, DelegateError, Stopped, _git, _some, _stop, _stop_signals, cut, save_whole
+from notostack.delegate import DIRNAME, MAX_TASK_CHARS, PART, RUNNING_ENV, DelegateError, Stopped, _git, _some, _stop, _stop_signals, cut, save_whole, still_open
 from notostack.joining import covers
 from notostack.ledger import warn_stderr
 from notostack.settings import SettingsError, read
@@ -268,6 +268,8 @@ class Runner:
         path, where = save_whole(self.home, part.name, begun, said["report"], said["whole_result"])
         is_good, result = code == 0 and bool(said["files"]), said["result"] or "nothing was changed"
         line = f"- {part.name}: {_some(said['files'])} ({path.name})" if is_good and said["is_clean"] and path and not said.get("thrown_away") else ""
+        points = still_open(said["report"]) if line else ""
+        line += f"\n  Hermes says is open: {points}" if points else ""
         return Result(part, is_good, f"{result}\n\nIts report:\n{cut(said['report'])}\n\n{where}", seconds,
                       tuple(str(self.root / name) for name in said["files"]), said["failed_before"], line)
 

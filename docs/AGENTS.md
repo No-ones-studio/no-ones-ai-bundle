@@ -208,7 +208,7 @@ In Claude Code's main session the prompt cache lasts one hour. Coming back later
 echo '{"context_tokens": "100000"}' | claude plugin configure handoff-move@notostack --values-stdin
 ```
 
-Think before you turn it on: it clears a session you are using. It starts only when a turn has finished and at most once per session, waits for a later turn while you have a half-typed message or a background agent is running, and stays in the session if you send a message while the note is being written. `claude -p` runs are left alone. `notostack settings handoff-at 200000` does the same and takes 50,000 or more; 0 turns it off. Claude Code compacts at about 270,000 with the window below, so a higher value never triggers. We suggest no value, because our cost data does not support one.
+Think before you turn it on: it clears a session you are using. It starts only when a turn has finished and at most once per session, waits for a later turn while you have a half-typed message or a background agent is running, and stays in the session if you send a message while the note is being written. `claude -p` runs are left alone. `notostack settings handoff-at 200000` does the same and takes 50,000 or more; 0 turns it off. Claude Code compacts at about 270,000 with the window below, so a higher value never triggers. We suggest no value: in a replay of 57 real sessions [no size paid](CONTEXT_COST.md#on-context-size-option-off).
 
 It also sets `autoCompactWindow` to 300000 (the setting `compact-at`) in `~/.claude/settings.json`, unless you already have a value. A plugin you already have from another source is not installed a second time. Restart open Claude Code sessions afterwards.
 

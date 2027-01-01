@@ -25,7 +25,7 @@ open(f"{folder}/{name}.ended", "w").write(str(time.time()))
 if "BREAK" in task:
     print(json.dumps({"error": "no model answered"}))
     sys.exit(1)
-print(json.dumps({"report": "r" * 5000, "files": ["x"], "result": "applied to 1 files: x", "whole_result": "THE CHANGE", "applied": True,
+print(json.dumps({"report": "r" * 5000 + ("\\nopen: old.py:3 rounds down\\nchanged: x" if "DOUBT" in task else ""), "files": ["x"], "result": "applied to 1 files: x", "whole_result": "THE CHANGE", "applied": True,
                   "failed_before": "OLD FAULT" in task, "is_clean": "CLEAN" in task,
                   **({"thrown_away": "it also changed z.py"} if "OUTSIDE" in task else {})}))
 sys.exit("FAIL" in task or "OLD FAULT" in task)
@@ -151,6 +151,11 @@ class RunTests(PlanSandbox):
         self.assertNotIn("## a", out)
         self.assertIn("## c: done", out)
         self.assertEqual(out.count("rrr" * 100), 4)  # only c's report, and that is cut
+
+    def test_an_open_point_stays_visible_when_a_part_takes_one_line(self):
+        out = self.plan("run", part("a", ["a.py"], goal="CLEAN DOUBT"))[1]
+        self.assertRegex(out, r"- a: x \(.*-a\.txt\)\n  Hermes says is open: old\.py:3 rounds down\n")
+        self.assertNotIn("rrr", out)
 
     def test_a_reviewed_part_whose_check_fails_or_that_went_outside_is_shown_in_full(self):
         self.assertIn("## a: done", self.plan("run", part("a", ["a.py"], goal="CLEAN OUTSIDE"))[1])

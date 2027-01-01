@@ -113,6 +113,23 @@ The next thing to try is a short result for plans: one line for each part that w
 - After a compaction the context was still about 70,000 to 150,000 tokens, so compacting near 100,000 would compact over and over.
 - Reading code was about 5% of the cost, 11% at most.
 
+## What a new session loads
+
+Measured on 2027-01-01 on one computer: a one-word question to Claude Haiku in a new session, one run for each row, so small differences mean little. Connectors were not loaded. The numbers are the tokens of the first request.
+
+| What was loaded | Tokens | More than Claude Code alone |
+|---|---|---|
+| Claude Code alone | 17,350 | |
+| With notostack's note on models | 17,943 | 593 |
+| With its note on working with Hermes | 18,374 | 1,024 |
+| With the user's own rules in `~/.claude/rules` | 20,913 | 3,563 |
+| With the ponytail plugin | 20,154 | 2,804 |
+| With the caveman plugin | 19,288 | 1,938 |
+| With the two handoff plugins | 17,416 | 66 |
+| Everything together, as installed there | 27,930 | 10,580 |
+
+notostack's own part is about 1,600 tokens, 6% of that start. Cutting it further saves little. The larger parts are the user's own rules and plugins, and in the desktop app the connectors. notostack does not change those.
+
 ## What the replay estimated (main sessions only)
 
 | Change | Estimated effect |
@@ -149,7 +166,17 @@ Four pairs of interactive sessions with Claude Code 2.1.357 on Linux, one sessio
 
 ### On context size (option, off)
 
-`handoff-move` can also hand off at the end of a turn that reaches a set context size (`context_tokens`; [Idle handoff](AGENTS.md#idle-handoff)). It is off and has no suggested value. The logs say long contexts are the cost, but not at which size a handoff pays for itself: a handoff was only replayed after long breaks, and the nearest estimate, compacting near 167,000 tokens, ran from 14% cheaper to 20% dearer. The note itself is one more turn over the full context, and the new session reads files again.
+`handoff-move` can also hand off at the end of a turn that reaches a set context size (`context_tokens`; [Idle handoff](AGENTS.md#idle-handoff)). It is off, and it stays off: **no size was found at which it pays.** The logs of one person were replayed twice, each time against the setup that `install` makes (idle handoff, and compacting near 270,000 tokens). These are **estimates** at list price, and nothing was tried live. First on 2026-12-24 with 17 sessions; then on 2027-01-01 with the 57 sessions since (2,040 requests, 210.80 USD, a start of 86,000 tokens in the middle, trials left out). The change of the whole cost in the second replay, with a 95% interval over the sessions:
+
+| Handoff at | New session reads nothing again | Reads 10,000 tokens again, in 3 requests | Reads 50,000 tokens again, in 8 requests |
+|---|---|---|---|
+| 100,000 tokens | +5.6% (+1.9 to +10.8) | +15.7% (+8.9 to +23.0) | +48.2% (+28.9 to +66.0) |
+| 125,000 | +1.4% (-1.2 to +4.5) | +7.0% (+3.7 to +10.5) | +39.0% (+21.0 to +56.2) |
+| 150,000 | -0.3% (-2.7 to +2.8) | +3.3% (+1.5 to +5.6) | +24.6% (+13.0 to +35.7) |
+| 200,000 | -1.2% (-3.0 to +1.0) | +0.8% (-0.9 to +2.4) | +6.7% (+3.3 to +9.5) |
+| 250,000 | 0.0% (-0.6 to +0.7) | +0.3% (-0.1 to +0.9) | +2.5% (+0.6 to +4.4) |
+
+The note is one more turn over the full context, every new session writes its start again, and it reads files again. In the first replay, where the starts were smaller, 125,000 tokens looked 3% cheaper with the middle assumption (-7.0 to +0.3) and 21% dearer with the last one. So a small start comes first; without it, more sessions cost more.
 
 ### Limits
 
